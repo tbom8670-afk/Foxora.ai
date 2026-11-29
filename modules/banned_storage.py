@@ -281,6 +281,47 @@ def add_banned(group_id, user_id, username=None, display_name=None,
                 )
 
 
+def remove_group_banned_ids(group_id, user_ids):
+    """Remove only verified server-released IDs, batched in one transaction.
+
+    Unlike save_banned(), this never rewrites other groups' records. No per-ID
+    database round trips even when the group has thousands of kicked users.
+    """
+    ids = {_normalise_identifier(uid) for uid in user_ids}
+    ids.discard(None)
+    if not ids:
+        return 0
+    gid = normalize_group_id(group_id)
+    if not _USE_SQLITE:
+        data = _json_load()
+        entries = data.get(gid, [])
+        remaining = [entry for entry in entries if _normalise_identifier(
+            entry.get("user_id") if isinstance(entry, dict) else entry
+        ) not in ids]
+        removed = len(entries) - len(remaining)
+        if removed:
+            data[gid] = remaining
+            save_banned(data)
+        return removed
+    _import_json_once()
+    removed = 0
+    values = list(ids)
+    with runtime_db.transaction() as conn:
+        for start in range(0, len(values), 400):
+            batch = values[start:start + 400]
+            marks = ",".join("?" for _ in batch)
+            params = (gid, *batch)
+            conn.execute(
+                "DELETE FROM banned_aliases WHERE group_id=? AND identity_key IN "
+                "(SELECT identity_key FROM banned_users WHERE group_id=? AND "
+                f"user_id_norm IN ({marks}))", (gid, gid, *batch))
+            result = conn.execute(
+                f"DELETE FROM banned_users WHERE group_id=? AND user_id_norm IN ({marks})",
+                params)
+            removed += result.rowcount
+    return removed
+
+
 def remove_banned(group_id, user_id=None, username=None, display_name=None):
     if not _USE_SQLITE:
         data = _json_load(); gid = normalize_group_id(group_id)

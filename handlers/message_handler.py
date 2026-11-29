@@ -173,8 +173,7 @@ from modules.web_search import can_search, search_web
 from modules.jorat_haghighat import get_jorat, get_haghighat
 from modules.font_converter import make_fonts
 from modules.admin_storage import add_admin, remove_admin, is_admin, load_admins
-from modules.banned_storage import add_banned, load_banned, save_banned, is_banned
-from modules.removed_users_reset import reset_system_removed_users
+from modules.banned_storage import add_banned, is_banned
 from modules.group_storage import set_group_owner, get_group_owner, remove_group_owner
 from modules.group_storage import update_group_title
 from modules.owner_greetings import registered_owner_greeting_response
@@ -4851,6 +4850,19 @@ async def handle_new_message(bot, event):
 
         # اطلاعات پیام
         message_text = getattr(event.message, "message", "") or ""
+        # O(1), group-scoped guard: during a long server cleanup, drop every
+        # command in THIS group (including owner commands and game commands).
+        # Ordinary messages still reach moderation; other groups stay live.
+        if chat_id is not None and not getattr(event, "is_private", False):
+            from modules.server_removed_test import locked as _removed_locked
+            if _removed_locked(chat_id):
+                from modules import group_dispatch as _removed_dispatch
+                if (_removed_dispatch.classify_priority(message_text, event)[0]
+                        != _removed_dispatch.PRIORITY_NORMAL):
+                    return
+                if _is_known_internal_command(normalize_command(message_text), chat_id,
+                                              getattr(event, "sender_id", None)):
+                    return
         _debug_log(bot,
             "MESSAGE HANDLER ENTER "
             f"chat_id={getattr(event, 'chat_id', None)} "
@@ -9677,53 +9689,22 @@ async def handle_new_message(bot, event):
             if str(user_id) != str(get_group_owner(chat_id)) and not is_global_owner(user_id):
                 await _owner_permission_denied_reply(bot, event, chat_id)
                 return
-            from modules.server_removed_test import fetch_removed, reset_removed
+            from modules import server_removed_test as _removed
             if clean_text != "ریست اخراجی ها":
                 try:
-                    _peer, snapshot = await fetch_removed(
+                    _peer, snapshot = await _removed.fetch_removed(
                         bot.client, chat_id, resolved_chat=chat)
-                    await event.reply(
-                        f"فهرست اخراجی‌های سرور: {snapshot.total} نفر\n"
-                        f"قابل رفع اخراج: {len(snapshot.users)} نفر\n"
-                        f"بدون اطلاعات لازم: {len(snapshot.without_entity)} نفر"
-                    )
+                    text, entities = _removed.count_text(snapshot)
+                    await event.reply(text, formatting_entities=entities)
                 except Exception as exc:
                     bot.logger.log_error(f"SERVER REMOVED COUNT FAILED {chat_id}: {exc!r}")
-                    await event.reply("توسط سرور انجام نشد: فهرست اخراجی‌ها دریافت نشد")
-                return
-
-            total, released, failed, error = await reset_removed(
-                bot.client, chat_id, bot.logger, resolved_chat=chat)
-            if error:
-                await event.reply(error)
+                    await event.reply("توسط سرور انجام نشد")
                 return
             try:
-                if released:
-                    # Keep the old command's internal history consistent, but
-                    # remove ONLY server-confirmed users; never clear manual or
-                    # failed entries indiscriminately.
-                    banned_data = load_banned()
-                    group_key = str(chat_id)
-                    old = banned_data.get(group_key, [])
-                    remaining = [entry for entry in old if str(
-                        entry.get("user_id") if isinstance(entry, dict) else entry
-                    ) not in released]
-                    if remaining != old:
-                        if remaining:
-                            banned_data[group_key] = remaining
-                        else:
-                            banned_data.pop(group_key, None)
-                        save_banned(banned_data)
+                await _removed.start_cleanup(bot, event, chat_id, resolved_chat=chat)
             except Exception as exc:
-                bot.logger.log_error(f"SERVER REMOVED LOCAL SYNC FAILED {chat_id}: {exc!r}")
-                await event.reply("رفع اخراج در سرور بررسی شد، اما همگام‌سازی فهرست داخلی انجام نشد")
-            await event.reply(
-                f"فهرست اخراجی‌های سرور: {total} نفر\n"
-                f"رفع اخراج تأییدشده: {len(released)} نفر\n"
-                f"توسط سرور انجام نشد: {len(failed)} نفر"
-            )
-            for pos in range(0, len(failed), 35):
-                await event.reply("\n".join(failed[pos:pos + 35]))
+                bot.logger.log_error(f"SERVER REMOVED START FAILED {chat_id}: {exc!r}")
+                await event.reply("توسط سرور انجام نشد")
             return
 
         if clean_text == "لیست ادمین":

@@ -566,6 +566,13 @@ class GroupDispatcher:
         if chat_id is None:
             chat_id = 0
         lane = lane_for(priority, kind)
+        # A >100-user server cleanup owns this group's command lanes.
+        # Drop at enqueue time so queued commands cannot execute after the
+        # operation ends. Keep normal moderation and other groups running.
+        if lane != LANE_NORMAL:
+            from modules.server_removed_test import locked as _removed_locked
+            if _removed_locked(chat_id):
+                return False
         if lane == LANE_NORMAL:
             if self._normal_pending.get(_chat_key(chat_id), 0) >= self.max_pending_normal:
                 self.stats["dropped"] += 1
