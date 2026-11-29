@@ -4523,7 +4523,7 @@ _INTERNAL_EXACT_COMMANDS = frozenset({
     "دانستنی", "تیکه کلام", "تیکه‌کلام", "حافظه من", "حذف اسم", "حذف حافظه", "قوانین",
     "ثبت قوانین", "حذف قوانین", "ثبت اصل", "اصلم", "موجودی", "فروشگاه",
     "انتقال سکه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن",
-    "سنجاق", "پیام سنجاق", "پاک", "پاک کامل", "ریست آمار", "ریست اخراجی ها",
+    "سنجاق", "پیام سنجاق", "پاک", "پاک کامل", "ریست آمار", "ریست اخراجی ها", "برسی اخراجی ها", "بررسی اخراجی ها",
     "سطح گروه", "سابقه ها", "سابقه‌ها", "راهنمای امتیاز", "امتیاز من",
     "رتبه ها", "رتبه‌ها", "فعال سازی", "فعال", "غیر فعال",
     "لغو کلمات ممنوعه", "فعال کلمات ممنوعه", "پاکسازی خودکار",
@@ -9673,26 +9673,57 @@ async def handle_new_message(bot, event):
             or getattr(sender, "first_name", "Unknown")
         )
 
-        if clean_text == "ریست اخراجی ها":
+        if clean_text in ("برسی اخراجی ها", "بررسی اخراجی ها", "ریست اخراجی ها"):
             if str(user_id) != str(get_group_owner(chat_id)) and not is_global_owner(user_id):
                 await _owner_permission_denied_reply(bot, event, chat_id)
                 return
+            from modules.server_removed_test import fetch_removed, reset_removed
+            if clean_text != "ریست اخراجی ها":
+                try:
+                    _peer, snapshot = await fetch_removed(
+                        bot.client, chat_id, resolved_chat=chat)
+                    await event.reply(
+                        f"فهرست اخراجی‌های سرور: {snapshot.total} نفر\n"
+                        f"قابل رفع اخراج: {len(snapshot.users)} نفر\n"
+                        f"بدون اطلاعات لازم: {len(snapshot.without_entity)} نفر"
+                    )
+                except Exception as exc:
+                    bot.logger.log_error(f"SERVER REMOVED COUNT FAILED {chat_id}: {exc!r}")
+                    await event.reply("توسط سرور انجام نشد: فهرست اخراجی‌ها دریافت نشد")
+                return
 
-            banned_data = load_banned()
-            group_key = str(chat_id)
-            removed_count, remaining_entries = await reset_system_removed_users(
-                bot.client,
-                chat_id,
-                banned_data.get(group_key, []),
-                bot.logger,
-                resolved_chat=chat,
+            total, released, failed, error = await reset_removed(
+                bot.client, chat_id, bot.logger, resolved_chat=chat)
+            if error:
+                await event.reply(error)
+                return
+            try:
+                if released:
+                    # Keep the old command's internal history consistent, but
+                    # remove ONLY server-confirmed users; never clear manual or
+                    # failed entries indiscriminately.
+                    banned_data = load_banned()
+                    group_key = str(chat_id)
+                    old = banned_data.get(group_key, [])
+                    remaining = [entry for entry in old if str(
+                        entry.get("user_id") if isinstance(entry, dict) else entry
+                    ) not in released]
+                    if remaining != old:
+                        if remaining:
+                            banned_data[group_key] = remaining
+                        else:
+                            banned_data.pop(group_key, None)
+                        save_banned(banned_data)
+            except Exception as exc:
+                bot.logger.log_error(f"SERVER REMOVED LOCAL SYNC FAILED {chat_id}: {exc!r}")
+                await event.reply("رفع اخراج در سرور بررسی شد، اما همگام‌سازی فهرست داخلی انجام نشد")
+            await event.reply(
+                f"فهرست اخراجی‌های سرور: {total} نفر\n"
+                f"رفع اخراج تأییدشده: {len(released)} نفر\n"
+                f"توسط سرور انجام نشد: {len(failed)} نفر"
             )
-            if remaining_entries:
-                banned_data[group_key] = remaining_entries
-            else:
-                banned_data.pop(group_key, None)
-            save_banned(banned_data)
-            await event.reply(f"🔗[ {removed_count} کاربران اخراج شده ] از لیست خارج شد")
+            for pos in range(0, len(failed), 35):
+                await event.reply("\n".join(failed[pos:pos + 35]))
             return
 
         if clean_text == "لیست ادمین":
