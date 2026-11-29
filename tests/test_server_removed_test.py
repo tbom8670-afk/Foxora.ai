@@ -170,7 +170,22 @@ def test_exact_rendered_templates_and_real_entities():
                         '🔺 تا زمان اتمام هیچ دستور ربات کار نخواهد کرد')
     assert len(styles) == 6 and styles[0].offset == 0
     assert progress.splitlines()[2].startswith('❏')
-    done, _ = subject.progress_text(0, 3, 1, 10, running=False)
+    done, final_entities = subject.progress_text(
+        0, 3, 1, 10, running=False, released=325)
+    assert done == ('پاکسازی پایان یافت 🦊✌️\n\n'
+                    '❏ تعداد در حال خارج شدن : 𝟬\n'
+                    '❏ تعداد دریافت نشده : 𝟯\n'
+                    '❏ تعداد انجام نشد : 𝟭\n'
+                    '❏ زمان پاکسازی : 𝟭𝟬 ثانیه\n'
+                    '❏ کاربران خارج شده : 𝟯𝟮𝟱')
+    assert final_entities[0].offset == 0
+    assert final_entities[0].length == subject._u16('پاکسازی پایان یافت 🦊✌️')
+    assert final_entities[1].offset == 0
+    assert final_entities[1].length == subject._u16('پاکسازی پایان یافت 🦊✌️')
+    released_number = '𝟯𝟮𝟱'
+    assert any(e.offset == subject._u16(done[:done.index(released_number)])
+               and e.length == subject._u16(released_number)
+               for e in final_entities)
     assert '🔺' not in done
 
 
@@ -210,6 +225,7 @@ def test_cleanup_background_lock_progress_and_release_per_group():
         assert len(client.edits) == 101
         assert len(edits) == 1
         assert '❏ تعداد در حال خارج شدن : 𝟬' in edits[-1][1]
+        assert '❏ کاربران خارج شده : 𝟭𝟬𝟭' in edits[-1][1]
         assert '🔺' not in edits[-1][1]
     _run(scenario())
 
@@ -268,8 +284,9 @@ def test_cleanup_edits_same_status_instead_of_sending_more_messages():
             resolved_chat=object(), interval=0)
         assert verified == {'1'} and failed == {'2'}
         assert len(updates) >= 3
-        assert updates[-1][0].startswith('در حال پاکسازی اخراج شده ها')
+        assert updates[-1][0].startswith('پاکسازی پایان یافت 🦊✌️')
         assert '❏ تعداد انجام نشد : 𝟭' in updates[-1][0]
+        assert '❏ کاربران خارج شده : 𝟭' in updates[-1][0]
         assert '🔺' not in updates[-1][0]
     _run(scenario())
 
@@ -361,4 +378,21 @@ def test_dispatch_drops_busy_group_commands_before_they_queue():
             await dispatcher.close()
         finally:
             subject._active.discard('7')
+    _run(scenario())
+
+
+def test_final_card_never_claims_unverified_releases():
+    async def scenario():
+        client = FakeClient([_response([1], count=1), RuntimeError('server timeout')])
+        updates = []
+        async def update(text, entities):
+            updates.append(text)
+        peer, before = await subject.fetch_removed(client, 7, resolved_chat=object())
+        verified, failed = await subject.run_cleanup(
+            client, 7, peer, before, Logger(), update,
+            resolved_chat=object(), interval=0)
+        assert verified == set() and failed == {'1'}
+        assert updates[-1].startswith('پاکسازی پایان یافت 🦊✌️')
+        assert '❏ تعداد انجام نشد : 𝟭' in updates[-1]
+        assert '❏ کاربران خارج شده : 𝟬' in updates[-1]
     _run(scenario())

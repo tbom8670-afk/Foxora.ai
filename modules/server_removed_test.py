@@ -155,13 +155,21 @@ def count_text(snapshot):
     ])
 
 
-def progress_text(remaining, missing, failed, seconds, *, running):
-    return _render('در حال پاکسازی اخراج شده ها', [
+def progress_text(remaining, missing, failed, seconds, *, running,
+                  released=0):
+    lines = [
         f'❏ تعداد در حال خارج شدن : {_digits(remaining)}',
         f'❏ تعداد دریافت نشده : {_digits(missing)}',
         f'❏ تعداد انجام نشد : {_digits(failed)}',
         f'❏ زمان پاکسازی : {_digits(seconds)} ثانیه',
-    ], running=running)
+    ]
+    if not running:
+        # Only server-verified releases are shown; a failed verification
+        # cannot turn an attempted unban into a claimed success.
+        lines.append(f'❏ کاربران خارج شده : {_digits(released)}')
+    title = ('در حال پاکسازی اخراج شده ها' if running
+             else 'پاکسازی پایان یافت 🦊✌️')
+    return _render(title, lines, running=running)
 
 
 async def run_cleanup(client, chat_id, peer, before, logger, update, *,
@@ -203,7 +211,8 @@ async def run_cleanup(client, chat_id, peer, before, logger, update, *,
     verified = (set(before.users) - set(after.users) - after.without_entity) - failed
     failed = (set(before.users) - verified) | before.without_entity
     await update(*progress_text(0, len(before.without_entity), len(failed),
-                                int(time.monotonic() - started), running=False))
+                                int(time.monotonic() - started), running=False,
+                                released=len(verified)))
     return verified, failed
 
 
