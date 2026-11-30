@@ -103,7 +103,13 @@ def _error_code(exc):
         prefix = "media sender is not connected:"
         detail = reason[len(prefix):] if reason.startswith(prefix) else ""
         import re
-        if re.fullmatch(r"(connect|export_auth|import_auth|setup)_(TimeoutError|ConnectionError|OSError|RPCError|AttributeError|TypeError|ValueError|RuntimeError|OtherError)(_RPC[1-5][0-9]{2})?", detail):
+        if reason.startswith("tcp_file_dc:"):
+            tcp_reason = reason[len("tcp_file_dc:"):]
+            if tcp_reason in {"unsupported_dc", "different_dc", "no_authorized_key", "primary_sender", "unknown", "TimeoutError", "ConnectionError", "OSError", "OtherError"}:
+                label += ":" + reason
+            else:
+                label += ":unknown"
+        elif re.fullmatch(r"(connect|export_auth|import_auth|setup)_(TimeoutError|ConnectionError|OSError|RPCError|AttributeError|TypeError|ValueError|RuntimeError|OtherError)(_RPC[1-5][0-9]{2})?", detail):
             label += ":media_connection_unavailable:" + detail
         else:
             label += ":" + safe_reasons.get(reason, "unknown")
@@ -450,7 +456,8 @@ async def _scan(bot, event, group, uid, profile, kind):
                             message=message), timeout=22)
                         if path and Path(path).is_file():
                             sources.append(("رسانهٔ پیام", path, kind))
-                            _trace(group, "media_downloaded", mid, "media_only_dc")
+                            _trace(group, "media_downloaded", mid,
+                                   getattr(bot.client, "_scanner_media_transport", "media_only_dc"))
                     except Exception as exc:
                         errors.append(f"media_only_dc:{_error_code(exc)}")
                 if not sources:
@@ -513,7 +520,8 @@ async def _scan(bot, event, group, uid, profile, kind):
                                 bot.client, str(Path(temp) / "media-dc-profile.jpg"),
                                 entity=entity), timeout=22)
                             if path and Path(path).is_file():
-                                _trace(group, "profile_downloaded", mid, "media_only_dc")
+                                _trace(group, "profile_downloaded", mid,
+                                       getattr(bot.client, "_scanner_media_transport", "media_only_dc"))
                                 await _analyze_and_notify(bot, group, uid, label, mid,
                                                           "عکس پروفایل", path, "image")
                                 downloaded = True

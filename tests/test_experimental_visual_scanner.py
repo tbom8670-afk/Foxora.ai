@@ -406,3 +406,11 @@ def test_media_dc_stage_diagnostic_only_accepts_safe_identifiers():
     assert scanner._error_code(MediaDcUnavailable(
         'media sender is not connected:connect_ConnectionError_private-token')) == (
         'MediaDcUnavailable:unknown')
+
+
+def test_tcp_failure_log_cannot_echo_arbitrary_exception_text():
+    from modules.scanner_media_dc import MediaDcUnavailable
+    assert scanner._error_code(MediaDcUnavailable('tcp_file_dc:TimeoutError')) == (
+        'MediaDcUnavailable:tcp_file_dc:TimeoutError')
+    assert scanner._error_code(MediaDcUnavailable('tcp_file_dc:private/path')) == (
+        'MediaDcUnavailable:unknown')

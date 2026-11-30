@@ -87,3 +87,87 @@ def test_reject_oversize_metadata_before_rpc(tmp_path):
         with pytest.raises(ValueError, match='outside pilot'):
             asyncio.run(media_dc.download(client, tmp_path/'sample', message=msg))
     assert not client.requests
+
+
+def test_ws_upgrade_400_tries_separate_tcp_file_sender_and_closes(tmp_path):
+    client = Client()
+    client._media_sender_last_failure = ('connect', 'OtherError', 400)
+    doc = SimpleNamespace(id=11, access_hash=22, file_reference=b'ref', size=7)
+    msg = SimpleNamespace(document=doc)
+    closed = []
+
+    class TcpSender:
+        async def disconnect(self):
+            closed.append(True)
+
+    tcp = TcpSender()
+    async def connect(client_arg, dc):
+        assert client_arg is client and dc.media_only
+        client.media_sender = tcp
+        return tcp
+    fake = fake_modules(client)
+    async def no_ws(client_arg): return None
+    fake['modules.splusthon_upload_fix']._get_media_sender = no_ws
+    with patch.dict(sys.modules, fake), patch.object(
+            __import__('modules.scanner_file_tcp', fromlist=['connect']), 'connect', connect):
+        result = asyncio.run(media_dc.download(client, tmp_path/'sample', message=msg))
+    assert Path(result).read_bytes() == b'picture'
+    assert client._scanner_media_transport == 'tcp_file_dc'
+    assert closed == [True]
+    assert client.requests and client._sender is not tcp
+
+
+def test_no_tcp_probe_for_ws_auth_failure(tmp_path):
+    client = Client()
+    client._media_sender_last_failure = ('export_auth', 'OtherError', 400)
+    doc = SimpleNamespace(id=11, access_hash=22, file_reference=b'ref', size=7)
+    fake = fake_modules(client)
+    async def no_ws(client_arg): return None
+    fake['modules.splusthon_upload_fix']._get_media_sender = no_ws
+    with patch.dict(sys.modules, fake):
+        with pytest.raises(media_dc.MediaDcUnavailable, match='export_auth'):
+            asyncio.run(media_dc.download(client, tmp_path/'sample', message=SimpleNamespace(document=doc)))
+    assert not client.requests
+
+
+def test_tcp_host_allowlist_and_no_cross_dc():
+    from modules.scanner_file_tcp import _file_host, FileTcpUnavailable
+    assert _file_host(3) == 'im-server-1.splus.ir'
+    assert _file_host(6) == 'im-server-2.splus.ir'
+    assert _file_host(8) == 'im-server-3.splus.ir'
+    with pytest.raises(FileTcpUnavailable):
+        _file_host('3')
+    with pytest.raises(FileTcpUnavailable):
+        _file_host(9)
+
+
+def test_tcp_connector_reuses_same_dc_key_and_tcp_full_only():
+    from modules.scanner_file_tcp import connect
+    seen = []
+    key = b'a' * 256
+    class AuthKey:
+        def __init__(self, value):
+            assert value == key
+    class Sender:
+        def __init__(self, auth, **kwargs):
+            assert isinstance(auth, AuthKey)
+            self.closed = False
+        async def connect(self, connection):
+            seen.append(connection)
+        async def disconnect(self):
+            self.closed = True
+    class TcpFull:
+        def __init__(self, host, port, dc_id, **kwargs):
+            assert (host, port, dc_id) == ('im-server-1.splus.ir', 443, 3)
+    root = types.ModuleType('splusthon')
+    crypto = types.ModuleType('splusthon.crypto')
+    network = types.ModuleType('splusthon.network')
+    crypto.AuthKey = AuthKey
+    network.ConnectionTcpFull = TcpFull
+    network.MTProtoSender = Sender
+    client = SimpleNamespace(session=SimpleNamespace(dc_id=3, auth_key=SimpleNamespace(key=key)),
+                             _log={}, _sender=object(), _proxy=None, _local_addr=None)
+    with patch.dict(sys.modules, {'splusthon': root, 'splusthon.crypto': crypto,
+                                  'splusthon.network': network}):
+        sender = asyncio.run(connect(client, SimpleNamespace(id=3)))
+    assert seen and isinstance(seen[0], TcpFull) and sender is not client._sender

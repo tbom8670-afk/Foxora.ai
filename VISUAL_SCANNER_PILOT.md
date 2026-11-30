@@ -114,3 +114,18 @@ The label alone was ambiguous. The next private report distinguishes:
 sender could not connect). None proves that files are downloadable, and
 none authorizes guessing a media server address. Similar GetFile 422 behavior
 has been reported upstream in SoroPy issue #11 without a verified fix.
+
+### Experimental TCP file-edge fallback (not yet validated on this bot)
+
+For the observed `connect_OtherError_RPC400` WebSocket-upgrade failure, the
+scanner alone can try a separate TCP-full file-edge connection using the same
+DC's already-authorized account key. This follows the independently documented
+routing in FNC-Splus `src/fnc_splus/engine.py`: file DCs 1–5 use
+`im-server-1.splus.ir`, 6 uses `im-server-2.splus.ir`, and 8 uses
+`im-server-3.splus.ir`. It does not try arbitrary DCs, use another account,
+read or export keys to logs, transmit content externally, or send file RPCs on
+the primary message sender. Each connection has an 8-second upper bound and is
+closed after the bounded download; the existing 2 MiB cap still applies. The
+owner report labels successes `tcp_file_dc`, and failures use whitelisted error
+classes only. This is a protocol hypothesis for SPlusthon on Termux; successful
+file download still requires live testing with a fresh small image.

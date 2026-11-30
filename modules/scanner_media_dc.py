@@ -78,18 +78,39 @@ async def download(client, destination, *, message=None, entity=None):
     if dc is None or not getattr(dc, "media_only", False):
         raise MediaDcUnavailable("server exposes no media-only DC")
     sender = await _get_media_sender(client)
+    tcp_sender = None
     if sender is None or sender is getattr(client, "_sender", None):
         diagnostic = getattr(client, "_media_sender_last_failure", None)
         stage, kind, code = diagnostic if isinstance(diagnostic, tuple) and len(diagnostic) == 3 else (None, None, None)
-        if stage in {"connect", "export_auth", "import_auth", "setup"} and kind in {
-                "TimeoutError", "ConnectionError", "OSError", "RPCError", "AttributeError",
-                "TypeError", "ValueError", "RuntimeError", "OtherError"}:
-            detail = f"{stage}_{kind}"
-            if type(code) is int and 100 <= code <= 599:
-                detail += f"_RPC{code}"
-            raise MediaDcUnavailable("media sender is not connected:" + detail)
-        raise MediaDcUnavailable("media sender is not connected")
+        # A 400 during WS connect is a refused upgrade, not an auth failure.
+        # Independently validated Soroush file traffic uses TCP-full on a
+        # dedicated file edge with the existing same-DC session key.
+        if stage == "connect" and code == 400:
+            try:
+                from modules.scanner_file_tcp import connect
+                tcp_sender = await connect(client, dc)
+                sender = tcp_sender
+            except Exception as exc:
+                from modules.scanner_file_tcp import FileTcpUnavailable
+                if isinstance(exc, FileTcpUnavailable):
+                    reason = str(exc)
+                    if reason not in {"unsupported_dc", "different_dc", "no_authorized_key", "primary_sender"}:
+                        reason = "unknown"
+                    raise MediaDcUnavailable("tcp_file_dc:" + reason) from None
+                label = type(exc).__name__
+                label = label if label in {"TimeoutError", "ConnectionError", "OSError"} else "OtherError"
+                raise MediaDcUnavailable("tcp_file_dc:" + label) from None
+        else:
+            if stage in {"connect", "export_auth", "import_auth", "setup"} and kind in {
+                    "TimeoutError", "ConnectionError", "OSError", "RPCError", "AttributeError",
+                    "TypeError", "ValueError", "RuntimeError", "OtherError"}:
+                detail = f"{stage}_{kind}"
+                if type(code) is int and 100 <= code <= 599:
+                    detail += f"_RPC{code}"
+                raise MediaDcUnavailable("media sender is not connected:" + detail)
+            raise MediaDcUnavailable("media sender is not connected")
 
+    client._scanner_media_transport = "tcp_file_dc" if tcp_sender else "media_only_dc"
     path = Path(destination)
     path.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -119,3 +140,9 @@ async def download(client, destination, *, message=None, entity=None):
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+    finally:
+        if tcp_sender is not None:
+            try:
+                await asyncio.wait_for(tcp_sender.disconnect(), timeout=3)
+            except Exception:
+                pass
