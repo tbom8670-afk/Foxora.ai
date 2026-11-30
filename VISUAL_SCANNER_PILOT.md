@@ -2,7 +2,12 @@
 
 This is **off by default** in every group. A global owner, registered group
 owner, or ID-registered admin of that group can send `اسکنر روشن` or
-`اسکنر خاموش`. The switch is persistent per group. No bans, deletions,
+`اسکنر خاموش`. The switch is persistent per group. Authorized users can
+send `لاگ اسکنر` IN THE GROUP; a bounded text-only diagnostic report for
+that group is sent privately to the canonical global owner. No images,
+OCR transcripts, session secrets or filesystem paths are included. If the
+private message cannot be delivered, the group sees an explicit failure.
+Diagnostics reset when the bot process restarts. No bans, deletions,
 strikes or outgoing cloud API requests are used by this feature.
 
 ## On the actual Android/Termux device
@@ -36,10 +41,11 @@ actual phone*. This deployment environment cannot test Android native code.
 
 ## Boundaries
 
-Background jobs are limited to one total, without an unbounded queue. If
-the worker is busy, newer scans are **skipped**. Up to 2 MiB of each message's
+Background jobs are limited to one total; up to two media messages can wait
+in a bounded queue. Further scans are **skipped** and appear as `busy_drop`
+in the private diagnostics. Up to 2 MiB of each message's
 photo/GIF/MP4 metadata is accepted, with a 12-megapixel decoded still limit.
-Three frames maximum are sampled from GIFs (Pillow) or short videos
+Up to five frames are sampled from GIFs (Pillow) or short videos
 (FFmpeg); no complete-video verdict is implied. The current profile photo
 is checked only if SPlusthon returns a downloadable photo to this bot;
 profile video/animation is NOT implemented. Per-group/user/profile checks
@@ -50,3 +56,19 @@ Output scores mean model *confidence for an explicit body-part detection*,
 not percentage of nakedness. Text checks are a small pilot term list, not a
 comprehensive Persian moderation policy. False positives/negatives are
 expected. Inspect results manually before expanding this to enforcement.
+
+## Live test sequence
+
+1. Pull the latest `Foxora.ai/main`, restart the bot and send `اسکنر روشن`
+   in the test group (once for that group, if not already enabled).
+2. Post **one** small JPG or GIF from a separate user account. Wait up to
+   45 seconds, then send `لاگ اسکنر` in the SAME group as its registered
+   owner/admin. Read the report in the global owner's private chat.
+3. `media_seen=0` means SPlusthon didn't expose supported photo/document
+   metadata at this hook. `download_error` means the server/API download
+   failed. `analyzed` with `no_match` means frames were checked but the
+   detector/OCR did not cross the pilot threshold (65% for explicit body
+   parts). A warning is deliberately NOT guaranteed for every nude image.
+4. If the owner has not opened the bot's private chat, private delivery may
+   fail; the group gets an explicit error. The in-group confirmation is not
+   evidence that the actual image was flagged.

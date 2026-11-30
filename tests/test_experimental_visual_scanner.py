@@ -44,6 +44,10 @@ def setup_function():
     scanner._RECENT.clear()
     scanner._NOTICE.clear()
     scanner._TASKS.clear()
+    scanner._PENDING.clear()
+    scanner._STATS.clear()
+    scanner._HISTORY.clear()
+    scanner._LOG_SENT.clear()
 
 
 def test_opt_in_per_group_and_authorization_persistence():
@@ -149,13 +153,13 @@ def test_nudenet_and_persian_ocr_evidence_are_both_reportable(tmp_path):
     assert ('عبارت مشکوک در تصویر: پورن', 0) in findings
 
 
-def test_animated_gif_samples_only_three_frames(tmp_path):
+def test_animated_gif_samples_only_five_frames(tmp_path):
     from PIL import Image
     gif = tmp_path / 'tiny.gif'
     frames = [Image.new('RGB', (24, 24), (i*30, 0, 0)) for i in range(8)]
     frames[0].save(gif, save_all=True, append_images=frames[1:], duration=50, loop=0)
     paths = scanner._frames(str(gif), 'image', str(tmp_path))
-    assert len(paths) == 3
+    assert len(paths) == 5
     assert all(Path(path).exists() for path in paths)
 
 
@@ -178,5 +182,134 @@ def test_pilot_message_media_warns_without_modifying_message(tmp_path):
         assert 'منبع: رسانهٔ پیام' in client.sent[0][1]
         assert 'عبارت مشکوک' in client.sent[0][1]
         assert ev.replies == []
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())
+
+
+def test_soroush_nested_document_and_photo_are_recognized():
+    doc = SimpleNamespace(mime_type='video/mp4', size=7000, attributes=[])
+    message = SimpleNamespace(id=9, document=None, photo=None, gif=None,
+                              file=None, media=SimpleNamespace(document=doc))
+    assert scanner._media_kind(message) == 'video'
+    photo = SimpleNamespace(id=10, document=None, photo=None, gif=None,
+                            file=None, media=SimpleNamespace(photo=object()))
+    assert scanner._media_kind(photo) == 'image'
+    huge = SimpleNamespace(id=11, document=None, photo=None, gif=None,
+                           file=None, media=SimpleNamespace(document=SimpleNamespace(
+                               mime_type='image/gif', size=scanner.MAX_MEDIA_BYTES + 1)))
+    assert scanner._media_details(huge) == (None, 'media_oversize')
+
+
+def test_bounded_queue_keeps_two_burst_media_events():
+    async def run():
+        gate = asyncio.Event()
+        done = []
+        async def slow(bot, event, group, uid, profile, kind):
+            done.append(event.message.id)
+            if len(done) == 1:
+                await gate.wait()
+        media = lambda id: SimpleNamespace(id=id, photo=object(), document=None,
+                                           file=None, gif=None, edit_date=None)
+        with patch.object(scanner, '_scan', side_effect=slow):
+            scanner.schedule(None, Event(media(1)), 77, 3)
+            scanner.schedule(None, Event(media(2)), 77, 3)
+            scanner.schedule(None, Event(media(3)), 77, 3)
+            scanner.schedule(None, Event(media(4)), 77, 3)
+            assert len(scanner._PENDING) == 2
+            assert scanner._STATS['77']['busy_drop'] == 2
+            gate.set()
+            await _drain()
+            assert done == [1, 2]
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())
+
+
+def test_log_command_sends_only_to_global_owner_private_chat():
+    async def run():
+        client = Client()
+        b = SimpleNamespace(client=client,
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        scanner._ENABLED['77'] = True
+        scanner._trace(77, 'media_seen', 123)
+        scanner._trace(77, 'download_error', 123)
+        event = Event()
+        with (patch.object(scanner, '_authorized', return_value=True),
+              patch.object(scanner, 'get_owner', return_value={'user_id': 999})):
+            assert await scanner.command(b, event, 77, 3, scanner.LOG)
+        assert event.replies == ['✅ لاگ همین گروه به پیوی مالک سراسری فرستاده شد.']
+        assert len(client.sent) == 1
+        target, report = client.sent[0]
+        assert target == 999
+        assert 'گروه 77' in report and 'download_error' in report
+        assert 'تصویر' not in report and 'پورن' not in report
+    asyncio.run(run())
+
+
+def test_failed_media_download_appears_in_private_log():
+    async def run():
+        client = Client()
+        b = SimpleNamespace(client=client,
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        media = SimpleNamespace(id=22, photo=object(), document=None,
+                                file=None, gif=None, edit_date=None)
+        event = Event(media)
+        async def broken(*args, **kwargs):
+            raise RuntimeError('failure')
+        event.download_media = broken
+        await scanner._scan(b, event, 77, '3', False, 'image')
+        assert scanner._STATS['77']['download_error'] == 1
+        assert 'download_error' in scanner._report(77)
+        assert not client.sent
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())
+
+
+def test_client_download_fallback_for_nested_soroush_document():
+    async def run():
+        class FallbackClient(Client):
+            async def download_media(self, message, file):
+                assert message.media.document.mime_type == 'image/gif'
+                Path(file).write_bytes(b'GIF89a')
+                return file
+        client = FallbackClient()
+        b = SimpleNamespace(client=client,
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        doc = SimpleNamespace(mime_type='image/gif', size=6, attributes=[])
+        message = SimpleNamespace(id=123, photo=None, document=None, file=None,
+                                  gif=None, media=SimpleNamespace(document=doc))
+        event = Event(message)
+        with patch.object(scanner, '_analyze', return_value=[('عبارت مشکوک در تصویر: پورن', 0)]):
+            await scanner._scan(b, event, 77, '3', False, scanner._media_kind(message))
+        assert scanner._STATS['77']['media_downloaded'] == 1
+        assert scanner._STATS['77']['notice_sent'] == 1
+        assert client.sent[0][0] == 77
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())
+
+
+def test_private_log_delivery_failure_is_visible_in_group():
+    async def run():
+        class FailingClient(Client):
+            async def send_message(self, group, text):
+                raise RuntimeError('owner not reachable')
+        b = SimpleNamespace(client=FailingClient(),
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        event = Event()
+        with (patch.object(scanner, '_authorized', return_value=True),
+              patch.object(scanner, 'get_owner', return_value={'user_id': 999})):
+            assert await scanner.command(b, event, 77, 3, scanner.LOG)
+        assert 'ارسال لاگ به پیوی مالک سراسری انجام نشد' in event.replies[0]
+    asyncio.run(run())
+
+
+def test_failed_frame_decode_is_reported_as_no_frames():
+    async def run():
+        b = SimpleNamespace(client=Client(),
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        with patch.object(scanner, '_analyze', side_effect=scanner.NoFramesError):
+            await scanner._analyze_and_notify(b, 77, '3', '@alice', 1,
+                                              'رسانهٔ پیام', 'unused', 'image')
+        assert scanner._STATS['77']['no_frames'] == 1
+        assert 'no_frames' in scanner._report(77)
     scanner._ENABLED['77'] = True
     asyncio.run(run())
