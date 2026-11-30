@@ -4524,6 +4524,7 @@ _INTERNAL_EXACT_COMMANDS = frozenset({
     "انتقال سکه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن",
     "سنجاق", "پیام سنجاق", "پاک", "پاک کامل", "ریست آمار", "ریست اخراجی ها", "برسی اخراجی ها", "بررسی اخراجی ها",
     "ایجاد کال", "قطع کال",
+    "اسکنر روشن", "اسکنر خاموش",
     "سطح گروه", "سابقه ها", "سابقه‌ها", "راهنمای امتیاز", "امتیاز من",
     "رتبه ها", "رتبه‌ها", "فعال سازی", "فعال", "غیر فعال",
     "لغو کلمات ممنوعه", "فعال کلمات ممنوعه", "پاکسازی خودکار",
@@ -4889,6 +4890,20 @@ async def handle_new_message(bot, event):
                     "NATIVE ADMIN WARNING DELETE FAILED "
                     f"chat_id={chat_id} error={warning_drop_error!r}"
                 )
+
+        # 🧪 Isolated visual scanner pilot: metadata-only hot path; no wait,
+        # download, OCR or inference in this handler. Only Foxora.ai.
+        if not getattr(event, "is_private", False):
+            from modules import experimental_visual_scanner as _visual_pilot
+            scanner_text = normalize_command(message_text)
+            scanner_actor = (getattr(event, "sender_id", None)
+                             or getattr(getattr(event, "sender", None), "id", None))
+            if scanner_text in _visual_pilot.COMMANDS:
+                if await _visual_pilot.command(
+                        bot, event, chat_id, scanner_actor, scanner_text):
+                    return
+            else:
+                _visual_pilot.schedule(bot, event, chat_id, scanner_actor)
 
         # 🖼 Public group backgrounds and global-owner photo registration.
         # Route before generic text/media handlers; no other command changes.
