@@ -68,7 +68,7 @@ def _authorized(chat_id, user_id):
 
 def _requirements():
     missing = []
-    for module in ("PIL", "onnxruntime", "cv2", "nudenet"):
+    for module in ("PIL", "numpy", "onnxruntime", "nudenet"):
         if importlib.util.find_spec(module) is None:
             missing.append(module)
     if not shutil.which("ffmpeg"):
@@ -194,8 +194,8 @@ def schedule(bot, event, chat_id, user_id):
 def _detector():
     global _DETECTOR
     if _DETECTOR is None:
-        from nudenet import NudeDetector
-        _DETECTOR = NudeDetector()  # model loaded once, in a worker thread
+        from modules.nudenet_onnx_pillow import NudeDetector
+        _DETECTOR = NudeDetector()  # bundled ONNX model; no cv2 needed
     return _DETECTOR
 
 

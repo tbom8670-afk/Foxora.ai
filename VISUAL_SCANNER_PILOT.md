@@ -7,31 +7,28 @@ strikes or outgoing cloud API requests are used by this feature.
 
 ## On the actual Android/Termux device
 
-Install native dependencies from Termux packages, rather than Linux/glibc
-Python wheels. OpenCV's Python binding is **`python-opencv-python` in the
-Termux X11 repository**, NOT `python-opencv` in the main repository.
-Package availability depends on the Termux mirror and device. Run these
-commands in the same Termux/Python environment that runs the bot:
+Install native dependencies from Termux's **main** repository; the X11
+OpenCV/Qt dependency is NOT required. The `nudenet==3.4.2` package supplies
+only its bundled `320n.onnx` weights. The bot's Pillow + NumPy adapter loads
+that model directly through Termux's ONNX Runtime, without importing
+`nudenet` itself (which requires cv2). Keep this in the same Python
+environment that runs the bot:
 
 ```sh
 pkg update
 pkg install python-numpy python-pillow python-onnxruntime tesseract ffmpeg
-pkg install x11-repo
-pkg update
-pkg install python-opencv-python
-python -c 'import cv2, numpy, PIL, onnxruntime; print("native imports OK")'
-tesseract --list-langs
+python -m pip install --no-deps 'nudenet==3.4.2'
+python -c 'from PIL import Image; import numpy, onnxruntime; print("native imports OK")'
+tesseract --list-langs  # fas and eng must both be present
 ```
 
-The language list **must contain `fas`**. If absent, obtain the official
-`fas.traineddata` from `tesseract-ocr/tessdata_fast` and install it into
-`$PREFIX/share/tessdata/`; check `tesseract --list-langs` again. Keep the
-model file out of Git. Then install only the Python wrapper and bundled
-model without replacing the Android-native ONNX/OpenCV packages:
+If `fas` is missing, install the official `fas.traineddata` from
+`tesseract-ocr/tessdata_fast` into `$PREFIX/share/tessdata/`.
+**Do not use `from nudenet import NudeDetector` as an installation test:**
+that upstream wrapper imports cv2. With the updated Foxora.ai code:
 
 ```sh
-python -m pip install --no-deps 'nudenet==3.4.2'
-python -c 'from nudenet import NudeDetector; print(NudeDetector().detect)'
+python -c 'from modules.nudenet_onnx_pillow import NudeDetector; NudeDetector(); print("scanner ready without cv2")'
 ```
 
 If an import fails, do not turn on scanning: troubleshoot packages *on the
