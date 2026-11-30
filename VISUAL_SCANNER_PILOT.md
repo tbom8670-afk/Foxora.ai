@@ -84,3 +84,23 @@ a refreshed user entity. The private log records only method names,
 exception **classes** and numeric RPC codes, never raw exception text,
 images or OCR transcripts. The pilot never deletes user messages, even
 when a test warning is generated.
+
+## Server RPC 422: dedicated authenticated file connection
+
+The live pilot on the user's Termux returned `RPCError 422` from
+`SPlusthon.download_media` for both images and GIFs and from
+`download_profile_photo`. This means **zero bytes were downloaded**, so the
+configured 65% threshold was never evaluated. SPlusthon's default file
+iterator uses the main message sender when the file DC has the same numeric
+DC ID. This repository already has an authenticated media-only sender for
+uploads (`modules/splusthon_upload_fix.py`). When the normal download returns
+422, the pilot now attempts bounded `upload.GetFileRequest` chunks through
+that media-only sender, using the **same logged-in bot account**. It never
+falls back to an unauthenticated endpoint or sends image data to an outside
+service. If the server does not advertise a `media_only` DC, the owner-only
+log records `MediaDcUnavailable` instead of pretending that download worked.
+
+This route has offline tests, but media-only downloads are **NOT yet verified
+on the live Soroush/Termux account**. Pull, restart, send a fresh small photo,
+wait, and use `لاگ اسکنر` in the same group to read the result in the
+canonical global owner's private chat. The pilot still does not delete media.

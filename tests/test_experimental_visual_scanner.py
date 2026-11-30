@@ -356,3 +356,35 @@ def test_log_keeps_error_class_not_sensitive_exception_text():
         assert 'secret-session-value' not in report
     scanner._ENABLED['77'] = True
     asyncio.run(run())
+
+
+def test_rpc422_tries_dedicated_media_dc_and_then_analyzes(tmp_path):
+    async def run():
+        class Server422(Exception):
+            code = 422
+        class Client422(Client):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+            async def download_media(self, media, file):
+                self.calls += 1
+                raise Server422('file request on connection server')
+        client = Client422()
+        b = SimpleNamespace(client=client,
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        raw = SimpleNamespace(document=SimpleNamespace(mime_type='image/gif', size=8))
+        event = Event(SimpleNamespace(id=99, media=raw))
+        async def dc_download(client, destination, *, message=None, entity=None):
+            assert message is event.message
+            Path(destination).write_bytes(b'GIF89a!!')
+            return destination
+        with (patch('modules.scanner_media_dc.download', side_effect=dc_download),
+              patch.object(scanner, '_analyze', return_value=[('تصویر مشکوک به برهنگی', .9)])):
+            await scanner._scan(b, event, 77, '3', False, 'image')
+        assert client.calls == 1  # don't repeat the same 422 on the main connection
+        assert scanner._STATS['77']['media_downloaded'] == 1
+        assert scanner._STATS['77']['analyzed'] == 1
+        assert scanner._STATS['77']['notice_sent'] == 1
+        assert 'media_only_dc' in scanner._report(77)
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())

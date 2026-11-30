@@ -407,6 +407,7 @@ async def _scan(bot, event, group, uid, profile, kind):
                 if callable(downloader):
                     attempts.append(("event", lambda target: downloader(file=target)))
                 errors = []
+                server_422 = False
                 for index, (source, download) in enumerate(attempts):
                     try:
                         # Raw SPlusthon MessageMediaPhoto/Document avoids
@@ -422,6 +423,20 @@ async def _scan(bot, event, group, uid, profile, kind):
                         errors.append(f"{source}:empty")
                     except Exception as exc:
                         errors.append(f"{source}:{_error_code(exc)}")
+                        if getattr(exc, "code", None) == 422:
+                            server_422 = True
+                            break  # all three old routes use the same main sender
+                if not sources and server_422:
+                    try:
+                        from modules.scanner_media_dc import download as media_dc_download
+                        path = await asyncio.wait_for(media_dc_download(
+                            bot.client, str(Path(temp) / "media-dc-file"),
+                            message=message), timeout=22)
+                        if path and Path(path).is_file():
+                            sources.append(("رسانهٔ پیام", path, kind))
+                            _trace(group, "media_downloaded", mid, "media_only_dc")
+                    except Exception as exc:
+                        errors.append(f"media_only_dc:{_error_code(exc)}")
                 if not sources:
                     if errors and all(item.endswith(":empty") for item in errors):
                         _trace(group, "download_empty_or_oversize", mid,
@@ -475,6 +490,19 @@ async def _scan(bot, event, group, uid, profile, kind):
                             errors.append(f"{source}:empty")
                         except Exception as exc:
                             errors.append(f"{source}:{_error_code(exc)}")
+                    if not downloaded and any("RPC:422" in item for item in errors):
+                        try:
+                            from modules.scanner_media_dc import download as media_dc_download
+                            path = await asyncio.wait_for(media_dc_download(
+                                bot.client, str(Path(temp) / "media-dc-profile.jpg"),
+                                entity=entity), timeout=22)
+                            if path and Path(path).is_file():
+                                _trace(group, "profile_downloaded", mid, "media_only_dc")
+                                await _analyze_and_notify(bot, group, uid, label, mid,
+                                                          "عکس پروفایل", path, "image")
+                                downloaded = True
+                        except Exception as exc:
+                            errors.append(f"media_only_dc:{_error_code(exc)}")
                     if not downloaded:
                         _trace(group, "profile_download_error", mid,
                                ",".join(errors)[:140])
