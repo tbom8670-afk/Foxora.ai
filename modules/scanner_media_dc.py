@@ -88,13 +88,13 @@ async def download(client, destination, *, message=None, entity=None):
         if stage == "connect" and code == 400:
             try:
                 from modules.scanner_file_tcp import connect
-                tcp_sender = await connect(client, dc)
+                tcp_sender = await connect(client)
                 sender = tcp_sender
             except Exception as exc:
                 from modules.scanner_file_tcp import FileTcpUnavailable
                 if isinstance(exc, FileTcpUnavailable):
                     reason = str(exc)
-                    if reason not in {"unsupported_dc", "different_dc", "no_authorized_key", "primary_sender"}:
+                    if reason not in {"unsupported_dc", "no_authorized_key", "primary_sender"}:
                         reason = "unknown"
                     raise MediaDcUnavailable("tcp_file_dc:" + reason) from None
                 label = type(exc).__name__

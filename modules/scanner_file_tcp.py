@@ -2,7 +2,8 @@
 
 FNC-Splus's independently tested file routing uses im-server-1/-2/-3 on
 TCP-full and the current DC auth key, not WebSocket /apiws or export/import.
-Only attempt this after a WebSocket upgrade 400 and only for the *same* DC.
+Only attempt this after a WebSocket upgrade 400; route by the authenticated
+session DC, which can differ from the advertised media-only DC option.
 Never send a file RPC to the primary connection sender.
 """
 import asyncio
@@ -18,14 +19,12 @@ def _file_host(dc_id):
     return f"im-server-{1 if dc_id <= 5 else 2 if dc_id == 6 else 3}.splus.ir"
 
 
-async def connect(client, dc):
+async def connect(client):
     from splusthon.crypto import AuthKey
     from splusthon.network import ConnectionTcpFull, MTProtoSender
 
     session = getattr(client, "session", None)
     dc_id = getattr(session, "dc_id", None)
-    if dc_id != getattr(dc, "id", None):
-        raise FileTcpUnavailable("different_dc")
     host = _file_host(dc_id)
     raw_key = getattr(getattr(session, "auth_key", None), "key", None)
     if not isinstance(raw_key, bytes) or len(raw_key) != 256:

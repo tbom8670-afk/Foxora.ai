@@ -129,3 +129,9 @@ closed after the bounded download; the existing 2 MiB cap still applies. The
 owner report labels successes `tcp_file_dc`, and failures use whitelisted error
 classes only. This is a protocol hypothesis for SPlusthon on Termux; successful
 file download still requires live testing with a fresh small image.
+
+The advertised `media_only` option can belong to a different DC from the
+current account session. It cannot be used as a guard for the independent
+TCP file edge: that edge is chosen by the session's own DC ID (and its own
+session auth key), as in FNC-Splus. This fixes the `tcp_file_dc:different_dc`
+preflight refusal observed in live scanner logs; TCP success is still unverified.

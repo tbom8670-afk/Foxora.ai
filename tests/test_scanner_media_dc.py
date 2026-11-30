@@ -101,8 +101,8 @@ def test_ws_upgrade_400_tries_separate_tcp_file_sender_and_closes(tmp_path):
             closed.append(True)
 
     tcp = TcpSender()
-    async def connect(client_arg, dc):
-        assert client_arg is client and dc.media_only
+    async def connect(client_arg):
+        assert client_arg is client
         client.media_sender = tcp
         return tcp
     fake = fake_modules(client)
@@ -130,7 +130,7 @@ def test_no_tcp_probe_for_ws_auth_failure(tmp_path):
     assert not client.requests
 
 
-def test_tcp_host_allowlist_and_no_cross_dc():
+def test_tcp_host_allowlist():
     from modules.scanner_file_tcp import _file_host, FileTcpUnavailable
     assert _file_host(3) == 'im-server-1.splus.ir'
     assert _file_host(6) == 'im-server-2.splus.ir'
@@ -169,5 +169,30 @@ def test_tcp_connector_reuses_same_dc_key_and_tcp_full_only():
                              _log={}, _sender=object(), _proxy=None, _local_addr=None)
     with patch.dict(sys.modules, {'splusthon': root, 'splusthon.crypto': crypto,
                                   'splusthon.network': network}):
-        sender = asyncio.run(connect(client, SimpleNamespace(id=3)))
+        sender = asyncio.run(connect(client))
     assert seen and isinstance(seen[0], TcpFull) and sender is not client._sender
+
+
+def test_tcp_fallback_ignores_other_advertised_dc_and_uses_session(tmp_path):
+    client = Client()
+    client.session = SimpleNamespace(dc_id=3)
+    client._media_sender_last_failure = ('connect', 'OtherError', 400)
+    doc = SimpleNamespace(id=11, access_hash=22, file_reference=b'ref', size=7)
+    tcp = SimpleNamespace(disconnect=None)
+    async def disconnect(): pass
+    tcp.disconnect = disconnect
+    async def connect(account):
+        assert account.session.dc_id == 3
+        account.media_sender = tcp
+        return tcp
+    fake = fake_modules(client)
+    fake['modules.splusthon_upload_fix']._find_media_dc = lambda account: SimpleNamespace(
+        id=8, media_only=True)
+    async def no_ws(account): return None
+    fake['modules.splusthon_upload_fix']._get_media_sender = no_ws
+    with patch.dict(sys.modules, fake), patch.object(
+            __import__('modules.scanner_file_tcp', fromlist=['connect']), 'connect', connect):
+        result = asyncio.run(media_dc.download(
+            client, tmp_path/'different-dc', message=SimpleNamespace(document=doc)))
+    assert Path(result).read_bytes() == b'picture'
+    assert client._scanner_media_transport == 'tcp_file_dc'
