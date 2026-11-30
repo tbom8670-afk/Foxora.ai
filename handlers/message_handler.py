@@ -4929,7 +4929,7 @@ async def handle_new_message(bot, event):
             from handlers.command_photo_handler import bind_overlay
             command_photo_token = bind_overlay(overlay)
 
-        # 📞 Owner-only group-scoped meet calls. No RPC on unrelated text.
+        # 📞 Registered-admin group-scoped meet calls. No RPC on unrelated text.
         if not getattr(event, "is_private", False):
             from handlers import group_call
             call_text = normalize_command(message_text)

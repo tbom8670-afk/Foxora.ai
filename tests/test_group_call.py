@@ -78,7 +78,10 @@ def run(scenario):
           patch.object(call.runtime_db, 'kv_get', side_effect=get),
           patch.object(call.runtime_db, 'kv_delete', side_effect=delete),
           patch.object(call, '_creation_date', return_value='دوشنبه ۹ آذر ۱۴۰۵'),
-          patch.object(call, 'is_global_owner', side_effect=lambda uid: uid == 1)):
+          patch.object(call, 'is_global_owner', side_effect=lambda uid: uid == 1),
+          patch.object(call, 'get_group_owner', side_effect=lambda gid: {'77': 3, '88': 4}.get(str(gid))),
+          patch.object(call.admin_storage, 'is_admin',
+                       side_effect=lambda gid, uid: str(gid) == '77' and uid == 5)):
         asyncio.run(scenario(stored))
 
 
@@ -189,4 +192,46 @@ def test_simultaneous_create_in_one_group_starts_only_one_call():
         assert [type(x) for x in client.rpcs] == [Create, Resolve]
         assert first.replies[0].endswith('https://splus.ir/meet/call-1')
         assert second.replies[0].endswith('https://splus.ir/meet/call-1')
+    run(scenario)
+
+
+def test_registered_owner_and_registered_admin_manage_only_their_group():
+    async def scenario(stored):
+        client = Client()
+        b = bot(client)
+        owner_event = Event(username='owner')
+        assert await call.handle(b, owner_event, 77, 3, call.CREATE)
+        assert 'سازنده تماس: @owner' in owner_event.replies[0]
+        assert len(client.rpcs) == 1
+        admin_event = Event(username='admin')
+        assert await call.handle(b, admin_event, 77, 5, call.END)
+        assert admin_event.replies == ['✅ کال این گروه قطع شد.']
+        assert (call.CALLS_NS, '77') not in stored
+        assert [type(x) for x in client.rpcs] == [Create, Resolve, Discard]
+        other = Event()
+        assert await call.handle(b, other, 88, 5, call.CREATE)
+        assert 'فقط برای مالک سراسری، مالک ثبت‌شده یا ادمین ثبت‌شدهٔ همین گروه' in other.replies[0]
+        assert len(client.rpcs) == 3
+        other_owner = Event(title='گروه دو')
+        assert await call.handle(b, other_owner, 88, 4, call.CREATE)
+        assert stored[(call.CALLS_NS, '88')]['slug'] == 'call-4'
+        assert (call.CALLS_NS, '77') not in stored
+    run(scenario)
+
+
+def test_unverified_and_removed_admin_ids_cannot_manage_calls():
+    async def scenario(stored):
+        client = Client()
+        b = bot(client)
+        for uid in (None, 0, -1, True, 'fake', 6):
+            event = Event()
+            assert await call.handle(b, event, 77, uid, call.CREATE)
+            assert 'ادمین ثبت‌شدهٔ همین گروه' in event.replies[0]
+        assert not client.rpcs
+        stored[(call.CALLS_NS, '77')] = {'slug': 'call-1'}
+        event = Event()
+        assert await call.handle(b, event, 77, 6, call.END)
+        assert 'ادمین ثبت‌شدهٔ همین گروه' in event.replies[0]
+        assert stored[(call.CALLS_NS, '77')]['slug'] == 'call-1'
+        assert not client.rpcs
     run(scenario)

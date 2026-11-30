@@ -1,4 +1,4 @@
-"""Owner-only group-scoped Soroush meet links (public outside the group).
+"""Registered-admin group-scoped Soroush meet links (public outside the group).
 
 This uses the account's conference API, not Telegram's unrelated phone API.
 The invitation is ordinary bot text, never a forged native service message.
@@ -9,8 +9,9 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import re
 
-from modules import runtime_db
+from modules import admin_storage, runtime_db
 from modules.group_id import normalize_group_id
+from modules.group_storage import get_group_owner
 from modules.owner_check import is_global_owner
 
 CREATE = "ایجاد کال"
@@ -147,6 +148,28 @@ async def _end(bot, event, chat_id):
     await event.reply("✅ کال این گروه قطع شد.")
 
 
+def _may_manage_call(chat_id, user_id):
+    """Only authenticated IDs: global owner or this group's registered roles.
+
+    Username-only legacy admin records are intentionally not accepted: a
+    mutable username alone is not sufficient authorization for a public call.
+    """
+    if user_id is None or isinstance(user_id, bool):
+        return False
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    if uid <= 0:
+        return False
+    if is_global_owner(uid):
+        return True
+    owner = get_group_owner(chat_id)
+    if owner is not None and str(owner) == str(uid):
+        return True
+    return admin_storage.is_admin(chat_id, uid)
+
+
 async def handle(bot, event, chat_id, user_id, text):
     if text not in COMMANDS or chat_id is None or getattr(event, "is_private", False):
         return False
@@ -154,8 +177,8 @@ async def handle(bot, event, chat_id, user_id, text):
             or getattr(event, "_is_edited_message", False)
             or getattr(getattr(event, "message", None), "edit_date", None)):
         return False
-    if user_id is None or not is_global_owner(user_id):
-        await event.reply("❌ این دستور فقط برای مالک سراسری است.")
+    if not _may_manage_call(chat_id, user_id):
+        await event.reply("❌ این دستور فقط برای مالک سراسری، مالک ثبت‌شده یا ادمین ثبت‌شدهٔ همین گروه است.")
         return True
     key = normalize_group_id(chat_id)
     lock = _GROUP_LOCKS.setdefault(key, asyncio.Lock())
