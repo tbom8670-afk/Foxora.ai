@@ -8,11 +8,17 @@ strikes or outgoing cloud API requests are used by this feature.
 ## On the actual Android/Termux device
 
 Install native dependencies from Termux packages, rather than Linux/glibc
-Python wheels. Package availability depends on the Termux mirror and device:
+Python wheels. OpenCV's Python binding is **`python-opencv-python` in the
+Termux X11 repository**, NOT `python-opencv` in the main repository.
+Package availability depends on the Termux mirror and device. Run these
+commands in the same Termux/Python environment that runs the bot:
 
 ```sh
 pkg update
-pkg install python-numpy python-opencv python-pillow python-onnxruntime tesseract ffmpeg
+pkg install python-numpy python-pillow python-onnxruntime tesseract ffmpeg
+pkg install x11-repo
+pkg update
+pkg install python-opencv-python
 python -c 'import cv2, numpy, PIL, onnxruntime; print("native imports OK")'
 tesseract --list-langs
 ```
