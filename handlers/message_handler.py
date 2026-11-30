@@ -4523,7 +4523,7 @@ _INTERNAL_EXACT_COMMANDS = frozenset({
     "ثبت قوانین", "حذف قوانین", "ثبت اصل", "اصلم", "موجودی", "فروشگاه",
     "انتقال سکه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن",
     "سنجاق", "پیام سنجاق", "پاک", "پاک کامل", "ریست آمار", "ریست اخراجی ها", "برسی اخراجی ها", "بررسی اخراجی ها",
-    "ایجاد کال", "تنظیم موسیقی کال", "پخش موسیقی",
+    "ایجاد کال", "قطع کال",
     "سطح گروه", "سابقه ها", "سابقه‌ها", "راهنمای امتیاز", "امتیاز من",
     "رتبه ها", "رتبه‌ها", "فعال سازی", "فعال", "غیر فعال",
     "لغو کلمات ممنوعه", "فعال کلمات ممنوعه", "پاکسازی خودکار",
@@ -4929,14 +4929,14 @@ async def handle_new_message(bot, event):
             from handlers.command_photo_handler import bind_overlay
             command_photo_token = bind_overlay(overlay)
 
-        # 🔊 Owner-only standalone meet call test. No RPC on unrelated text.
+        # 📞 Owner-only group-scoped meet calls. No RPC on unrelated text.
         if not getattr(event, "is_private", False):
-            from handlers import group_call_test
+            from handlers import group_call
             call_text = normalize_command(message_text)
-            if call_text in group_call_test.COMMANDS:
+            if call_text in group_call.COMMANDS:
                 call_actor = (getattr(event, "sender_id", None)
                               or getattr(getattr(event, "sender", None), "id", None))
-                if await group_call_test.handle(
+                if await group_call.handle(
                         bot, event, chat_id, call_actor, call_text):
                     return
 

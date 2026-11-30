@@ -1,6 +1,0 @@
-# Experimental voice call playback only; do NOT add to the main bot install.
-# Native Android/Termux has no verified LiveKit RTC wheel: check your device
-# before installing. Creating meet links uses the existing splusthon package.
-spluslib==2.1.0
-livekit>=1.1,<2
-# ffmpeg is an OS executable, not a pip dependency (Termux: pkg install ffmpeg).
