@@ -388,3 +388,11 @@ def test_rpc422_tries_dedicated_media_dc_and_then_analyzes(tmp_path):
         assert 'media_only_dc' in scanner._report(77)
     scanner._ENABLED['77'] = True
     asyncio.run(run())
+
+
+def test_media_dc_error_diagnostic_uses_only_whitelisted_reason():
+    from modules.scanner_media_dc import MediaDcUnavailable
+    assert scanner._error_code(MediaDcUnavailable('server exposes no media-only DC')) == (
+        'MediaDcUnavailable:no_advertised_media_dc')
+    assert scanner._error_code(MediaDcUnavailable('secret-private-path')) == (
+        'MediaDcUnavailable:unknown')

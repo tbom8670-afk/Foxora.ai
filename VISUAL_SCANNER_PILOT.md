@@ -104,3 +104,13 @@ This route has offline tests, but media-only downloads are **NOT yet verified
 on the live Soroush/Termux account**. Pull, restart, send a fresh small photo,
 wait, and use `لاگ اسکنر` in the same group to read the result in the
 canonical global owner's private chat. The pilot still does not delete media.
+
+### `MediaDcUnavailable` diagnosis
+
+The label alone was ambiguous. The next private report distinguishes:
+`config_unavailable` (could not read server DC config),
+`no_advertised_media_dc` (config has no `media_only` DC), and
+`media_connection_unavailable` (a media-only DC exists but an authenticated
+sender could not connect). None proves that files are downloadable, and
+none authorizes guessing a media server address. Similar GetFile 422 behavior
+has been reported upstream in SoroPy issue #11 without a verified fix.

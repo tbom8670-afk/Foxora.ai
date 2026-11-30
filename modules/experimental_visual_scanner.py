@@ -91,6 +91,15 @@ def _trace(chat_id, step, message_id=None, detail=None):
 
 def _error_code(exc):
     label = type(exc).__name__[:64]
+    # These three strings originate ONLY from our own scanner_media_dc.py.
+    # Never include arbitrary RPC exception text or file URLs in owner logs.
+    if label == "MediaDcUnavailable":
+        safe_reasons = {
+            "no server config": "config_unavailable",
+            "server exposes no media-only DC": "no_advertised_media_dc",
+            "media sender is not connected": "media_connection_unavailable",
+        }
+        label += ":" + safe_reasons.get(str(exc), "unknown")
     code = getattr(exc, "code", None)
     if isinstance(code, int) and not isinstance(code, bool):
         label += f" RPC:{code}"
