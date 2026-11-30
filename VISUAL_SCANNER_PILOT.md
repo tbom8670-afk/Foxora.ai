@@ -72,3 +72,15 @@ expected. Inspect results manually before expanding this to enforcement.
 4. If the owner has not opened the bot's private chat, private delivery may
    fail; the group gets an explicit error. The in-group confirmation is not
    evidence that the actual image was flagged.
+
+## Why an explicit image may have no warning
+
+`آستانهٔ آزمایشی تشخیص برهنگی: ۶۵٪` is only a CONFIGURED threshold,
+**not a finding**. If the owner's log says `دانلود موفق: ۰` and
+`تحلیل انجام‌شده: ۰`, the model never saw the image. The new download
+adapter tries SPlusthon raw `message.media`, then the full message, then
+the message/event download method; it also retries profile photos using
+a refreshed user entity. The private log records only method names,
+exception **classes** and numeric RPC codes, never raw exception text,
+images or OCR transcripts. The pilot never deletes user messages, even
+when a test warning is generated.

@@ -313,3 +313,46 @@ def test_failed_frame_decode_is_reported_as_no_frames():
         assert 'no_frames' in scanner._report(77)
     scanner._ENABLED['77'] = True
     asyncio.run(run())
+
+
+def test_raw_soroush_media_download_preferred_over_message():
+    async def run():
+        class RawClient(Client):
+            def __init__(self):
+                super().__init__()
+                self.calls = []
+            async def download_media(self, media, file):
+                self.calls.append(media)
+                Path(file).write_bytes(b'GIF89a')
+                return file
+        client = RawClient()
+        b = SimpleNamespace(client=client,
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        raw = SimpleNamespace(document=SimpleNamespace(mime_type='image/gif', size=6))
+        msg = SimpleNamespace(id=77, media=raw)
+        event = Event(msg)
+        with patch.object(scanner, '_analyze', return_value=[]):
+            await scanner._scan(b, event, 77, '3', False, 'image')
+        assert client.calls == [raw]
+        assert scanner._STATS['77']['media_downloaded'] == 1
+        assert scanner._STATS['77']['analyzed'] == 1
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())
+
+
+def test_log_keeps_error_class_not_sensitive_exception_text():
+    async def run():
+        class PrivateError(Exception):
+            code = 422
+        class FailedClient(Client):
+            async def download_media(self, media, file):
+                raise PrivateError('secret-session-value')
+        b = SimpleNamespace(client=FailedClient(),
+                            logger=SimpleNamespace(log_error=lambda msg: None))
+        msg = SimpleNamespace(id=78, media=SimpleNamespace(photo=object()))
+        await scanner._scan(b, Event(msg), 77, '3', False, 'image')
+        report = scanner._report(77)
+        assert 'PrivateError RPC:422' in report
+        assert 'secret-session-value' not in report
+    scanner._ENABLED['77'] = True
+    asyncio.run(run())

@@ -77,13 +77,24 @@ def _authorized(chat_id, user_id):
             or admin_storage.is_admin(chat_id, uid))
 
 
-def _trace(chat_id, step, message_id=None):
+def _trace(chat_id, step, message_id=None, detail=None):
     """Bounded, text-only diagnostics; never store media or recognized text."""
     group = _key(chat_id)
     _STATS[group][step] += 1
     when = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
     marker = f" پیام {message_id}" if message_id is not None else ""
-    _HISTORY[group].append(f"{when}{marker} — {step}")
+    # A class name / numeric RPC code is safe to send to the owner; raw
+    # exception strings can contain media URLs, session data or usernames.
+    suffix = f" ({detail})" if detail else ""
+    _HISTORY[group].append(f"{when}{marker} — {step}{suffix}")
+
+
+def _error_code(exc):
+    label = type(exc).__name__[:64]
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        label += f" RPC:{code}"
+    return label
 
 
 def _report(chat_id):
@@ -102,7 +113,8 @@ def _report(chat_id):
              f"هشدار ارسال‌شده: {counts['notice_sent']}",
              f"ردشده به‌علت حجم/ابهام: {counts['media_oversize'] + counts['media_unknown_size']}",
              f"جاافتاده به‌علت شلوغی: {counts['busy_drop']}",
-             f"خطا در دانلود/تحلیل: {counts['download_error'] + counts['inference_error']}",
+             f"خطای دانلود رسانه/پروفایل: {counts['download_error']}/{counts['profile_download_error']}",
+             f"خطای تحلیل: {counts['inference_error']}",
              "آخرین رویدادها:"]
     lines.extend(list(_HISTORY.get(group, ())) [-14:] or ["رویدادی ثبت نشده است."])
     lines.append("گزارش فقط از زمان آخرین راه‌اندازی ربات است؛ نتیجهٔ مدل قطعی نیست.")
@@ -382,23 +394,44 @@ async def _scan(bot, event, group, uid, profile, kind):
         with tempfile.TemporaryDirectory(prefix="fox-scanner-") as temp:
             sources = []
             if kind:
-                try:
-                    downloader = (getattr(event, "download_media", None)
-                                  or getattr(getattr(event, "message", None), "download_media", None))
-                    if downloader is None:
-                        # Last fallback: SPlusthon client accepts the Message.
-                        downloader = lambda *, file: bot.client.download_media(
-                            event.message, file=file)
-                    path = await asyncio.wait_for(downloader(
-                        file=str(Path(temp) / "message-media")), timeout=12)
-                    if path and Path(path).is_file() and 0 < Path(path).stat().st_size <= MAX_MEDIA_BYTES:
-                        sources.append(("رسانهٔ پیام", path, kind))
-                        _trace(group, "media_downloaded", mid)
+                message = event.message
+                raw_media = getattr(message, "media", None)
+                attempts = []
+                if raw_media is not None:
+                    attempts.append(("media", lambda target: bot.client.download_media(
+                        raw_media, file=target)))
+                attempts.append(("message", lambda target: bot.client.download_media(
+                    message, file=target)))
+                downloader = (getattr(message, "download_media", None)
+                              or getattr(event, "download_media", None))
+                if callable(downloader):
+                    attempts.append(("event", lambda target: downloader(file=target)))
+                errors = []
+                for index, (source, download) in enumerate(attempts):
+                    try:
+                        # Raw SPlusthon MessageMediaPhoto/Document avoids
+                        # fragile Message.input_chat / event proxy behavior.
+                        path = await asyncio.wait_for(download(
+                            str(Path(temp) / f"message-media-{index}")), timeout=8)
+                        if (path and isinstance(path, (str, Path))
+                                and Path(path).is_file()
+                                and 0 < Path(path).stat().st_size <= MAX_MEDIA_BYTES):
+                            sources.append(("رسانهٔ پیام", path, kind))
+                            _trace(group, "media_downloaded", mid, source)
+                            break
+                        errors.append(f"{source}:empty")
+                    except Exception as exc:
+                        errors.append(f"{source}:{_error_code(exc)}")
+                if not sources:
+                    if errors and all(item.endswith(":empty") for item in errors):
+                        _trace(group, "download_empty_or_oversize", mid,
+                               ",".join(errors)[:140])
                     else:
-                        _trace(group, "download_empty_or_oversize", mid)
-                except Exception as exc:
-                    _trace(group, "download_error", mid)
-                    bot.logger.log_error(f"VISUAL PILOT media download failed: {type(exc).__name__}")
+                        _trace(group, "download_error", mid,
+                               ",".join(errors)[:140] or "no downloader")
+                    bot.logger.log_error(
+                        f"VISUAL PILOT media download failed chat={_key(group)} "
+                        f"mid={mid} methods={','.join(errors)[:140]}")
             # Analyze the urgent message before a potentially slow profile RPC.
             for origin, path, media_kind in sources:
                 await _analyze_and_notify(bot, group, uid, label, mid,
@@ -410,25 +443,48 @@ async def _scan(bot, event, group, uid, profile, kind):
                         try:
                             entity = await asyncio.wait_for(event.get_sender(), timeout=5)
                         except Exception as exc:
-                            _trace(group, "profile_fetch_error", mid)
+                            _trace(group, "profile_fetch_error", mid, _error_code(exc))
                             bot.logger.log_error(f"VISUAL PILOT get_sender failed: {type(exc).__name__}")
                 if entity is not None and getattr(entity, "photo", None) is not None:
-                    try:
-                        path = await asyncio.wait_for(bot.client.download_profile_photo(
-                            entity, file=str(Path(temp) / "profile.jpg")), timeout=10)
-                        if path and Path(path).is_file() and 0 < Path(path).stat().st_size <= MAX_MEDIA_BYTES:
-                            _trace(group, "profile_downloaded", mid)
-                            await _analyze_and_notify(bot, group, uid, label, mid,
-                                                      "عکس پروفایل", path, "image")
-                        else:
-                            _trace(group, "profile_unavailable", mid)
-                    except Exception as exc:
-                        _trace(group, "profile_download_error", mid)
-                        bot.logger.log_error(f"VISUAL PILOT profile download failed: {type(exc).__name__}")
+                    downloaded = False
+                    errors = []
+                    for source in ("sender", "fresh_entity"):
+                        if source == "fresh_entity":
+                            try:
+                                entity = await asyncio.wait_for(
+                                    bot.client.get_entity(int(uid)), timeout=6)
+                            except Exception as exc:
+                                errors.append(f"{source}:{_error_code(exc)}")
+                                break
+                            if entity is None or getattr(entity, "photo", None) is None:
+                                errors.append(f"{source}:no_photo")
+                                break
+                        try:
+                            path = await asyncio.wait_for(
+                                bot.client.download_profile_photo(
+                                    entity, file=str(Path(temp) / f"profile-{source}.jpg")),
+                                timeout=8)
+                            if (path and isinstance(path, (str, Path))
+                                    and Path(path).is_file()
+                                    and 0 < Path(path).stat().st_size <= MAX_MEDIA_BYTES):
+                                _trace(group, "profile_downloaded", mid, source)
+                                await _analyze_and_notify(bot, group, uid, label, mid,
+                                                          "عکس پروفایل", path, "image")
+                                downloaded = True
+                                break
+                            errors.append(f"{source}:empty")
+                        except Exception as exc:
+                            errors.append(f"{source}:{_error_code(exc)}")
+                    if not downloaded:
+                        _trace(group, "profile_download_error", mid,
+                               ",".join(errors)[:140])
+                        bot.logger.log_error(
+                            f"VISUAL PILOT profile download failed chat={_key(group)} "
+                            f"mid={mid} methods={','.join(errors)[:140]}")
                 else:
                     _trace(group, "profile_unavailable", mid)
     except Exception as exc:
-        _trace(group, "job_error", mid)
+        _trace(group, "job_error", mid, _error_code(exc))
         bot.logger.log_error(f"VISUAL PILOT job failed: {type(exc).__name__}")
 
 
@@ -442,7 +498,7 @@ async def _analyze_and_notify(bot, group, uid, label, mid, origin, path, kind):
         _trace(group, "no_frames", mid)
         return
     except Exception as exc:
-        _trace(group, "inference_error", mid)
+        _trace(group, "inference_error", mid, _error_code(exc))
         bot.logger.log_error(f"VISUAL PILOT inference failed: {type(exc).__name__}")
         return
     _trace(group, "analyzed", mid)
@@ -464,5 +520,5 @@ async def _analyze_and_notify(bot, group, uid, label, mid, origin, path, kind):
             "این نتیجه قطعی نیست و هیچ اخطار یا مجازاتی ثبت نشد.")
         _trace(group, "notice_sent", mid)
     except Exception as exc:
-        _trace(group, "notice_error", mid)
+        _trace(group, "notice_error", mid, _error_code(exc))
         bot.logger.log_error(f"VISUAL PILOT notice send failed: {type(exc).__name__}")
