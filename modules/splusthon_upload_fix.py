@@ -112,7 +112,6 @@ async def _create_media_sender(client, dc):
         getattr(dc, "media_only", None),
     )
     sender = MTProtoSender(None, loggers=getattr(client, "_log", None))
-    stage = "connect"
     try:
         await asyncio.wait_for(
             sender.connect(client._connection(
@@ -127,31 +126,18 @@ async def _create_media_sender(client, dc):
         )
         _log.info("MEDIA SENDER connected; exporting auth for DC %s",
                   getattr(dc, "id", None))
-        stage = "export_auth"
         auth = await asyncio.wait_for(
             client(functions.auth.ExportAuthorizationRequest(dc.id)),
             timeout=MEDIA_SENDER_TIMEOUT,
         )
-        stage = "import_auth"
         client._init_request.query = functions.auth.ImportAuthorizationRequest(
             id=auth.id, bytes=auth.bytes)
         req = functions.InvokeWithLayerRequest(LAYER, client._init_request)
         await asyncio.wait_for(sender.send(req), timeout=MEDIA_SENDER_TIMEOUT)
         sender.dc_id = dc.id
-        client._media_sender_last_failure = None
         _log.info("MEDIA SENDER ready dc=%s", dc.id)
         return sender
-    except Exception as exc:
-        # Owner diagnostics: fixed stage + whitelisted class/numeric RPC only.
-        # Never store raw exception text, endpoint, auth bytes or session keys.
-        allowed = {"TimeoutError", "ConnectionError", "OSError", "RPCError",
-                   "AttributeError", "TypeError", "ValueError", "RuntimeError"}
-        kind = type(exc).__name__
-        if kind not in allowed:
-            kind = "OtherError"
-        code = getattr(exc, "code", None)
-        code = code if type(code) is int and 100 <= code <= 599 else None
-        client._media_sender_last_failure = (stage, kind, code)
+    except Exception:
         # رفعِ نشتیِ session: sender را به‌درستی disconnect کن (خودش
         # connection و aiohttp session را می‌بندد).
         try:
@@ -202,12 +188,9 @@ async def _get_media_sender(client, force_reconnect=False):
         getattr(dc, "media_only", None),
         force_reconnect,
     )
-    client._media_sender_last_failure = None
     try:
         sender = await _create_media_sender(client, dc)
     except Exception as e:
-        if getattr(client, "_media_sender_last_failure", None) is None:
-            client._media_sender_last_failure = ("setup", "OtherError", None)
         _log.error(
             "MEDIA SENDER creation FAILED dc=%s ip=%s reason=%s: %s "
             "(will NOT fall back to main sender)",
