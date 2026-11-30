@@ -396,3 +396,13 @@ def test_media_dc_error_diagnostic_uses_only_whitelisted_reason():
         'MediaDcUnavailable:no_advertised_media_dc')
     assert scanner._error_code(MediaDcUnavailable('secret-private-path')) == (
         'MediaDcUnavailable:unknown')
+
+
+def test_media_dc_stage_diagnostic_only_accepts_safe_identifiers():
+    from modules.scanner_media_dc import MediaDcUnavailable
+    assert scanner._error_code(MediaDcUnavailable(
+        'media sender is not connected:export_auth_RPCError_RPC400')) == (
+        'MediaDcUnavailable:media_connection_unavailable:export_auth_RPCError_RPC400')
+    assert scanner._error_code(MediaDcUnavailable(
+        'media sender is not connected:connect_ConnectionError_private-token')) == (
+        'MediaDcUnavailable:unknown')

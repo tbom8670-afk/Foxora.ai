@@ -99,7 +99,14 @@ def _error_code(exc):
             "server exposes no media-only DC": "no_advertised_media_dc",
             "media sender is not connected": "media_connection_unavailable",
         }
-        label += ":" + safe_reasons.get(str(exc), "unknown")
+        reason = str(exc)
+        prefix = "media sender is not connected:"
+        detail = reason[len(prefix):] if reason.startswith(prefix) else ""
+        import re
+        if re.fullmatch(r"(connect|export_auth|import_auth|setup)_(TimeoutError|ConnectionError|OSError|RPCError|AttributeError|TypeError|ValueError|RuntimeError|OtherError)(_RPC[1-5][0-9]{2})?", detail):
+            label += ":media_connection_unavailable:" + detail
+        else:
+            label += ":" + safe_reasons.get(reason, "unknown")
     code = getattr(exc, "code", None)
     if isinstance(code, int) and not isinstance(code, bool):
         label += f" RPC:{code}"

@@ -79,6 +79,15 @@ async def download(client, destination, *, message=None, entity=None):
         raise MediaDcUnavailable("server exposes no media-only DC")
     sender = await _get_media_sender(client)
     if sender is None or sender is getattr(client, "_sender", None):
+        diagnostic = getattr(client, "_media_sender_last_failure", None)
+        stage, kind, code = diagnostic if isinstance(diagnostic, tuple) and len(diagnostic) == 3 else (None, None, None)
+        if stage in {"connect", "export_auth", "import_auth", "setup"} and kind in {
+                "TimeoutError", "ConnectionError", "OSError", "RPCError", "AttributeError",
+                "TypeError", "ValueError", "RuntimeError", "OtherError"}:
+            detail = f"{stage}_{kind}"
+            if type(code) is int and 100 <= code <= 599:
+                detail += f"_RPC{code}"
+            raise MediaDcUnavailable("media sender is not connected:" + detail)
         raise MediaDcUnavailable("media sender is not connected")
 
     path = Path(destination)
