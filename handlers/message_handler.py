@@ -4890,16 +4890,6 @@ async def handle_new_message(bot, event):
                     f"chat_id={chat_id} error={warning_drop_error!r}"
                 )
 
-        # Pilot music gallery: only a command, a short-lived choice, or a
-        # global-owner reply triggers work. Existing server-side media is reused.
-        if not getattr(event, "is_private", False):
-            from handlers import music_gallery_handler
-            music_actor = (getattr(event, "sender_id", None)
-                           or getattr(getattr(event, "sender", None), "id", None))
-            if await music_gallery_handler.handle(
-                    bot, event, chat_id, music_actor, message_text):
-                return
-
         # 🖼 Public group backgrounds and global-owner photo registration.
         # Route before generic text/media handlers; no other command changes.
         if not getattr(event, "is_private", False):
@@ -4938,6 +4928,17 @@ async def handle_new_message(bot, event):
                     skip_if_game_active=True)
             from handlers.command_photo_handler import bind_overlay
             command_photo_token = bind_overlay(overlay)
+
+        # Pilot music gallery: only a command, a short-lived choice, or a
+        # global-owner reply triggers work. Existing server-side media is reused.
+        if not getattr(event, "is_private", False):
+            from handlers import music_gallery_handler
+            music_actor = (getattr(event, "sender_id", None)
+                           or getattr(getattr(event, "sender", None), "id", None))
+            if await music_gallery_handler.handle(
+                    bot, event, chat_id, music_actor, message_text):
+                return
+
 
         # 📞 Registered-admin group-scoped meet calls. No RPC on unrelated text.
         if not getattr(event, "is_private", False):

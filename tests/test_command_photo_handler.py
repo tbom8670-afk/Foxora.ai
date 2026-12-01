@@ -97,6 +97,29 @@ class PhotoTests(unittest.TestCase):
             self.assertIsNone(photos.photo_for('بازی'))
         asyncio.run(run())
 
+    def test_music_prompt_uses_configured_command_photo(self):
+        import inspect
+        from handlers import message_handler, music_gallery_handler as music
+        source = inspect.getsource(message_handler.handle_new_message)
+        assert source.index('command_photo_token = bind_overlay(overlay)') < source.index(
+            'music_gallery_handler.handle(')
+
+        async def run():
+            runtime_db.kv_set(photos.NAMESPACE, 'ارسال موسیقی',
+                              {'source': {'chat_id': 'me', 'message_id': 101}})
+            self.bot.client.archive[101] = SimpleNamespace(photo=object(), media=None)
+            event = Event(-1000000000007, 42, 'ارسال موسیقی')
+            overlay = photos.install_on_event(self.bot, event, 'ارسال موسیقی')
+            assert overlay is not None
+            assert await music.handle(self.bot, event, event.chat_id, event.sender_id,
+                                      event.message.message)
+            assert event.replies == []
+            sent = self.bot.client.sent[-1]
+            assert sent[0] == event.chat_id
+            assert sent[2]['caption'].startswith('🎧 چه نوع موسیقی ارسال شود ؟')
+            assert sent[2]['reply_to'] == event.message.id
+        asyncio.run(run())
+
     def test_new_reset_command_uses_same_photo_hook(self):
         import inspect
         from handlers import message_handler, reset_registered_admins as reset
