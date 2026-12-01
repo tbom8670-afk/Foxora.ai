@@ -170,7 +170,7 @@ _ADMIN_PREFIXES = (
 
 # Public / user commands.  Checked only after admin so «ثبت ادمین» stays admin.
 _COMMAND_EXACT = frozenset({
-    "راهنما", "help", "پس زمینه",
+    "راهنما", "help", "پس زمینه", "ارسال موسیقی",
     "لیست بازی", "لیست بازی ها", "لیست بازی‌ها", "بازی ها", "بازی‌ها",
     "لیست کاربران",
     "موجودی", "فروشگاه", "انتقال سکه",
@@ -261,6 +261,13 @@ def classify_priority(text, event=None):
     # روی خط «دستور» می‌رود. دلیل: صف عادیِ هر گروه می‌تواند پر/سرریز شود
     # و پیام کوتاه بازیکنِ عادی در لایهٔ هرزنگاری حذف می‌شد؛ نتیجه این بود
     # که بازی فقط برای مالک/ادمین کار می‌کرد.
+    if raw in ("لری", "ترکی", "رپ", "عاشقانه", "بلوچی", "عربی", "کردی") and event is not None:
+        try:
+            from handlers.music_gallery_handler import is_pending
+            if is_pending(getattr(event, "chat_id", None), _event_user_id(event)):
+                return PRIORITY_COMMAND, LANE_COMMAND
+        except Exception:
+            pass
     if _is_active_game_answer(event):
         return PRIORITY_COMMAND, LANE_COMMAND
     return PRIORITY_NORMAL, LANE_NORMAL

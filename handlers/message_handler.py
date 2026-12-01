@@ -4523,7 +4523,7 @@ _INTERNAL_EXACT_COMMANDS = frozenset({
     "ثبت قوانین", "حذف قوانین", "ثبت اصل", "اصلم", "موجودی", "فروشگاه",
     "انتقال سکه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن",
     "سنجاق", "پیام سنجاق", "پاک", "پاک کامل", "ریست آمار", "ریست اخراجی ها", "برسی اخراجی ها", "بررسی اخراجی ها",
-    "ایجاد کال", "قطع کال",
+    "ایجاد کال", "قطع کال", "ارسال موسیقی",
     "سطح گروه", "سابقه ها", "سابقه‌ها", "راهنمای امتیاز", "امتیاز من",
     "رتبه ها", "رتبه‌ها", "فعال سازی", "فعال", "غیر فعال",
     "لغو کلمات ممنوعه", "فعال کلمات ممنوعه", "پاکسازی خودکار",
@@ -4889,6 +4889,16 @@ async def handle_new_message(bot, event):
                     "NATIVE ADMIN WARNING DELETE FAILED "
                     f"chat_id={chat_id} error={warning_drop_error!r}"
                 )
+
+        # Pilot music gallery: only a command, a short-lived choice, or a
+        # global-owner reply triggers work. Existing server-side media is reused.
+        if not getattr(event, "is_private", False):
+            from handlers import music_gallery_handler
+            music_actor = (getattr(event, "sender_id", None)
+                           or getattr(getattr(event, "sender", None), "id", None))
+            if await music_gallery_handler.handle(
+                    bot, event, chat_id, music_actor, message_text):
+                return
 
         # 🖼 Public group backgrounds and global-owner photo registration.
         # Route before generic text/media handlers; no other command changes.
