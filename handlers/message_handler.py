@@ -9234,6 +9234,8 @@ async def handle_new_message(bot, event):
                 "دانلود عکس\n\n"
                 "🏝️ برای دریافت پس زمینه و والپیپر بنویسید\n"
                 "پس زمینه\n\n"
+                "🎧برای دریافت ارسال موسیقی بنویسید\n"
+                "ارسال موسیقی\n\n"
 
                 "🎮 لیست بازی‌ها:\n\n"
                 "برای مشاهده بازی‌ها بنویسید:\n"
@@ -9528,6 +9530,18 @@ async def handle_new_message(bot, event):
                     offset=u16(help_text[:command_at]),
                     length=u16("پس زمینه"),
                 ))
+
+            # Both lines in the public user-list entry use real Soroush Bold
+            # entities, with UTF-16 offsets (not literal Markdown stars).
+            music_heading = "🎧برای دریافت ارسال موسیقی بنویسید"
+            music_block = music_heading + "\nارسال موسیقی"
+            music_at = help_text.find(music_block)
+            if music_at >= 0:
+                for start, part in ((music_at, music_heading),
+                                    (music_at + len(music_heading) + 1, "ارسال موسیقی")):
+                    entities.append(MessageEntityBold(
+                        offset=u16(help_text[:start]), length=u16(part),
+                    ))
 
             admin_command_quotes = (
                 ("دیدن لیست ادمین‌ها\nبنویسید:\nلیست ادمین", "لیست ادمین"),

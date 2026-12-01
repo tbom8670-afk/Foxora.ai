@@ -802,3 +802,17 @@ def test_user_list_help_does_not_show_admin_commands():
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_user_list_music_instruction_and_command_are_real_bold():
+    text, entities = _help_output("لیست کاربران")
+    label = "🎧برای دریافت ارسال موسیقی بنویسید"
+    block = label + "\nارسال موسیقی"
+    assert text.count(block) == 1
+    bolds = _spans(text, entities, "MessageEntityBold")
+    assert label in bolds
+    assert "ارسال موسیقی" in bolds
+    assert all(0 <= e.offset and e.offset + e.length <= len(text.encode("utf-16-le")) // 2
+               for e in entities)
+    admin_text, _ = _help_output("لیست ادمینی")
+    assert block not in admin_text
