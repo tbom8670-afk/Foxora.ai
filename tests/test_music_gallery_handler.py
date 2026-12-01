@@ -1,6 +1,8 @@
 """Offline music gallery pilot: no media download/upload and no repeats."""
 import asyncio
 import tempfile
+import sys
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +60,16 @@ class Client:
 
 class MusicTests(unittest.TestCase):
     def setUp(self):
+        class MessageEntityBold:
+            def __init__(self, offset, length):
+                self.offset, self.length = offset, length
+        fake_types = types.ModuleType('splusthon.tl.types')
+        fake_types.MessageEntityBold = MessageEntityBold
+        self.splusthon_patch = patch.dict(sys.modules, {
+            'splusthon': types.ModuleType('splusthon'),
+            'splusthon.tl': types.ModuleType('splusthon.tl'),
+            'splusthon.tl.types': fake_types})
+        self.splusthon_patch.start()
         self.temp = tempfile.TemporaryDirectory()
         self.old_db, self.old_conn = runtime_db.DB_FILE, runtime_db._CONN
         runtime_db.DB_FILE = Path(self.temp.name) / 'pilot.sqlite3'
@@ -71,6 +83,7 @@ class MusicTests(unittest.TestCase):
 
     def tearDown(self):
         self.owner.stop()
+        self.splusthon_patch.stop()
         music._pending.clear()
         music._locks.clear()
         music._catalog_lock = None
@@ -102,6 +115,15 @@ class MusicTests(unittest.TestCase):
             self.assertIn('عربی', choose.replies[0])
             await self.run_event(self.event(11, 42, 'عربی'))
             self.assertEqual(len(self.bot.client.sent), 1)
+            sent_kwargs = self.bot.client.sent[0][2]
+            self.assertEqual(sent_kwargs['caption'], music.MUSIC_CAPTION)
+            entities = sent_kwargs['formatting_entities']
+            self.assertEqual(len(entities), 1)
+            self.assertEqual(type(entities[0]).__name__, 'MessageEntityBold')
+            self.assertEqual(entities[0].offset, 0)
+            self.assertEqual(entities[0].length,
+                             len(music.MUSIC_CAPTION.encode('utf-16-le')) // 2)
+            self.assertNotIn('**', sent_kwargs['caption'])
             again = self.event(22, 42, 'ارسال موسیقی')
             await self.run_event(again)
             ended = self.event(22, 42, 'عربی')

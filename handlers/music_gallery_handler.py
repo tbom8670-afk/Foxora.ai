@@ -14,6 +14,10 @@ from modules import runtime_db
 from modules.owner_check import is_global_owner
 
 COMMAND = "ارسال موسیقی"
+MUSIC_CAPTION = (
+    "اگر آهنگ خوب و مناسب این سبک دارید از طریق آیدی زیر ارسال به پشتیبانی بفرستید بزاریم"
+    "\n\n@aifox_bot"
+)
 STYLES = ("لری", "ترکی", "رپ", "عاشقانه", "بلوچی", "عربی", "کردی")
 CATALOG = "music_gallery_v1"
 SEEN = "music_gallery_seen_v1"
@@ -138,8 +142,12 @@ async def _send(bot, event, uid, style):
         # ambiguously delivered audio. Explicit send errors release the claim.
         runtime_db.kv_set(SEEN, str(uid), sorted(seen | {key}))
         try:
+            from splusthon.tl.types import MessageEntityBold
+            caption_entities = [MessageEntityBold(
+                offset=0, length=len(MUSIC_CAPTION.encode("utf-16-le")) // 2)]
             await asyncio.wait_for(bot.client.send_file(
-                event.chat_id, _media(message),
+                event.chat_id, _media(message), caption=MUSIC_CAPTION,
+                formatting_entities=caption_entities,
                 reply_to=getattr(getattr(event, "message", None), "id", None)), timeout=15)
         except Exception as exc:
             # A transport timeout/disconnect has ambiguous delivery. Keep the
