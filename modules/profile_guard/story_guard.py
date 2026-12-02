@@ -143,14 +143,26 @@ def _items(response):
     return items if isinstance(items, (list, tuple)) else None
 
 
-def matching_caption(response):
-    """Return the first matching caption, never media/empty/skipped items."""
+def matching_story(response):
+    """Return ``(caption, is_link)`` for the first matching caption.
+
+    ``is_link`` is True when the caption carries a link, either visible in the
+    text or hidden behind a URL entity. The warning never prints those; it only
+    says that the caption contains a link.
+    """
     for item in _items(response) or ():
         caption = getattr(item, 'caption', None)
-        if (isinstance(caption, str) and caption.strip() and _active(item)
-                and (caption_match(caption) or _caption_entity_link(item))):
-            return caption
-    return None
+        if not (isinstance(caption, str) and caption.strip() and _active(item)):
+            continue
+        if caption_match(caption) or _caption_entity_link(item):
+            return caption, bool(_caption_link(caption) or _caption_entity_link(item))
+    return None, False
+
+
+def matching_caption(response):
+    """Return the first matching caption, never media/empty/skipped items."""
+    caption, _is_link = matching_story(response)
+    return caption
 
 
 async def _exempt(bot, chat_id, user_id, sender):
@@ -181,7 +193,7 @@ async def _exempt(bot, chat_id, user_id, sender):
 
 
 async def _fetch_caption(bot, sender, scheduled):
-    """A fresh RPC; None is unknown/no matching caption, never an infraction."""
+    """A fresh RPC; ``(None, False)`` is unknown/no match, never an infraction."""
     global _last_request
     from modules.profile_guard import service
     from splusthon.tl.functions.stories import GetPeerStoriesRequest, GetStoriesByIDRequest
@@ -200,13 +212,13 @@ async def _fetch_caption(bot, sender, scheduled):
         items = _items(response)
         if items is None:
             _log(bot, 'invalid response shape', error=True)
-            return None
-        caption = matching_caption(response)
+            return None, False
+        caption, is_link = matching_story(response)
         skipped = [int(item.id) for item in items
                    if isinstance(item, StoryItemSkipped) and _active(item) and item.id is not None]
         _log(bot, f'peer stories count={len(items)} captions={sum(isinstance(getattr(i, "caption", None), str) for i in items)} skipped={len(skipped)}')
         if caption or not skipped:
-            return caption
+            return caption, is_link
         # Some servers return only IDs for skipped stories; request their full
         # content instead of treating those as proof that there is no caption.
         wait = service.rpc_min_interval() - (time.monotonic() - _last_request)
@@ -222,10 +234,11 @@ async def _fetch_caption(bot, sender, scheduled):
             _log(bot, 'invalid expanded response shape', error=True)
             return None
         _log(bot, f'expanded stories count={len(expanded_items)} captions={sum(isinstance(getattr(i, "caption", None), str) for i in expanded_items)}')
-        return matching_caption(expanded)
+        return matching_story(expanded)
 
 
-async def _act(bot, event, chat_id, user_id, sender, message_id, caption):
+async def _act(bot, event, chat_id, user_id, sender, message_id, caption,
+                caption_is_link=False):
     from modules.profile_guard import guard
     duration = guard.bio_mute_seconds()
     deleted = muted = False
@@ -242,7 +255,8 @@ async def _act(bot, event, chat_id, user_id, sender, message_id, caption):
     # Bound the untrusted caption so the warning fits message size limits.
     shown = caption if len(caption) <= 1500 else caption[:1500] + '…'
     payload = texts.notice_story(guard._display_name(sender), shown,
-                                 duration_seconds=duration, deleted=deleted, muted=muted)
+                                 duration_seconds=duration, deleted=deleted, muted=muted,
+                                 caption_is_link=caption_is_link)
     await guard._send(bot, event, chat_id, payload, notice=True)
     _log(bot, f'action chat_id={chat_id} user_id={user_id} deleted={deleted} muted={muted}')
 
@@ -252,7 +266,7 @@ async def _run(bot, event, chat_id, user_id, sender, message_id, key, scheduled)
     try:
         if await _exempt(bot, chat_id, user_id, sender):
             return
-        caption = await _fetch_caption(bot, sender, scheduled)
+        caption, is_link = await _fetch_caption(bot, sender, scheduled)
         _retry_after[key] = time.monotonic() + _CHECK_INTERVAL
         if not caption:
             _log(bot, f'check complete chat_id={chat_id} user_id={user_id} match=no')
@@ -263,7 +277,7 @@ async def _run(bot, event, chat_id, user_id, sender, message_id, key, scheduled)
         # Settings and authority may change while waiting for the server.
         if await _exempt(bot, chat_id, user_id, sender):
             return
-        await _act(bot, event, chat_id, user_id, sender, message_id, caption)
+        await _act(bot, event, chat_id, user_id, sender, message_id, caption, is_link)
     except Exception as error:
         if 'flood' in type(error).__name__.lower() or 'flood' in str(error).lower():
             try:

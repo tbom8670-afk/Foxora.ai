@@ -98,6 +98,9 @@ LABEL_CHANNEL_NAME = "نام کانال بیوگرافی"
 LABEL_MEMBERS = "تعداد اعضا"
 LABEL_PUNISH = "مجازات"
 LABEL_BIO_WORD = "کلمه فیلتر بیوگرافی"
+LABEL_STORY_CAPTION = "کپشن استوری"
+#: جایگزینِ متن کپشن، وقتی کپشن لینک دارد (خودِ لینک هرگز نوشته نمی‌شود).
+STORY_CAPTION_LINK = "وجود لینک در کپشن"
 
 PUNISH_PERMANENT = "سکوت دائمی"
 PUNISH_TEMPORARY = "{value} سکوت"
@@ -231,16 +234,27 @@ def notice_bio(user: str, matched: Optional[str], *,
 
 
 def notice_story(user: str, caption: str, *, duration_seconds: int,
-                 deleted: bool, muted: bool) -> Tuple[str, List[object]]:
-    """هشدار کپشن استوری، با وضعیت واقعی درخواست‌های حذف و سکوت."""
+                 deleted: bool, muted: bool,
+                 caption_is_link: bool = False) -> Tuple[str, List[object]]:
+    """هشدار کپشن استوری، با وضعیت واقعی درخواست‌های حذف و سکوت.
+
+    متن کپشن هرگز باز نوشته نمی‌شود: اگر کپشن لینک داشته باشد فقط عبارت
+    «وجود لینک در کپشن» می‌آید، وگرنه خودِ متن زیر اسپویلر قرار می‌گیرد.
+    """
     builder = _Builder()
     builder.add(HEADER.format(user=user), bold=BOLD_HEADER, quote=True)
     prefix = "پیام شما پاک شد" if deleted else "حذف پیام تأیید نشد"
     builder.add("\n" + prefix + " | دلیل : ")
     builder.add("کپشن استوری فیلتر شده", bold=BOLD_REASON)
     builder.add("\n\n")
+    builder.add(BULLET.format(label=LABEL_STORY_CAPTION, value=""))
+    if caption_is_link:
+        builder.add(STORY_CAPTION_LINK, bold=BOLD_VALUES)
+    else:
+        # اسپویلرِ واقعی و مستقل از hide_mode: کپشن نباید باز دیده شود.
+        builder.add(str(caption) if caption else UNKNOWN_VALUE, spoiler=True)
+    builder.add("\n")
     _bullets(builder, [
-        ("کپشن استوری", caption, False),
         (LABEL_PUNISH, punish_label(duration_seconds) if muted else "سکوت اعمال نشد", False),
     ])
     return builder.build()
@@ -284,6 +298,7 @@ __all__ = [
     "u16", "MessageEntityBlockquote", "MessageEntityBold",
     "MessageEntitySpoiler", "HEADER", "REASON_CHANNEL", "REASON_BIO", "BODY", "BULLET",
     "LABEL_CHANNEL_NAME", "LABEL_MEMBERS", "LABEL_PUNISH", "LABEL_BIO_WORD",
+    "LABEL_STORY_CAPTION", "STORY_CAPTION_LINK", "notice_story",
     "PUNISH_PERMANENT", "PUNISH_TEMPORARY", "UNKNOWN_VALUE",
     "ENABLE_TITLE", "ENABLE_COUNT", "DISABLED_MESSAGE",
     "hide_mode", "HIDE_MASK", "punish_label", "format_members", "notice_channel", "notice_bio",

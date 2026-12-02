@@ -100,6 +100,12 @@ def test_full_matching_request_punishment_and_caption(monkeypatch):
         assert 'کپشن استوری : بیا تو کانالم دوستان' in text
         assert 'کپشن استوری فیلتر شده' in text and 'سکوت' in text
         assert any(isinstance(e, texts.MessageEntityBlockquote) for e in entities)
+        # The caption is never shown plainly: it sits behind a real spoiler.
+        spoiled = [e for e in entities if isinstance(e, texts.MessageEntitySpoiler)]
+        assert len(spoiled) == 1
+        encoded = text.encode('utf-16-le')
+        assert encoded[spoiled[0].offset * 2:(spoiled[0].offset + spoiled[0].length) * 2].decode('utf-16-le') \
+            == 'بیا تو کانالم دوستان'
     asyncio.run(go())
 
 
@@ -195,6 +201,32 @@ def test_story_caption_entity_offsets_handle_emoji():
     for entity in entities:
         assert encoded[entity.offset * 2:(entity.offset + entity.length) * 2].decode('utf-16-le')
     assert '🌹 کانالم 🌹' in text
+    spoiled = [e for e in entities if isinstance(e, texts.MessageEntitySpoiler)]
+    assert len(spoiled) == 1
+    assert encoded[spoiled[0].offset * 2:(spoiled[0].offset + spoiled[0].length) * 2].decode('utf-16-le') \
+        == '🌹 کانالم 🌹'
+
+
+def test_story_warning_hides_text_and_replaces_links():
+    # Plain text caption: the same text, but only behind a spoiler.
+    text, entities = texts.notice_story('@test', 'بیا تو کانالم', duration_seconds=14400,
+                                       deleted=True, muted=True)
+    encoded = text.encode('utf-16-le')
+    spoiled = [e for e in entities if isinstance(e, texts.MessageEntitySpoiler)]
+    assert len(spoiled) == 1
+    assert encoded[spoiled[0].offset * 2:(spoiled[0].offset + spoiled[0].length) * 2].decode('utf-16-le') \
+        == 'بیا تو کانالم'
+    assert f'کپشن استوری : بیا تو کانالم' in text
+
+    # Link caption: only the fixed phrase, never the link itself.
+    link_text, link_entities = texts.notice_story('@test', 'https://example.org/profile',
+                                                 duration_seconds=14400, deleted=True, muted=True,
+                                                 caption_is_link=True)
+    assert texts.STORY_CAPTION_LINK in link_text
+    assert 'example.org' not in link_text and 'https' not in link_text
+    assert not [e for e in link_entities if isinstance(e, texts.MessageEntitySpoiler)]
+    assert f'کپشن استوری : {texts.STORY_CAPTION_LINK}' in link_text
+    assert 'مجازات' in link_text
 
 
 def test_handler_schedules_independently_of_profile_guard():
@@ -458,7 +490,10 @@ def test_link_only_uses_existing_story_warning_and_moderation(monkeypatch):
         assert bot.client.deleted == [(11, [33])]
         bot.admin_actions.mute_user.assert_awaited_once()
         assert sent[0][1] is True
-        assert 'https://example.org/profile' in sent[0][0][0]
+        text, entities = sent[0][0]
+        assert texts.STORY_CAPTION_LINK in text
+        assert 'https://example.org/profile' not in text and 'example.org' not in text
+        assert not [e for e in entities if isinstance(e, texts.MessageEntitySpoiler)]
         assert not recorded
     asyncio.run(go())
 
@@ -499,5 +534,33 @@ def test_skipped_story_hidden_link_is_fetched_and_actioned(monkeypatch):
         assert len(bot.client.requests) == 2
         assert bot.client.deleted == [(11, [33])]
         bot.admin_actions.mute_user.assert_awaited_once()
-        assert sent and 'مشاهده' in sent[0][0][0]
+        # A hidden URL entity counts as a link: the caption text is not shown.
+        assert sent and texts.STORY_CAPTION_LINK in sent[0][0][0]
+        assert 'مشاهده' not in sent[0][0][0]
+    asyncio.run(go())
+
+
+def test_matching_story_reports_link_reason(monkeypatch):
+    from splusthon.tl.types import MessageEntityTextUrl
+    monkeypatch.setattr(story, 'filter_terms', lambda: ())
+    assert story.matching_story(result(item('https://example.org'))) == ('https://example.org', True)
+    assert story.matching_story(result(item('سلام'))) == (None, False)
+    hidden = item('اینجا را ببینید')
+    hidden.entities = [MessageEntityTextUrl(offset=0, length=4, url='https://example.com')]
+    assert story.matching_story(result(hidden)) == ('اینجا را ببینید', True)
+    # A caption that matches a term and also carries a link counts as a link.
+    monkeypatch.setattr(story, 'filter_terms', lambda: ('کانالم',))
+    assert story.matching_story(result(item('بیا تو کانالم https://example.org'))) \
+        == ('بیا تو کانالم https://example.org', True)
+    assert story.matching_story(result(item('بیا تو کانالم'))) == ('بیا تو کانالم', False)
+
+
+def test_term_and_link_caption_warning_shows_only_link_phrase(monkeypatch):
+    async def go():
+        bot = make_bot(result(item('بیا تو کانالم https://example.org')))
+        sent, _ = await run_check(bot, monkeypatch)
+        text, entities = sent[0][0]
+        assert texts.STORY_CAPTION_LINK in text
+        assert 'example.org' not in text and 'کانالم' not in text
+        assert not [e for e in entities if isinstance(e, texts.MessageEntitySpoiler)]
     asyncio.run(go())
