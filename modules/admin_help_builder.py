@@ -445,7 +445,6 @@ def _admin_rows():
         MessageEntityBold(offset=remove_offset, length=_u16(group_admin_remove)),
     ]))
 
-    # سطر «تماس با سازنده» به‌درخواستِ کارفرما به‌کلی از «لیست ادمینی» حذف شد.
     return rows
 
 

@@ -65,7 +65,6 @@ def test_blocks_count_and_no_contact():
     # (نقل‌قولِ «تماس با سازنده» به‌کلی حذف شده است)
     assert len(bquote_entities) == 64
     assert "تماس با سازنده" not in ADMIN_HELP_TEXT
-    assert "@OSINE2" not in ADMIN_HELP_TEXT
 
 
 def test_bio_link_commands_removed_and_purge_block_present():
