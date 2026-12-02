@@ -147,6 +147,14 @@ def _admin_rows():
     header = "👑 دستورات ادمین‌ها:"
     rows.append((header, [MessageEntityBold(offset=0, length=_u16(header))]))
 
+    # 🦊 سخنگوی عمومی — عنوان و هر دو دستور Bold؛ دو فرمان در یک نقل‌قول.
+    spokesperson_header = "🦊برای روشن / خاموش کردن سخنگوی ربات بنویسید"
+    spokesperson_commands = "سخنگو روشن\nسخنگو خاموش"
+    add_rich_item(
+        f"{spokesperson_header}\n{spokesperson_commands}",
+        quote_texts=(f"\n{spokesperson_commands}",),
+    )
+
     # 🛡️ ضد ربات‌های تبلیغاتی — عنوان Bold و هر دو دستور Bold داخل **یک**
     # نقل‌قول سروش پلاس (مطابق اسکرین‌شاتِ کارفرما).
     _ad_guard_header = "💥برای فعال کردن ضد ربات های تبلیغ گر بنویسید"

@@ -3448,6 +3448,30 @@ class SoroushAntiSpamBot:
                     f"chat_id={getattr(event, 'chat_id', None)} "
                     f"error={warning_drop_error!r}"
                 )
+            # 🗣️ سخنگوی عمومی را قبل از طبقه‌بندی و صف‌های پیام کنترل کن.
+            # فرمان‌های روشن/خاموش فقط مالک/ادمین ثبت‌شدهٔ همین گروه را می‌پذیرند؛
+            # حالت خاموش هم گفت‌وگوی کوتاه را همین‌جا حذف می‌کند تا وارد صف نشود.
+            try:
+                if not getattr(event, "is_private", False):
+                    from modules import spokesperson_control as _spokesperson
+                    _speaker_text = (
+                        getattr(getattr(event, "message", None), "message", None)
+                        or getattr(getattr(event, "message", None), "caption", None)
+                        or ""
+                    )
+                    if await _spokesperson.handle_early_message(
+                        event, getattr(event, "chat_id", None), _speaker_text
+                    ):
+                        return
+            except Exception as _spokesperson_error:
+                try:
+                    self.logger.log_error(
+                        "SPOKESPERSON EARLY GATE FAILED "
+                        f"chat_id={getattr(event, 'chat_id', None)} "
+                        f"error={type(_spokesperson_error).__name__}"
+                    )
+                except Exception:
+                    pass
             try:
                 if await try_handle_private_start(self, event):
                     return
