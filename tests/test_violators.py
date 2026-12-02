@@ -832,8 +832,7 @@ def test_15_admin_list():
     for expected in ("پاک لیست اخراج",
                      "اخراج نام ← اخراج نام بیو چک\nسکوت نام ← سکوت نام بیو چک",
                      "اختصاصی\nلغو اختصاصی",
-                     "پیام زماندار\nلغو پیام زماندار",
-                     "تماس با سازنده : @OSINE2"):
+                     "پیام زماندار\nلغو پیام زماندار"):
         found = any(slice16(ADMIN_HELP_TEXT, e.offset, e.length) == expected
                     for e in quotes)
         check(f"نقل‌قول قدیمی سالم است: {expected[:24]!r}", found)

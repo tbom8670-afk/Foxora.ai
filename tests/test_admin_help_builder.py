@@ -6,7 +6,7 @@
 3. صحت تمام موجودیت‌های MessageEntityBold و MessageEntityBlockquote بر حسب آفست‌های UTF-16.
 4. رعایت دقیق قواعد n (نقل‌قول یک‌خطی)، n2 (نقل‌قول دوخطی) و n3 (نقل‌قول سه‌خطی).
 5. عدم امتداد موجودیت‌ها به خط بعدی (عدم bleed کاراکتر \\n در آفست‌ها).
-6. حفظ عبارت پایانی: تماس با سازنده : @OSINE2.
+6. نبودِ عبارت «تماس با سازنده» در لیست ادمینی (حذفِ کامل).
 7. همگام‌سازی و یکپارچگی با ماژول handlers.message_handler.
 """
 
@@ -42,11 +42,10 @@ def _slice_u16(text: str, offset: int, length: int) -> str:
     return raw_bytes.decode("utf-16-le")
 
 
-def test_blocks_count_and_contact():
-    """بررسی تعداد بلوک‌های ورودی و عبارت سازنده."""
+def test_blocks_count_and_no_contact():
+    """بررسی تعداد بلوک‌های ورودی و نبودِ عبارت «تماس با سازنده»."""
     bquote_entities = [e for e in ADMIN_HELP_ENTITIES if isinstance(e, MessageEntityBlockquote)]
-    # ۴۵ بلوک دستورات (شامل بلوک تازهٔ عضویت اجباری) + ۱ بلوک نقل‌قول
-    # «تماس با سازنده» = ۴۶
+    # ۴۵ بلوک دستورات (شامل بلوک تازهٔ عضویت اجباری) = ۴۵
     # (۴ بلوک «لینک/آیدی بیو» حذف شد — قابلیت خودکار است — و ۱ بلوک
     # «پاک کامل» و ۱ بلوک «اضافه کردن کانال من برای عضویت اجباری» اضافه شد.
     # + ۲ بلوک «اختصاصی» و «پیام زماندار» + ۱ بلوک «تأیید دو مرحله‌ای» = ۵۱
@@ -62,9 +61,11 @@ def test_blocks_count_and_contact():
     # + ۱ بلوک «سپر محافظتی» (سپر روشن/سپر خاموش) = ۶۰)
     # + ۱ نقل‌قول دوسطریِ مشترکِ «ادمین گروه» / «لغو ادمین گروه» = ۶۱
     # + ۱ نقل‌قول تک‌خطیِ «تگ ادمین ها» = ۶۲
-    assert len(bquote_entities) == 65
-    contact_note = "تماس با سازنده : @OSINE2"
-    assert ADMIN_HELP_TEXT.endswith(contact_note)
+    # + ۱ نقل‌قولِ «سخنگو» + ۱ نقل‌قولِ «ضد استوری» = ۶۴
+    # (نقل‌قولِ «تماس با سازنده» به‌کلی حذف شده است)
+    assert len(bquote_entities) == 64
+    assert "تماس با سازنده" not in ADMIN_HELP_TEXT
+    assert "@OSINE2" not in ADMIN_HELP_TEXT
 
 
 def test_bio_link_commands_removed_and_purge_block_present():
@@ -147,8 +148,8 @@ def test_blockquotes_span_exact_lines():
     # + ۱ نقل‌قولِ «مرخصی ادمین»
     # + ۱ نقل‌قولِ «محدودیت دستورات»
     # + ۱ نقل‌قولِ «سپر محافظتی» = ۶۰؛ نقل‌قول دوسطریِ گروه = ۶۱.
-    # + ۱ نقل‌قول «تگ ادمین ها» و ۱ نقل‌قول «سخنگو» = ۶۵.
-    assert len(bquote_entities) == 65
+    # + ۱ نقل‌قول «تگ ادمین ها» و ۱ نقل‌قول «سخنگو» = ۶۴.
+    assert len(bquote_entities) == 64
 
     for ent in bquote_entities:
         sliced = _slice_u16(ADMIN_HELP_TEXT, ent.offset, ent.length)
@@ -159,7 +160,7 @@ def test_blockquotes_span_exact_lines():
 def test_bold_entities_content():
     """بررسی اینکه تمام بخش‌های بولد (توضیحات و عناوین) به درستی مارک شده‌اند."""
     bold_entities = [e for e in ADMIN_HELP_ENTITIES if isinstance(e, MessageEntityBold)]
-    # 45 عنوان بلوک + 1 هدر اولیه + 1 تماس با سازنده = 47
+    # 45 عنوان بلوک + 1 هدر اولیه = 46
     # + 2 دستور Bold داخل بلوک عضویت اجباری («راهنمای کانال»، «راهنمای اجرا») = 51
     # + 2 بلوکِ «اختصاصی»/«پیام زماندار» که کلِ متن‌شان Bold است
     # + 1 بلوکِ «تأیید دو مرحله‌ای دستورات خطرناک» = 54
@@ -173,8 +174,8 @@ def test_bold_entities_content():
     # + ۱ بلوکِ «⚠️ محدودیت دستورات» (کلِ متن Bold)
     # + ۱ هدرِ «🌡 سپر محافظتی» + 2 دستورِ Boldِ «سپر روشن/سپر خاموش»
     # + عنوان و دو دستورِ Bold برای «ادمین گروه» = ۷۰
-    # + عنوان/دستورهای جدیدِ «تگ ادمین ها» و سخنگو = ۸۵
-    assert len(bold_entities) == 85
+    # + عنوان/دستورهای جدیدِ «تگ ادمین ها» و سخنگو = ۸۴
+    assert len(bold_entities) == 84
 
     # بلوک‌هایی که به‌درخواستِ کارفرما کلِ متن‌شان (چندخطی) Bold است.
     for ent in bold_entities:
@@ -219,17 +220,16 @@ def test_message_limit_admin_help_block():
     assert expected_full in bold_slices
     assert expected_quote in quote_slices
 
-    # بلوک ادمین گروه کنار سایر دستورها می‌ماند؛ تماس پایانی در chunk سوم است
-    # تا سقف ۳۲ نقل‌قول در هر پیام رعایت شود.
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    # بلوک ادمین گروه کنار سایر دستورها در پیام دوم می‌ماند تا سقف ۳۲
+    # نقل‌قول در هر پیام رعایت شود.
+    assert len(ADMIN_HELP_MESSAGES) == 2
     block_chunk_text = next(text for text, _ in ADMIN_HELP_MESSAGES
                             if expected_full in text)
     assert "⛔️ : برای اینکه یک کاربر" in block_chunk_text
     assert "🌐 برای اضافه کردن یک کاربر به ادمین های گروه" in block_chunk_text
-    assert "تماس با سازنده : @OSINE2" in ADMIN_HELP_MESSAGES[-1][0]
+    assert "تماس با سازنده" not in ADMIN_HELP_MESSAGES[-1][0]
     assert (ADMIN_HELP_TEXT.index("⛔️ : برای اینکه یک کاربر")
-            < ADMIN_HELP_TEXT.index(expected_full)
-            < ADMIN_HELP_TEXT.index("تماس با سازنده : @OSINE2"))
+            < ADMIN_HELP_TEXT.index(expected_full))
 
 
 def test_group_shutdown_admin_help_block():
@@ -252,13 +252,12 @@ def test_group_shutdown_admin_help_block():
     ]
     assert expected_full in bold_slices
     assert expected_quote in quote_slices
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    assert len(ADMIN_HELP_MESSAGES) == 2
     block_chunk_text = next(text for text, _ in ADMIN_HELP_MESSAGES
                             if expected_full in text)
     assert block_chunk_text.index("🛎 برای ایجاد محدودیت ارسال پیام") \
         < block_chunk_text.index(expected_full)
-    assert ADMIN_HELP_TEXT.index(expected_full) \
-        < ADMIN_HELP_TEXT.index("تماس با سازنده : @OSINE2")
+    assert "تماس با سازنده" not in block_chunk_text
 
 
 def test_n2_and_n3_examples():
@@ -294,7 +293,7 @@ def test_handler_admin_help_integration():
 #  تکه‌تکه ارسال (محدودیت نقل‌قول سروش‌پلاس)
 # ---------------------------------------------------------------------------
 def test_group_admin_commands_share_one_two_line_real_quote():
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    assert len(ADMIN_HELP_MESSAGES) == 2
     text, entities = ADMIN_HELP_MESSAGES[1]
     quotes = [_slice_u16(text, entity.offset, entity.length)
               for entity in entities if isinstance(entity, MessageEntityBlockquote)]
@@ -302,7 +301,7 @@ def test_group_admin_commands_share_one_two_line_real_quote():
              for entity in entities if isinstance(entity, MessageEntityBold)]
     assert quotes[-2:] == ["پروتکل روشن\nپروتکل خاموش",
                            "ادمین گروه\nلغو ادمین گروه"]
-    assert "تماس با سازنده : @OSINE2" in ADMIN_HELP_MESSAGES[-1][0]
+    assert "تماس با سازنده" not in ADMIN_HELP_MESSAGES[-1][0]
     assert "ادمین گروه" not in quotes and "لغو ادمین گروه" not in quotes
     assert "🌐 برای اضافه کردن یک کاربر به ادمین های گروه" in bolds
     assert "ادمین گروه" in bolds and "لغو ادمین گروه" in bolds
@@ -310,7 +309,7 @@ def test_group_admin_commands_share_one_two_line_real_quote():
 
 def test_tag_admins_help_is_bold_and_quoted_in_second_message():
     """The title and command are real Bold; only the command is quoted."""
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    assert len(ADMIN_HELP_MESSAGES) == 2
     text, entities = ADMIN_HELP_MESSAGES[1]
     title = "🦊برای تگ کردن ادمین های ثبت شده و گروه"
     command = "تگ ادمین ها"
@@ -322,13 +321,13 @@ def test_tag_admins_help_is_bold_and_quoted_in_second_message():
     assert title in bolds and command in bolds
     assert quotes[-3:] == [command, "پروتکل روشن\nپروتکل خاموش",
                            "ادمین گروه\nلغو ادمین گروه"]
-    assert "تماس با سازنده : @OSINE2" in ADMIN_HELP_MESSAGES[-1][0]
+    assert "تماس با سازنده" not in ADMIN_HELP_MESSAGES[-1][0]
     assert title not in quotes
     assert command not in ADMIN_HELP_MESSAGES[0][0]
 
 
 def test_virtual_protocol_commands_are_bold_in_one_quote_in_second_message():
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    assert len(ADMIN_HELP_MESSAGES) == 2
     text, entities = ADMIN_HELP_MESSAGES[1]
     title = "🪫برای فعال سازی پروتکل امنیتی روباه"
     commands = "پروتکل روشن\nپروتکل خاموش"
@@ -350,9 +349,9 @@ def test_messages_are_chunked_to_avoid_lost_quotes():
     * هیچ ردیفی بین دو تکه نصف نشود باشد (هر تکه با «\\n\\n» کامل جدا شود).
     """
     chunks = ADMIN_HELP_MESSAGES
-    assert len(chunks) == 3, "سقف ۳۲ نقل‌قول در هر پیام باید رعایت شود"
+    assert len(chunks) == 2, "سقف ۳۲ نقل‌قول در هر پیام باید رعایت شود"
     assert [sum(isinstance(entity, MessageEntityBlockquote)
-                for entity in entities) for _, entities in chunks] == [32, 32, 1]
+                for entity in entities) for _, entities in chunks] == [32, 32]
 
     total_quotes = 0
     for text, entities in chunks:
@@ -372,8 +371,8 @@ def test_messages_are_chunked_to_avoid_lost_quotes():
     joined = "\n\n".join(chunk[0] for chunk in chunks)
     assert joined == ADMIN_HELP_TEXT
 
-    # آخرین تکه باید خط «تماس با سازنده» را داشته باشد
-    assert "تماس با سازنده" in chunks[-1][0]
+    # هیچ تکه‌ای نباید سطر «تماس با سازنده» را داشته باشد
+    assert all("تماس با سازنده" not in text for text, _ in chunks)
     # اولین تکه باید عنوان لیست را داشته باشد
     assert chunks[0][0].startswith("👑 دستورات ادمین‌ها:")
 
@@ -399,7 +398,7 @@ def test_anti_story_admin_help_has_exact_format_and_real_entities():
     commands = 'ضد استوری روشن\nضد استوری خاموش'
     full = title + '\n' + commands
     assert ADMIN_HELP_TEXT.count(full) == 1
-    assert len(ADMIN_HELP_MESSAGES) == 3
+    assert len(ADMIN_HELP_MESSAGES) == 2
     text, entities = next((t, es) for t, es in ADMIN_HELP_MESSAGES if full in t)
     bolds = [_slice_u16(text, e.offset, e.length) for e in entities if isinstance(e, MessageEntityBold)]
     quotes = [_slice_u16(text, e.offset, e.length) for e in entities if isinstance(e, MessageEntityBlockquote)]

@@ -590,7 +590,7 @@ def test_real_message_pipeline_reaches_independent_handler(setup, monkeypatch):
     assert isinstance(bot.client.roles[1234, 101], types.ChannelParticipantAdmin)
 
     # The actual group message route sends precisely the two original help
-    # messages: the new block and contact are in the SECOND, not a third.
+    # messages: the new block is in the SECOND, not a third.
     help_event = PipelineEvent("لیست ادمینی")
     run(main_handler.handle_new_message(bot, help_event))
     assert len(help_event.replies) == 2, (help_event.replies, bot.logger.errors)
@@ -598,7 +598,7 @@ def test_real_message_pipeline_reaches_independent_handler(setup, monkeypatch):
     assert "🌐 برای اضافه کردن یک کاربر به ادمین های گروه" in help_event.replies[1]
     assert "🪫برای فعال سازی پروتکل امنیتی روباه\nپروتکل روشن\nپروتکل خاموش" in help_event.replies[1]
     assert "پروتکل روشن" not in help_event.replies[0]
-    assert help_event.replies[1].endswith("تماس با سازنده : @OSINE2")
+    assert "تماس با سازنده" not in help_event.replies[1]
 
 
 def test_exclusive_temporary_admin_cannot_be_overwritten_or_auto_regranted(
@@ -1201,13 +1201,13 @@ def test_exact_admin_help_one_two_line_quote_and_three_real_bolds(setup):
     assert len(fragment) == 1  # in the existing second help message
     text, entities = fragment[0]
     assert text == ADMIN_HELP_MESSAGES[-1][0]
-    assert text.index("🌡 برای روشن کردن حالت بحرانی") \
-        < text.index(expected) < text.index("تماس با سازنده : @OSINE2")
+    assert text.index("🌡 برای روشن کردن حالت بحرانی") < text.index(expected)
+    assert "تماس با سازنده" not in text
     quotes = [_slice_entity(text, entity) for entity in entities
               if isinstance(entity, types.MessageEntityBlockquote)]
     bolds = [_slice_entity(text, entity) for entity in entities
              if isinstance(entity, types.MessageEntityBold)]
-    assert quotes[-2:] == ["ادمین گروه\nلغو ادمین گروه", "تماس با سازنده : @OSINE2"]
+    assert quotes[-1:] == ["ادمین گروه\nلغو ادمین گروه"]
     assert "ادمین گروه" not in quotes and "لغو ادمین گروه" not in quotes
     assert title in bolds and "ادمین گروه" in bolds and "لغو ادمین گروه" in bolds
     assert all(sum(isinstance(ent, types.MessageEntityBlockquote) for ent in entities)

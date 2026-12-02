@@ -445,11 +445,7 @@ def _admin_rows():
         MessageEntityBold(offset=remove_offset, length=_u16(group_admin_remove)),
     ]))
 
-    contact = "تماس با سازنده : @OSINE2"
-    rows.append((contact, [
-        MessageEntityBold(offset=0, length=_u16(contact)),
-        MessageEntityBlockquote(offset=0, length=_u16(contact)),
-    ]))
+    # سطر «تماس با سازنده» به‌درخواستِ کارفرما به‌کلی از «لیست ادمینی» حذف شد.
     return rows
 
 
