@@ -1168,7 +1168,6 @@ def test_warning_template_matches_required_format(tmp_path, monkeypatch):
         "⚠️ کاربر @Sjskajk\n"
         "پیام شما حذف شد | دلیل: لینک در بیوگرافی\n"
         "\n"
-        "\n"
         "تعداد اخطار: 𝟭/𝟱"
     )
     entities = sent["entities"]

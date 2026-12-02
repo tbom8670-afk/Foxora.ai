@@ -621,7 +621,7 @@ class AdminActions:
             # قالب استاندارد Foxora (دقیقاً مطابق تصویر تأییدشده):
             #   [نقل‌قول] ⚠️ کاربر @name
             #   پیام شما حذف شد | دلیل: …        ← بدون خط فاصله، چسبیده به بالا
-            #   (دو خط خالی)
+            #   (یک خط خالی)
             #   [Bold] تعداد اخطار: 𝟮/𝟱
             header = f"⚠️ کاربر {name}"
             prefix = header + "\n"
@@ -630,15 +630,15 @@ class AdminActions:
             else:
                 body = f"پیام شما حذف شد | {reason_line}\n"
             warning_label = "تعداد اخطار:" + f" {digits}/{max_digits}"
-            # body خودش با \n تمام می‌شود؛ دو \n دیگر = دو خط خالی قبل از شمارنده.
-            msg = prefix + body + "\n\n" + warning_label
+            # body خودش با \n تمام می‌شود؛ یک \n دیگر = یک خط خالی قبل از شمارنده.
+            msg = prefix + body + "\n" + warning_label
             u16 = lambda value: len(value.encode("utf-16-le")) // 2
             if has_entities:
                 entities = [
                     # نقل‌قول فقط روی خط عنوان؛ هیچ خط خالی داخلش نیست.
                     MessageEntityBlockquote(offset=0, length=u16(header)),
                     MessageEntityBold(
-                        offset=u16(prefix + body + "\n\n"),
+                        offset=u16(prefix + body + "\n"),
                         length=u16(warning_label),
                     ),
                 ]
