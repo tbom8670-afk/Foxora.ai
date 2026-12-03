@@ -4777,6 +4777,59 @@ async def _handle_google_search_group_message(bot, event, chat_id, user_id, send
     return True
 
 
+async def _vip_list_lines(bot, chat_id, limit=20):
+    """خط‌های «لیست vip» — هرگز خطِ خالی و هرگز منتظرِ RPC نامحدود.
+
+    سه لایهٔ مقاومت (به‌ترتیب ارزان → گران):
+      ۱) نام/یوزرنیمِ ذخیره‌شده در همان لحظهٔ ثبت vip؛
+      ۲) ``get_entity`` برای **همهٔ** اعضا به‌صورت موازی و با سقفِ زمانی
+         (قبلاً سری و بی‌سقف بود: ۲۰ کاربر = ۲۰ انتظارِ پشتِ‌سرِهم)؛
+      ۳) اگر هیچ‌کدام نبود، «کاربر خارج‌شده» به‌جای کادرِ خالی.
+    """
+    from modules import vip_storage
+    entries = vip_storage.display_entries(chat_id)[:max(1, int(limit))]
+    if not entries:
+        return []
+
+    async def _resolve(user_id):
+        # برای کاربرِ ناموجود، get_entity استثنا نمی‌دهد؛ شیئی با فیلدهای
+        # خالی برمی‌گرداند. پس خروجی هم باید «خالی» تشخیص داده شود.
+        try:
+            entity = await _asyncio.wait_for(
+                bot.client.get_entity(int(user_id)), timeout=3.0)
+        except Exception:
+            return None
+        if not (getattr(entity, "first_name", None)
+                or getattr(entity, "last_name", None)
+                or getattr(entity, "username", None)):
+            return None
+        return entity
+
+    resolved = await _asyncio.gather(
+        *[_resolve(user_id) for user_id, _n, _u in entries],
+        return_exceptions=True,
+    )
+
+    lines, _cache_dirty = [], False
+    for (user_id, name, username), entity in zip(entries, resolved):
+        label = ""
+        if entity is not None and not isinstance(entity, Exception):
+            label = format_user(entity, fallback="")
+            fresh_name = " ".join(
+                part for part in (getattr(entity, "first_name", None),
+                                  getattr(entity, "last_name", None)) if part)
+            fresh_username = getattr(entity, "username", None)
+            if fresh_name != name or (fresh_username or "") != username:
+                # نام تازه را برای دفعهٔ بعد ذخیره کن (یک نوشتن، در پس‌زمینه).
+                _cache_dirty = vip_storage.remember_user(
+                    chat_id, user_id, fresh_name, fresh_username) or _cache_dirty
+        if not label:
+            label = ("@" + username) if username else (name or "کاربر خارج‌شده")
+        lines.append(f"\u200f➛ 「 {label} 」")
+    del _cache_dirty
+    return lines
+
+
 async def handle_new_message(bot, event):
     """هندلر اصلی برای پیام‌های جدید"""
     # 🧹 راندِ ۱۵: قبل از هر پاسخِ ممکن، ``event.reply`` را روکش کن تا هر
@@ -7165,7 +7218,7 @@ async def handle_new_message(bot, event):
             and (
                 clean_text in SIMPLE_REPLIES
                 or clean_text in INSULTS
-                or clean_text in {"راهنما", "/help", "!help", "help", "لیست کاربران", "لیست ادمین", "لیست ادمینی", "آمارم", "راهنمای امتیاز", "امتیاز من", "رتبه ها", "بیوگرافی", "یاد آوری", "ترجمه", "قفل", "باز", "لیست بازی", "لیست بازی ها", "لیست بازی‌ها", "جک", "تصحیح کلمات", "اسم فامیل", "اسم چین", "جدولستان", "پازل کلمه", "حدس ایموجی", "حدس پرچم", "بمب سرعت", "بمب ساعتی", "بمب سرعت روباه", "دانستنی", "تیکه کلام", "تیکه‌کلام", "حافظه من", "حذف اسم", "قوانین", "ثبت قوانین", "حذف قوانین", "حذف حافظه", "موجودی", "فروشگاه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن", "ثبت ادمین", "برکناری ادمین", "لغو ادمین", "تغییر اخطار", "تغییر مجازات", "سنجاق", "قفل", "باز", "سابقه ها", "سابقه‌ها", "سطح گروه", "vip", "لغو vip", "لیست vip", "لیست سکوت", "پاک لیست سکوت", "لیست اخراج", "پاک لیست اخراج", "نمودار"} | EMOJI_RESET_COMMANDS | FOX_GAME_COMMANDS
+                or clean_text in {"راهنما", "/help", "!help", "help", "لیست کاربران", "لیست ادمین", "لیست ادمینی", "آمارم", "راهنمای امتیاز", "امتیاز من", "رتبه ها", "بیوگرافی", "یاد آوری", "ترجمه", "قفل", "باز", "لیست بازی", "لیست بازی ها", "لیست بازی‌ها", "جک", "تصحیح کلمات", "اسم فامیل", "اسم چین", "جدولستان", "پازل کلمه", "حدس ایموجی", "حدس پرچم", "بمب سرعت", "بمب ساعتی", "بمب سرعت روباه", "دانستنی", "تیکه کلام", "تیکه‌کلام", "حافظه من", "حذف اسم", "قوانین", "ثبت قوانین", "حذف قوانین", "حذف حافظه", "موجودی", "فروشگاه", "سکوت", "رفع سکوت", "آزاد", "اخطار", "اخراج", "بن", "ثبت ادمین", "برکناری ادمین", "لغو ادمین", "تغییر اخطار", "تغییر مجازات", "سنجاق", "قفل", "باز", "سابقه ها", "سابقه‌ها", "سطح گروه", "vip", "لغو vip", "لیست vip", "لیست سکوت", "پاک لیست سکوت", "لیست اخراج", "پاک لیست اخراج", "نمودار", "وضعیت", "وضعیت گروه"} | EMOJI_RESET_COMMANDS | FOX_GAME_COMMANDS
                 or clean_text.startswith(("سکوت نام", "اخراج نام"))
                 or (
                     clean_text.startswith(("!", "/", "."))
@@ -10547,8 +10600,25 @@ async def handle_new_message(bot, event):
             return
 
 
-# آزاد کردن کاربر محروم شده
-        # ===== vip: معاف از اخطار و حذف پیام (بدون نیاز به ادمین بودن هدف) =====
+# ===== vip: معاف از اخطار و حذف پیام (بدون نیاز به ادمین بودن هدف) =====
+        # 🩺 «چرا این گروه فرق دارد؟» — گزارشِ فقط‌خواندنی برای مالک/ادمین.
+        # هیچ RPC ای نمی‌زند و هیچ کش/وضعیتی را تغییر نمی‌دهد؛ فقط علتِ
+        # خاموشی/حالتِ حفاظتیِ همین گروه را نام می‌برد تا دیگر «باگِ بی‌صدا»
+        # نداشته باشیم. (پاسخِ خطای خودش هم بی‌صدا نمی‌شود: در پیام می‌آید.)
+        if clean_text in ("وضعیت", "وضعیت گروه", "چرا کار نمیکنه", "چرا کار نمی‌کند", "چرا کار نمیکند"):
+            if not _has_group_management_permission(
+                bot, chat_id, user_id, getattr(sender, "username", None),
+            ):
+                await event.reply(ADMIN_PERMISSION_DENIED_TEXT)
+                return
+            try:
+                from modules import group_diagnostics
+                report = group_diagnostics.describe(bot, chat_id)
+            except Exception as _diag_error:
+                report = f"❌ گزارش وضعیت ساخته نشد: {type(_diag_error).__name__}"
+            await event.reply(report)
+            return
+
         if clean_text in ("vip", "لغو vip", "لیست vip"):
             try:
                 from modules import vip_storage
@@ -10560,17 +10630,9 @@ async def handle_new_message(bot, event):
                     await event.reply(ADMIN_PERMISSION_DENIED_TEXT)
                     return
                 if clean_text == "لیست vip":
-                    _vip_ids = vip_storage.list_vips(chat_id)[:20]
-                    _vip_lines = []
-                    for _vuid in _vip_ids:
-                        try:
-                            _vuser = await bot.client.get_entity(int(_vuid))
-                            _vip_lines.append(
-                                f"\u200f➛ 「 {format_user(_vuser)} 」")
-                        except Exception:
-                            _vip_lines.append("\u200f➛ 「」")
+                    _vip_lines = await _vip_list_lines(bot, chat_id)
                     if not _vip_lines:
-                        _vip_lines = ["\u200f➛ 「」"]
+                        _vip_lines = ["\u200f➛ 「 کاربري ثبت نشده 」"]
                     # کلاینت جهت هر خط را با اولین نویسهٔ قوی همان خط
                     # تعیین می‌کند؛ RLM نامرئی اول هر خط باعث می‌شود
                     # عنوان و آیتم‌ها هم‌راستای راست قرار بگیرند.
@@ -10597,7 +10659,21 @@ async def handle_new_message(bot, event):
                     ):
                         await event.reply("⚠️ این کاربر ادمین است و vip نشد")
                         return
-                    if not vip_storage.add_vip(chat_id, _vuser.id):
+                    _vip_name = " ".join(
+                        part for part in (
+                            getattr(_vuser, "first_name", None),
+                            getattr(_vuser, "last_name", None),
+                        ) if part
+                    )
+                    if not vip_storage.add_vip(
+                        chat_id, _vuser.id,
+                        name=_vip_name,
+                        username=getattr(_vuser, "username", None),
+                    ):
+                        # نام تازه (مثلاً یوزرنیم تغییر کرده) را هم به‌روز کن.
+                        vip_storage.remember_user(
+                            chat_id, _vuser.id, _vip_name,
+                            getattr(_vuser, "username", None))
                         await event.reply("⚠️ این کاربر قبلا vip ثبت شده است")
                         return
                     # «لغو vip» و «لیست vip» بولد — با entity صریح ساخته

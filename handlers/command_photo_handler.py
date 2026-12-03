@@ -206,6 +206,33 @@ def unbind_overlay(token):
         _active_photo.reset(token)
 
 
+def verify_wrappers(bot):
+    """🎯 تأییدِ زنده‌بودنِ لایهٔ عکس روی ``client.send_message``.
+
+    کدِ عکس با **جانشین‌کردنِ** ``client.send_message`` کار می‌کند و
+    ``outgoing_sender`` هم همان متد را می‌پیچد. اگر به هر دلیلی
+    (بازسازیِ کلاینت، نصب دوبارهٔ لایهٔ ارسال، ری‌استارتِ ناقص) ترتیبِ
+    نصب به‌هم بخورد، عکس بی‌صدا ارسال نمی‌شود و کاربر فقط متن می‌بیند.
+    این تابع عکسِ آن را می‌گیرد و — اگر لازم بود — لایه را دوباره
+    بالا می‌نصب می‌کند.
+    """
+    client = getattr(bot, "client", None)
+    method = getattr(client, "send_message", None)
+    alive = bool(getattr(method, "_command_photo_client_wrapped", False))
+    if not alive:
+        alive = bool(install_client(bot))
+        logger = getattr(bot, "logger", None)
+        if logger is not None:
+            try:
+                logger.log_info(
+                    "COMMAND PHOTO WRAP RE-INSTALLED "
+                    f"configured={len(_configured or {})} alive={alive}"
+                )
+            except Exception:
+                pass
+    return alive
+
+
 def install_client(bot):
     """Catch command handlers that send through client.send_message directly.
 
