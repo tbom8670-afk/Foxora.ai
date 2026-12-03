@@ -1788,6 +1788,17 @@ class SoroushAntiSpamBot:
                 f"GROWTH RECORDER SETUP FAILED error={growth_setup_error!r}"
             )
 
+        # 🎯 «ربات ریکت زن» — اخراج خودکار و سراسریِ کاربرانِ فیلترشده
+        # (نام/بیو/کپشن استوری) به‌محض ریکت روی پیام. فقط یک شنوندهٔ رویدادِ
+        # خام نصب می‌شود؛ هیچ دستور و هیچ تغییرِ دیگری در هسته ندارد.
+        try:
+            from modules import reaction_guard
+            reaction_guard.register(self)
+        except Exception as reaction_guard_setup_error:
+            self.logger.log_error(
+                f"REACTION GUARD SETUP FAILED error={reaction_guard_setup_error!r}"
+            )
+
         # 🌙 ناظر گزارش فعالیت کمترین ادمین در ساعت ۱۱ شب (۲۳:۰۰ به وقت تهران)
         async def daily_admin_report_loop():
             from modules.daily_admin_report import run_daily_admin_report_watcher

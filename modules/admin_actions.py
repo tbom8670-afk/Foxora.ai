@@ -485,6 +485,27 @@ class AdminActions:
             )
         )
 
+    async def force_ban_user(self, chat_id, user_id,
+                             reason="حذف دائمی به دلیل اسپم", *, user=None,
+                             chat=None) -> bool:
+        """بنِ مستقیم و قطعی — حتی اگر حالت مجازات گروه روی «سکوت» باشد.
+
+        برخلاف ``ban_user``، تنظیمِ «تغییر مجازات» را نادیده می‌گیرد. فقط
+        قابلیت‌هایی که طبق دستور کارفرما باید «حتماً اخراج» کنند (مثل
+        ``modules/reaction_guard``) از این مسیر عبور می‌کنند؛ بقیهٔ مسیرهای
+        خودکار و دستورهای دستی مثل قبل از ``ban_user`` استفاده می‌کنند.
+        """
+        if await self._is_self_target_blocked(
+            chat_id, user_id, user=user, action_name="force_ban_user"
+        ):
+            return False
+        return await self._run_moderation_with_timeout(
+            "ban", user_id, 45,
+            self._ban_user_rpc(
+                chat_id, user_id, reason, user=user, chat=chat,
+            )
+        )
+
     async def _ban_user_rpc(self, chat_id, user_id,
                             reason="حذف دائمی به دلیل اسپم", *, user=None,
                             chat=None) -> bool:
