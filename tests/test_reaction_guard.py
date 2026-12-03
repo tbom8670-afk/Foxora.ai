@@ -173,10 +173,10 @@ async def drain():
 # ---------------------------------------------------------------------------
 def test_notice_template_is_exact():
     text, entities = rg.notice("@oera")
+    # No blank line and no two-space line between the quote and the warning.
     assert text == ("⊜ کاربر : @oera \n"
-                    "\n"
-                    "  \n"
                     "اخراج خودکار شد | دلیل : ربات ریکت زن  ")
+    assert "\n\n" not in text and "  \n" not in text
 
 
 def test_notice_entities_quote_header_and_bold_body():
@@ -294,7 +294,7 @@ async def test_filtered_name_reactor_is_kicked_with_exact_notice():
     assert kwargs["user"] is user
     assert len(bot.client.sent) == 1
     _target, text, kwargs = bot.client.sent[0]
-    assert text == ("⊜ کاربر : @oera \n\n  \n"
+    assert text == ("⊜ کاربر : @oera \n"
                     "اخراج خودکار شد | دلیل : ربات ریکت زن  ")
     assert len(kwargs["formatting_entities"]) == 3
 
@@ -598,7 +598,7 @@ def test_register_receives_raw_update_from_real_client():
         bot.admin_actions.force_ban_user.assert_awaited_once()
         assert [type(call).__name__ for call in client.calls] == [
             "GetFullUserRequest"]
-        assert client.sent[0][1] == ("⊜ کاربر : @oera \n\n  \n"
+        assert client.sent[0][1] == ("⊜ کاربر : @oera \n"
                                      "اخراج خودکار شد | دلیل : ربات ریکت زن  ")
     asyncio.run(go())
 
