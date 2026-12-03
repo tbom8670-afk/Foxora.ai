@@ -241,6 +241,16 @@ class _LowGate:
 # Per-chat gates: chat_key -> _LowGate, so no global lock between groups.
 # Idle gates are removed after use to prevent one permanent dict row per chat.
 _CHAT_GATES = {}
+def _gate_wait_timeout() -> float:
+    """سقفِ انتظارِ گیتِ هر چت (ثانیه) — از env، پیش‌فرض ۱۰."""
+    try:
+        return max(1.0, min(120.0, float(
+            os.getenv("OUTGOING_GATE_WAIT_TIMEOUT_S", "10")
+        )))
+    except (TypeError, ValueError):
+        return 10.0
+
+
 def _gate_for_chat(chat_id):
     key = _chat_key(chat_id)
     gate = _CHAT_GATES.get(key)
@@ -897,18 +907,37 @@ def _wrap_call_with_gate(client, logger, governor=None):
                     if channel == "notice"
                     else _gate_for_chat(chat_for_gate)
                 )
-                gate_wait = await gate.acquire()
-                gate_acquired = True
+                # ⏱ سقفِ انتظار: اگر یک ارسالِ پایین‌مسیر هرگز slot را آزاد
+                # نکند (کنسل‌شدن، خطای کتابخانه، باگ در release)، همهٔ
+                # ارسال‌های این چت **بی‌نهایت** پشتِ در می‌مانند و ربات در
+                # همان گروه بی‌صدا «گیر» می‌کند. با تایم‌اوت، صفِ governor
+                # مسیرِ خودش را می‌رود و «گیرِ ابدی» ممکن نیست.
                 try:
-                    add_rpc_phase("sender_wait_ms", gate_wait)
-                except Exception:
-                    pass
-                if gate_wait >= 20 and logger:
-                    logger.log_info(
-                        "OUTGOING RPC GATE "
-                        f"request={name} wait_ms={gate_wait:.1f} "
-                        f"inflight_low={gate.inflight}"
+                    gate_wait = await asyncio.wait_for(
+                        gate.acquire(), timeout=max(1.0, _gate_wait_timeout())
                     )
+                except asyncio.TimeoutError:
+                    if logger:
+                        logger.log_error(
+                            "OUTGOING RPC GATE TIMEOUT "
+                            f"request={name} chat={chat_for_gate} "
+                            f"timeout_s={_gate_wait_timeout():g}"
+                        )
+                    gate_wait = 0.0
+                    gate = None
+                    gate_acquired = False
+                else:
+                    gate_acquired = True
+                    try:
+                        add_rpc_phase("sender_wait_ms", gate_wait)
+                    except Exception:
+                        pass
+                    if gate_wait >= 20 and logger:
+                        logger.log_info(
+                            "OUTGOING RPC GATE "
+                            f"request={name} wait_ms={gate_wait:.1f} "
+                            f"inflight_low={gate.inflight}"
+                        )
 
             if (
                 governor is not None

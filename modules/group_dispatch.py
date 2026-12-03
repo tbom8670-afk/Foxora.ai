@@ -818,6 +818,21 @@ class GroupDispatcher:
                             pass
             self._busy.discard(key)
             self._busy_counts.pop(key, None)
+            # 🧮 شمارندهٔ «صفِ پر» باید هرگز از واقعیت جدا نشود. قبلاً فقط
+            # وقتی صفر می‌شد که همان لحظه صف خالی باشد؛ اگر worker در
+            # مسیرِ استثنا/کنسل بیرون می‌آمد، عدد تا ابد بزرگ می‌ماند و
+            # دروازهٔ «صف شلوغ است» برای همان یک گروه همیشه فعال می‌شد
+            # (پاسخ‌ها بی‌صدا حذف می‌شدند و بقیهٔ گروه‌ها سالم بودند).
+            if lane == LANE_NORMAL:
+                _pending_key = _chat_key(chat_id)
+                _queued_now = 0
+                _lane_queue = self._queues.get(self._lane_key(chat_id, lane))
+                if _lane_queue is not None:
+                    _queued_now = _lane_queue.qsize()
+                if _queued_now <= 0:
+                    self._normal_pending.pop(_pending_key, None)
+                else:
+                    self._normal_pending[_pending_key] = _queued_now
 
     def _lane_busy(self, chat_id, lane):
         key = self._lane_key(chat_id, lane)

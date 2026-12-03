@@ -700,7 +700,8 @@ def set_cleanup(chat_id, day, time_str, count, *, scheduled_at=None, now=None):
     if scheduled_at.tzinfo is None:
         scheduled_at = scheduled_at.replace(tzinfo=_TEHRAN)
     data = _load_cleanups()
-    data[str(chat_id)] = {
+    key = _cleanup_key(data, chat_id)
+    data[key] = {
         "set_at": now.isoformat(timespec="seconds"),
         "scheduled_at": scheduled_at.isoformat(timespec="seconds"),
         "time": time_str,
@@ -709,16 +710,42 @@ def set_cleanup(chat_id, day, time_str, count, *, scheduled_at=None, now=None):
         "last_run": None,
     }
     _save_cleanups(data)
-    return data[str(chat_id)]
+    return data[key]
+
+
+def _cleanup_key(data, chat_id):
+    """کلیدِ رکوردِ پاکسازی را با هر شکلی از chat_id پیدا می‌کند.
+
+    همین chat_id در مسیرهای مختلف گاهی ``-100...``، گاهی ``-...`` و گاهی
+    شناسهٔ کوتاهِ بدونِ پیشوند است. قبلاً ضبط با یک شکل و خواندن/اجرا با
+    شکلِ دیگر انجام می‌شد: «پاکسازی تنظیم شد» ولی ربات می‌گفت تنظیمی
+    وجود ندارد — باگِ بی‌صدا و فقط در همان گروه.
+    """
+    canonical = normalize_group_id(chat_id)
+    candidates = [str(chat_id), canonical]
+    try:
+        magnitude = abs(int(chat_id))
+        candidates.append(str(magnitude))
+        if magnitude >= CHANNEL_ID_OFFSET:
+            candidates.append(str(magnitude - CHANNEL_ID_OFFSET))
+        else:
+            candidates.append(str(magnitude + CHANNEL_ID_OFFSET))
+    except (TypeError, ValueError):
+        pass
+    for candidate in candidates:
+        if candidate in data:
+            return candidate
+    return canonical
 
 
 def get_cleanup(chat_id):
-    return _load_cleanups().get(str(chat_id))
+    data = _load_cleanups()
+    return data.get(_cleanup_key(data, chat_id))
 
 
 def clear_cleanup(chat_id):
     data = _load_cleanups()
-    data.pop(str(chat_id), None)
+    data.pop(_cleanup_key(data, chat_id), None)
     _save_cleanups(data)
 
 
@@ -728,7 +755,7 @@ def all_cleanups():
 
 def mark_cleanup_run(chat_id, scheduled_at):
     data = _load_cleanups()
-    rec = data.get(str(chat_id))
+    rec = data.get(_cleanup_key(data, chat_id))
     if rec:
         rec["last_run"] = scheduled_at
         _save_cleanups(data)

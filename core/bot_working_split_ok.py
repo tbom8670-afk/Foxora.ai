@@ -1033,6 +1033,22 @@ class SoroushAntiSpamBot:
                 install_outgoing_sender(new_client, self, self.logger)
                 from handlers.command_photo_handler import install_client as _install_photo_client
                 _install_photo_client(self)
+                # 🔎 کلاینت تازه = زنجیرهٔ wrapper از نو ساخته می‌شود؛ همین‌جا
+                # تأیید می‌کنیم لایهٔ عکس واقعاً دوباره نصب شده است (وگرنه
+                # بعد از reconnect، عکسِ دستورها بی‌صدا از کار می‌افتد).
+                try:
+                    from handlers.command_photo_handler import (
+                        verify_wrappers as _verify_photo_wrappers,
+                    )
+                    self.logger.log_info(
+                        "COMMAND PHOTO WRAP AFTER RECONNECT "
+                        f"ok={_verify_photo_wrappers(self)}"
+                    )
+                except Exception as _photo_wrap_error:
+                    self.logger.log_error(
+                        "COMMAND PHOTO WRAP AFTER RECONNECT FAILED "
+                        f"{_photo_wrap_error!r}"
+                    )
             if getattr(self, "performance_monitor", None) is not None:
                 self.performance_monitor.update_client(new_client)
             self.admin_actions = AdminActions(
@@ -1351,6 +1367,22 @@ class SoroushAntiSpamBot:
         _warm_command_photos()
         from handlers.command_photo_handler import install_client as _install_photo_client
         _install_photo_client(self)
+        # 🔎 لایهٔ عکس روی client.send_message جانشین می‌شود و لایهٔ ارسال
+        # هم همان متد را می‌پیچد؛ اگر ترتیب نصب به‌هم بخورد، عکسِ دستورها
+        # بی‌صدا ارسال نمی‌شود (فقط در بعضی گروه‌ها و بعد از ری‌استارت).
+        # این بررسی، همان لحظهٔ استارتاپ وضعیت را در لاگ ثبت می‌کند.
+        try:
+            from handlers.command_photo_handler import (
+                verify_wrappers as _verify_photo_wrappers,
+            )
+            self.logger.log_info(
+                "COMMAND PHOTO WRAP "
+                f"ok={_verify_photo_wrappers(self)}"
+            )
+        except Exception as _photo_wrap_error:
+            self.logger.log_error(
+                f"COMMAND PHOTO WRAP CHECK FAILED {_photo_wrap_error!r}"
+            )
         # One process-wide watchdog: any AWAIT START without a terminal line
         # after (deadline + grace) is logged and its inner RPC task cancelled.
         policy = self._rpc_policy()
