@@ -34,6 +34,8 @@
     REACTION_GUARD_MATCHED_TTL=86400  # عمرِ نتیجهٔ «متخلف»
     REACTION_GUARD_DONE_TTL=300       # فاصلهٔ بررسیِ دوبارهٔ کاربرِ اخراج‌شده
     REACTION_GUARD_NOTICE_TTL=60      # حذف خودکار پیام اعلان؛ ۰ = بماند
+    REACTION_GUARD_DEBUG=0            # لاگِ پرجزئیاتِ تصمیم‌ها
+    REACTION_GUARD_TRACE=0            # لاگِ نوعِ رویدادهای خامِ رسیده
 """
 
 from __future__ import annotations
@@ -130,6 +132,21 @@ def notice_ttl() -> int:
     return _env_int("REACTION_GUARD_NOTICE_TTL", 60, 0, 86400)
 
 
+def _env_flag(name: str) -> bool:
+    raw = str(os.getenv(name, "") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def debug() -> bool:
+    """لاگِ پرجزئیاتِ تصمیم‌ها (برای عیب‌یابی)؛ پیش‌فرض: خاموش."""
+    return _env_flag("REACTION_GUARD_DEBUG")
+
+
+def trace() -> bool:
+    """لاگِ رویدادهای خامِ رسیده (کشفِ نوعِ رویدادِ ریکت)؛ پیش‌فرض: خاموش."""
+    return _env_flag("REACTION_GUARD_TRACE")
+
+
 # ---------------------------------------------------------------------------
 #  قالب پیام — عیناً طبق دستور کارفرما (بدون هیچ تغییر در فاصله‌ها)
 # ---------------------------------------------------------------------------
@@ -195,6 +212,8 @@ _verdicts: "OrderedDict[str, tuple]" = OrderedDict()
 #: ``(chat_key, msg_id)`` → نوبتِ بعدیِ مجاز برای خواندنِ فهرست ریکت‌زن‌ها.
 _list_next: dict = {}
 _tasks: set = set()
+#: نامِ کلاس‌های رویدادِ خامی که در حالت trace دیده شده‌اند.
+_trace_seen: set = set()
 _last_rpc = 0.0
 _flood_until = 0.0
 
@@ -208,6 +227,7 @@ def reset_for_tests() -> None:
     _verdicts.clear()
     _list_next.clear()
     _tasks.clear()
+    _trace_seen.clear()
     _last_rpc = 0.0
     _flood_until = 0.0
 
@@ -223,6 +243,11 @@ def _log(bot, message: str, *, error: bool = False) -> None:
         )
     except Exception:
         pass
+
+
+def _debug(bot, message: str) -> None:
+    if debug():
+        _log(bot, f"DEBUG {message}")
 
 
 def _group_key(chat_id) -> str:
@@ -424,13 +449,19 @@ def parse_update(update):
     }
 
 
-def _new_entries(previous, entries, *, require_date: bool = False) -> list:
+def _new_entries(previous, entries, *, allow_undated: bool = False) -> list:
     """ریکت‌های واقعاً تازه.
 
     ``previous`` وضعیتِ ثبت‌شدهٔ قبلیِ همان پیام است (``None`` = اولین‌بار).
-    ریکتی تازه است که (۱) قبلاً ثبت نشده باشد و (۲) تاریخش در پنجرهٔ
-    ``fresh_seconds`` باشد. بدون تاریخ، فقط وقتی «تازه» فرض می‌شود که وضعیتِ
-    قبلیِ پیام را داشته باشیم (وگرنه سنش نامعلوم است ⇒ هیچ اقدامی).
+    ریکتی تازه است که (۱) قبلاً ثبت نشده باشد و (۲) اگر تاریخ دارد، در پنجرهٔ
+    ``fresh_seconds`` باشد.
+
+    بدون تاریخ (بعضی سرورها تاریخِ ریکت را نمی‌فرستند) ریکت وقتی «تازه» فرض
+    می‌شود که یا وضعیتِ قبلیِ پیام را داشته باشیم (ریکتِ تازه = ریکتی که قبلاً
+    ثبت نشده) یا ``allow_undated=True`` باشد؛ این پرچم فقط وقتی داده می‌شود که
+    خودِ رویداد ثابت کند همین حالا ریکتی تغییر کرده است (رویدادِ ریکت، یا
+    افزایشِ شمارندهٔ ریکت). در نتیجه ویرایشِ پیامِ قدیمی با ریکت‌های بی‌تاریخ
+    هیچ اقدامی ایجاد نمی‌کند.
     """
     now = time.time()
     limit = fresh_seconds()
@@ -440,7 +471,7 @@ def _new_entries(previous, entries, *, require_date: bool = False) -> list:
         if previous is not None and key in previous:
             continue
         if ts is None:
-            if require_date or previous is None:
+            if not allow_undated and previous is None:
                 continue
         elif now - ts > limit:
             continue
@@ -488,22 +519,33 @@ async def handle_update(bot, update) -> None:
             return
         parsed = parse_update(update)
         if parsed is None:
+            _debug(bot, f"update ignored type={type(update).__name__}")
             return
         chat_id = parsed["chat_id"]
         msg_id = parsed["msg_id"]
         if not _group_ok(chat_id):
+            _log(bot, f"skip chat_id={chat_id} msg_id={msg_id} "
+                      f"reason=group-inactive")
             return
         mkey = (_group_key(chat_id), msg_id)
         previous = _seen.get(mkey)
         previous_reactions = previous["reactions"] if previous else None
         previous_counts = previous["counts"] if previous else None
-        new = _new_entries(previous_reactions, parsed["entries"])
+        new = _new_entries(previous_reactions, parsed["entries"],
+                           allow_undated=parsed["is_reaction_update"])
         _remember(mkey, parsed["entries"], parsed["counts"])
         scheduled = time.monotonic()
+        entries = parsed["entries"]
+        dated = sum(1 for entry in entries if entry[2] is not None)
+        need_list = (not entries and parsed["is_reaction_update"]
+                     and _needs_list(previous_counts, parsed["counts"]))
+        _log(bot, f"update chat_id={chat_id} msg_id={msg_id} "
+                  f"type={type(update).__name__} reactors={len(entries)} "
+                  f"dated={dated} counts={sum(parsed['counts'].values())} "
+                  f"new={len(new)} list={'yes' if need_list else 'no'}")
         for user_id, _rkey, _ts, reaction in new:
             _schedule(bot, chat_id, user_id, msg_id, reaction, None, scheduled)
-        if (not parsed["entries"] and parsed["is_reaction_update"]
-                and _needs_list(previous_counts, parsed["counts"])):
+        if need_list:
             _schedule_list_lookup(bot, chat_id, msg_id, scheduled)
     except Exception as error:  # noqa: BLE001 — هیچ خطایی نباید مسیر آپدیت را بشکند
         _log(bot, f"update failed error={type(error).__name__}", error=True)
@@ -520,10 +562,16 @@ def _schedule(bot, chat_id, user_id, msg_id, reaction, hint_user,
     if not chat_id or not user_id:
         return False
     if _is_self(bot, user_id):
+        _debug(bot, f"skip chat_id={chat_id} user_id={user_id} reason=self")
         return False
     key = (_group_key(chat_id), _user_key(user_id))
     now = time.monotonic()
-    if key in _inflight or _done.get(key, 0) > now:
+    if key in _inflight:
+        _debug(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                    f"reason=inflight")
+        return False
+    if _done.get(key, 0) > now:
+        _debug(bot, f"skip chat_id={chat_id} user_id={user_id} reason=done")
         return False
     try:
         loop = asyncio.get_running_loop()
@@ -582,8 +630,13 @@ async def _list_job(bot, chat_id, msg_id, scheduled) -> None:
             return
         previous = _seen.get(mkey)
         previous_reactions = previous["reactions"] if previous else None
-        new = _new_entries(previous_reactions, entries, require_date=True)
+        # این مسیر فقط با رویدادِ ریکت و افزایشِ شمارنده باز می‌شود، پس
+        # رکوردهای بی‌تاریخ هم «تازه» حساب می‌شوند.
+        new = _new_entries(previous_reactions, entries, allow_undated=True)
         _remember(mkey, entries, None)
+        dated = sum(1 for entry in entries if entry[2] is not None)
+        _log(bot, f"list chat_id={chat_id} msg_id={msg_id} "
+                  f"reactors={len(entries)} dated={dated} new={len(new)}")
         for user_id, _rkey, _ts, reaction in new:
             _schedule(bot, chat_id, user_id, msg_id, reaction,
                       users.get(user_id), scheduled)
@@ -699,6 +752,8 @@ async def _identify(bot, chat_id, user_id, msg_id, reaction, hint_user):
         entries, users = await _fetch_reactors(bot, chat_id, msg_id, reaction)
         if entries is not None:
             user = users.get(int(user_id))
+    _debug(bot, f"identify user_id={user_id} full={'yes' if full else 'no'} "
+                f"user={'yes' if user else 'no'} about={'yes' if about else 'no'}")
     return user, about, full is not None
 
 
@@ -758,9 +813,11 @@ async def _verdict(bot, chat_id, user_id, msg_id, reaction, hint_user,
         limit = matched_ttl_seconds() if kind else ttl_seconds()
         if time.monotonic() - stamp < limit:
             _verdicts.move_to_end(user_key)
+            _debug(bot, f"verdict cached user_id={user_id} kind={kind}")
             return kind, user
         _verdicts.pop(user_key, None)
     if time.monotonic() < _flood_until:
+        _log(bot, f"skip user_id={user_id} reason=flood-wait", error=True)
         return None, None
     user, about, complete = await _identify(bot, chat_id, user_id, msg_id,
                                             reaction, hint_user)
@@ -901,24 +958,37 @@ async def _run(bot, chat_id, user_id, msg_id, reaction, hint_user,
     key = (_group_key(chat_id), _user_key(user_id))
     try:
         if not enabled() or not _group_ok(chat_id):
+            _debug(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                        f"reason=disabled-or-inactive")
             return
         if _is_self(bot, user_id):
             return
         if _local_exempt(chat_id, user_id,
                          getattr(hint_user, "username", None)):
+            _log(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                      f"reason=local-exempt")
             return
         kind, user = await _verdict(bot, chat_id, user_id, msg_id, reaction,
                                     hint_user, scheduled)
         if kind is None:
+            _log(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                      f"reason={'clean' if user is not None else 'unknown'}")
             return
+        _log(bot, f"match chat_id={chat_id} user_id={user_id} kind={kind}")
         # تنظیمات و معافیت‌ها ممکن است در مدتِ انتظار عوض شده باشند.
         if not enabled() or not _group_ok(chat_id):
             return
         if _local_exempt(chat_id, user_id, getattr(user, "username", None)):
+            _log(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                      f"reason=local-exempt")
             return
         if await _exempt(bot, chat_id, user_id, user):
+            _log(bot, f"skip chat_id={chat_id} user_id={user_id} "
+                      f"reason=native-admin-exempt")
             return
         if not await _kick(bot, chat_id, user_id, user):
+            _log(bot, f"kick failed chat_id={chat_id} user_id={user_id} "
+                      f"kind={kind} (no notice sent)", error=True)
             return
         _done[key] = time.monotonic() + done_ttl_seconds()
         if len(_done) > MAX_DONE:
@@ -966,7 +1036,31 @@ def register(bot) -> bool:
     async def reaction_guard_raw(update):
         await handle_update(bot, update)
 
-    _log(bot, "registered")
+    if trace():
+        # حالتِ عیب‌یابی: نامِ هر نوع رویدادِ خام یک‌بار لاگ می‌شود و هر
+        # رویدادی که ریکت همراه دارد با جزئیاتِ کامل — تا اگر سرور رویدادِ
+        # ریکت را با شکلِ دیگری بفرستد، همان‌جا دیده شود.
+        @client.on(events.Raw())
+        async def reaction_guard_trace(update):
+            name = type(update).__name__
+            if name not in _trace_seen:
+                _trace_seen.add(name)
+                _log(bot, f"trace new update type={name}")
+            reactions = getattr(update, "reactions", None)
+            message = getattr(update, "message", None)
+            if reactions is None and message is not None:
+                reactions = getattr(message, "reactions", None)
+            if reactions is not None or "reaction" in name.lower():
+                recent = getattr(reactions, "recent_reactions", None)
+                results = getattr(reactions, "results", None) or ()
+                dated = sum(1 for item in (recent or ())
+                            if getattr(item, "date", None) is not None)
+                _log(bot, f"trace update type={name} "
+                          f"peer={type(getattr(update, 'peer', None)).__name__} "
+                          f"results={len(results)} recent={len(recent or ())} "
+                          f"dated={dated}")
+
+    _log(bot, "registered" + (" trace=on" if trace() else ""))
     return True
 
 
@@ -976,5 +1070,6 @@ __all__ = [
     "BODY_TEXT", "BODY_SUFFIX", "notice", "parse_update", "handle_update",
     "register", "reset_for_tests", "enabled", "fresh_seconds", "ttl_seconds",
     "matched_ttl_seconds", "done_ttl_seconds", "fetch_timeout",
-    "rpc_min_interval", "list_interval", "notice_ttl", "QUEUE",
+    "rpc_min_interval", "list_interval", "notice_ttl", "debug", "trace",
+    "QUEUE",
 ]

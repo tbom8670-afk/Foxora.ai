@@ -271,7 +271,10 @@ def test_new_entries_only_fresh_and_unknown_before():
     undated = (45, ("e", "👍"), None, emoji())
     assert rg._new_entries(None, [undated]) == []
     assert [e[0] for e in rg._new_entries(previous, [undated])] == [45]
-    assert rg._new_entries(previous, [undated], require_date=True) == []
+    # A reaction update proves something changed right now, so undated
+    # entries count even on first sight; an old message edit does not.
+    assert [e[0] for e in rg._new_entries(
+        None, [undated], allow_undated=True)] == [45]
 
 
 # ---------------------------------------------------------------------------
@@ -737,3 +740,164 @@ def test_cleanup_scheduler_uses_dedicated_timer_and_backup(monkeypatch):
     monkeypatch.setattr(pg_cleanup, "schedule", boom)
     backup.schedule = boom
     REAL_SCHEDULE_NOTICE_CLEANUP(bot, -1000000001234, sent, "متن", 60)
+
+
+# ---------------------------------------------------------------------------
+#  diagnostics: every decision is logged
+# ---------------------------------------------------------------------------
+def logged(bot):
+    return " | ".join(bot.logger.info + bot.logger.errors)
+
+
+def test_reaction_update_is_logged_with_its_shape():
+    async def go():
+        user = User(42, first_name="بیو چک", username="oera")
+        bot = make_bot(UserFull(user))
+        await rg.handle_update(bot, reaction_update(
+            entries=[(42, now(), emoji())], counts=[(emoji(), 1)]))
+        await drain()
+        text = logged(bot)
+        assert "REACTION GUARD update chat_id=-1000000001234 msg_id=10" in text
+        assert "reactors=1 dated=1" in text
+        assert "REACTION GUARD match chat_id=-1000000001234 user_id=42 kind=name" in text
+        assert "REACTION GUARD kicked chat_id=-1000000001234 user_id=42 kind=name" in text
+    asyncio.run(go())
+
+
+def test_clean_reaction_logs_the_reason_for_skipping():
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="علی")))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        text = logged(bot)
+        assert "skip chat_id=-1000000001234 user_id=42 reason=clean" in text
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+    asyncio.run(go())
+
+
+def test_failed_kick_is_logged_as_an_error():
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="بیو چک")), ban=False)
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        assert any("kick failed chat_id=-1000000001234 user_id=42"
+                   in line for line in bot.logger.errors)
+        assert bot.client.sent == []
+    asyncio.run(go())
+
+
+def test_exemptions_and_inactive_groups_are_logged(monkeypatch):
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="بیو چک")))
+        monkeypatch.setattr(rg, "_local_exempt", lambda *a, **k: True)
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        assert "reason=local-exempt" in logged(bot)
+        assert bot.client.calls == []
+
+        bot = make_bot(UserFull(User(42, first_name="بیو چک")))
+        monkeypatch.setattr(rg, "_local_exempt", lambda *a, **k: False)
+        monkeypatch.setattr(rg, "_exempt", AsyncMock(return_value=True))
+        await rg.handle_update(bot, reaction_update(
+            msg_id=11, entries=[(42, now(), emoji())]))
+        await drain()
+        assert "reason=native-admin-exempt" in logged(bot)
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+
+        bot = make_bot(UserFull(User(42, first_name="بیو چک")))
+        monkeypatch.setattr(rg, "_exempt", AsyncMock(return_value=False))
+        monkeypatch.setattr(rg, "_group_ok", lambda chat_id: False)
+        await rg.handle_update(bot, reaction_update(
+            msg_id=12, entries=[(42, now(), emoji())]))
+        await drain()
+        assert "reason=group-inactive" in logged(bot)
+        assert bot.client.calls == []
+    asyncio.run(go())
+
+
+def test_debug_mode_adds_verbose_lines(monkeypatch):
+    async def go():
+        monkeypatch.setenv("REACTION_GUARD_DEBUG", "1")
+        assert rg.debug() is True
+        bot = make_bot(UserFull(User(42, first_name="علی")))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        assert "DEBUG identify user_id=42 full=yes user=yes" in logged(bot)
+        monkeypatch.setenv("REACTION_GUARD_DEBUG", "0")
+        assert rg.debug() is False
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+#  servers that do not send a reaction date
+# ---------------------------------------------------------------------------
+def test_undated_reaction_update_still_kicks():
+    async def go():
+        user = User(42, first_name="بیو چک", username="oera")
+        bot = make_bot(UserFull(user))
+        await rg.handle_update(bot, reaction_update(
+            entries=[(42, None, emoji())], counts=[(emoji(), 1)]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_awaited_once()
+        assert "dated=0" in logged(bot)
+    asyncio.run(go())
+
+
+def test_undated_edit_of_an_old_message_never_kicks():
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="بیو چک")))
+        message = NS(
+            id=10, peer_id=types.PeerChannel(1234),
+            reactions=types.MessageReactions(
+                results=[types.ReactionCount(reaction=emoji(), count=1)],
+                recent_reactions=[types.MessagePeerReaction(
+                    peer_id=types.PeerUser(42), date=None, reaction=emoji())]))
+        await rg.handle_update(bot, UpdateEditMessage(message))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+        assert bot.client.calls == []
+    asyncio.run(go())
+
+
+def test_undated_list_fallback_still_kicks(monkeypatch):
+    async def go():
+        user = User(42, first_name="بیو چک", username="oera")
+        bot = make_bot(RuntimeError("no full user"))
+
+        async def fake_fetch(bot_, chat_id, msg_id, reaction, limit=100):
+            return ([(42, ("e", "👍"), None, emoji())], {42: user})
+
+        monkeypatch.setattr(rg, "_fetch_reactors", fake_fetch)
+        await rg.handle_update(bot, reaction_update(counts=[(emoji(), 1)]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_awaited_once()
+        assert "list chat_id=-1000000001234 msg_id=10" in logged(bot)
+    asyncio.run(go())
+
+
+def test_trace_mode_reports_every_raw_update_type(monkeypatch):
+    async def go():
+        from splusthon import SoroushClient
+
+        class RealClient(SoroushClient):
+            def __init__(self):
+                super().__init__("mem", 1, "x")
+
+        monkeypatch.setenv("REACTION_GUARD_TRACE", "1")
+        client = RealClient()
+        client._mb_entity_cache.set_self_user(999, False, 1)
+        bot = NS(client=client, bot_account_id=999, logger=Logger(),
+                 admin_actions=None, notice_cleanup=None)
+        assert rg.register(bot) is True
+        assert "trace=on" in logged(bot)
+        await client._dispatch_update(reaction_update(
+            entries=[(42, None, emoji())], counts=[(emoji(), 1)]))
+        await client._dispatch_update(NS())          # unknown shape
+        await client._dispatch_update(reaction_update(counts=[(emoji(), 1)]))
+        text = logged(bot)
+        assert "trace new update type=UpdateMessageReactions" in text
+        assert "trace new update type=SimpleNamespace" in text
+        assert "trace update type=UpdateMessageReactions" in text
+        assert "recent=1 dated=0" in text
+        assert "recent=0 dated=0" in text
+    asyncio.run(go())
