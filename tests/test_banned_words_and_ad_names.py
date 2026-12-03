@@ -128,3 +128,30 @@ def test_builtin_name_filter_checks_last_name_and_username_too():
 def test_short_pi_name_filter_does_not_match_parts_of_normal_names(name):
     user = SimpleNamespace(first_name=name, last_name=None, username=None)
     assert ad_name_reason(user) is None, name
+
+
+@pytest.mark.parametrize("name", [
+    "تینا 💋💘", "تینا ❤️", "تینا ❤", "سارا ♥️", "مینا 💘", "علی 👄",
+    "رضا 💧", "نگار 💔", "💕", "🖤", "🤍", "❣️", "💟", "💝", "💗", "💓",
+    "💞", "💖", "💜", "💙", "💚", "💛", "🧡", "🤎",
+])
+def test_builtin_name_filter_detects_lips_heart_and_droplet_emojis(name):
+    user = SimpleNamespace(first_name=name, last_name=None, username=None)
+    assert ad_name_reason(user) is not None, name
+
+
+@pytest.mark.parametrize("name", ["تینا", "علی رضایی", "سارا", "محمد حسینی"])
+def test_builtin_name_filter_still_ignores_plain_names(name):
+    user = SimpleNamespace(first_name=name, last_name=None, username=None)
+    assert ad_name_reason(user) is None, name
+
+
+def test_extra_name_emojis_come_from_the_config_list(monkeypatch):
+    from modules import ad_name_detector
+    from modules.profile_guard import filters as profile_filters
+
+    monkeypatch.setattr(profile_filters, "_load", lambda name: ["👅"])
+    ad_name_detector._EXTRA_EMOJI_CACHE["next"] = 0.0
+    user = SimpleNamespace(first_name="تینا 👅", last_name=None, username=None)
+    assert ad_name_detector.extra_name_emojis() == ("👅",)
+    assert ad_name_reason(user) == "👅"

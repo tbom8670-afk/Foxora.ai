@@ -901,3 +901,81 @@ def test_trace_mode_reports_every_raw_update_type(monkeypatch):
         assert "recent=1 dated=0" in text
         assert "recent=0 dated=0" in text
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+#  sexual emojis in the name (lips / heart / droplets) and links in the bio
+# ---------------------------------------------------------------------------
+def test_name_with_lips_and_heart_emojis_is_kicked():
+    async def go():
+        # The profile from the report: «تینا 💋💘» with a link in the bio.
+        user = User(42, first_name="تینا 💋💘", username="tina")
+        bot = make_bot(UserFull(
+            user, about="https://splus.ir/joiningroup/AXTI3lVYyE4CwFGA5fKPng"))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_awaited_once()
+        assert "user_id=42 kind=name" in logged(bot)
+        assert bot.client.sent[0][1].startswith("⊜ کاربر : @tina \n")
+    asyncio.run(go())
+
+
+def test_heart_emoji_counts_with_and_without_variation_selector():
+    async def go():
+        for index, name in enumerate((
+                "تینا ❤️", "تینا ❤", "سارا ♥️", "مینا 💘", "رضا 💧",
+                "علی 👄", "نگار 💔")):
+            # A kicked user is not processed again for DONE_TTL; reset state.
+            rg.reset_for_tests()
+            bot = make_bot(UserFull(User(42, first_name=name)))
+            await rg.handle_update(bot, reaction_update(
+                msg_id=20 + index, entries=[(42, now(), emoji())]))
+            await drain()
+            assert bot.admin_actions.force_ban_user.await_count == 1, name
+    asyncio.run(go())
+
+
+def test_plain_name_without_those_emojis_is_not_flagged():
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="تینا")))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+        assert "reason=clean" in logged(bot)
+    asyncio.run(go())
+
+
+def test_bio_link_alone_is_a_match():
+    async def go():
+        user = User(42, first_name="تینا", username="tina")
+        bot = make_bot(UserFull(
+            user, about="آخرین بازدید به تاریخ چه زمانی؟\n"
+                        "https://splus.ir/joiningroup/AXTI3lVYyE4CwFGA5fKPng"))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_awaited_once()
+        assert "user_id=42 kind=bio-link" in logged(bot)
+    asyncio.run(go())
+
+
+def test_bio_link_switch_can_be_turned_off(monkeypatch):
+    async def go():
+        monkeypatch.setenv("REACTION_GUARD_BIO_LINK", "0")
+        assert rg.bio_link_enabled() is False
+        user = User(42, first_name="تینا")
+        bot = make_bot(UserFull(user, about="https://splus.ir/joiningroup/ABC"))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+        assert "reason=clean" in logged(bot)
+    asyncio.run(go())
+
+
+def test_bio_without_link_is_not_a_match():
+    async def go():
+        bot = make_bot(UserFull(User(42, first_name="تینا"),
+                                about="آخرین بازدید به تاریخ چه زمانی؟"))
+        await rg.handle_update(bot, reaction_update(entries=[(42, now(), emoji())]))
+        await drain()
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+    asyncio.run(go())

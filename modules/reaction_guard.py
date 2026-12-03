@@ -6,8 +6,10 @@
 (بن) می‌شود — حتی اگر حالت مجازاتِ گروه روی «سکوت» باشد:
 
   ۱) لیست نام فیلترشدهٔ سراسری  → ``modules/ad_name_detector``
+     (شاملِ ایموجی‌های جنسیِ لب/قلب/آب‌دهن در نام)
   ۲) بیوگرافی سراسری             → ``config/profile_bio_sentences.txt``
-  ۳) فیلتر کپشن استوری سراسری    → ``modules/profile_guard/story_guard``
+  ۳) لینک در بیوگرافی             → ``modules/bio_link`` (بدون RPC)
+  ۴) فیلتر کپشن استوری سراسری    → ``modules/profile_guard/story_guard``
 
 قواعد کلیدی (خواست کارفرما):
 
@@ -34,6 +36,7 @@
     REACTION_GUARD_MATCHED_TTL=86400  # عمرِ نتیجهٔ «متخلف»
     REACTION_GUARD_DONE_TTL=300       # فاصلهٔ بررسیِ دوبارهٔ کاربرِ اخراج‌شده
     REACTION_GUARD_NOTICE_TTL=60      # حذف خودکار پیام اعلان؛ ۰ = بماند
+    REACTION_GUARD_BIO_LINK=1         # لینک در بیوگرافی = تطبیق
     REACTION_GUARD_DEBUG=0            # لاگِ پرجزئیاتِ تصمیم‌ها
     REACTION_GUARD_TRACE=0            # لاگِ نوعِ رویدادهای خامِ رسیده
 """
@@ -130,6 +133,12 @@ def list_interval() -> float:
 def notice_ttl() -> int:
     """عمرِ پیامِ اعلان در گروه (پیش‌فرض ۶۰ ثانیه)؛ ``0`` یعنی بماند."""
     return _env_int("REACTION_GUARD_NOTICE_TTL", 60, 0, 86400)
+
+
+def bio_link_enabled() -> bool:
+    """آیا «لینک در بیوگرافی» به‌تنهایی تطبیق حساب می‌شود؟ (پیش‌فرض: بله)"""
+    raw = str(os.getenv("REACTION_GUARD_BIO_LINK", "1") or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 
 
 def _env_flag(name: str) -> bool:
@@ -781,6 +790,19 @@ def _match_bio(bot, about):
         return None
 
 
+def _match_bio_link(bot, about):
+    """لینک در بیوگرافی (بدون RPC؛ از همان اسنپ‌شاتِ پروفایل)."""
+    if not about or not bio_link_enabled():
+        return None
+    try:
+        from modules import bio_link
+        return "bio-link" if bio_link.has_link(about) else None
+    except Exception as error:  # noqa: BLE001
+        _log(bot, f"bio link check failed error={type(error).__name__}",
+             error=True)
+        return None
+
+
 async def _match_story(bot, user, scheduled):
     """فیلتر کپشن استوری سراسری. ``None`` یعنی نامشخص (خطا)."""
     try:
@@ -824,7 +846,8 @@ async def _verdict(bot, chat_id, user_id, msg_id, reaction, hint_user,
                                             reaction, hint_user)
     if user is None:
         return None, None
-    kind = _match_name(bot, user) or _match_bio(bot, about)
+    kind = (_match_name(bot, user) or _match_bio(bot, about)
+            or _match_bio_link(bot, about))
     if kind is None:
         story = await _match_story(bot, user, scheduled)
         if story is None:
@@ -1071,6 +1094,6 @@ __all__ = [
     "BODY_TEXT", "BODY_SUFFIX", "notice", "parse_update", "handle_update",
     "register", "reset_for_tests", "enabled", "fresh_seconds", "ttl_seconds",
     "matched_ttl_seconds", "done_ttl_seconds", "fetch_timeout",
-    "rpc_min_interval", "list_interval", "notice_ttl", "debug", "trace",
-    "QUEUE",
+    "rpc_min_interval", "list_interval", "notice_ttl", "bio_link_enabled",
+    "debug", "trace", "QUEUE",
 ]

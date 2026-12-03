@@ -1,5 +1,6 @@
 """تشخیص مستقل نام‌های تبلیغاتی؛ جدا از فیلتر متن گروه."""
 import re
+import time
 import unicodedata
 
 from modules.user_display import format_user
@@ -12,7 +13,45 @@ _NEW_NAME_TERMS = (
     "عسل خانوم", "خانوم", "پی", "استوری", "استوریم", "استوررررری",
     "پیوی", "چنلم", "فیلم", "فلم", "فی لم",
 )
-_NAME_EMOJIS = ("🤤", "😈", "💦", "🔥")
+# ایموجی‌های جنسیِ رایج در نامِ ربات‌های تبلیغاتی: لب، قلب، آب‌دهن — به‌علاوهٔ
+# فهرستِ قبلی. بدون Variation Selector ذخیره می‌شوند تا «❤️» و «❤» (و «❣️»/«❣»،
+# «♥️»/«♥») هر دو دیده شوند.
+_NAME_EMOJIS = (
+    # فهرستِ قبلی
+    "🤤", "😈", "💦", "🔥",
+    # نشانِ ۱۸+
+    "🔞",
+    # لب / دهان
+    "💋", "👄",
+    # آب‌دهن / قطره
+    "💧",
+    # قلب
+    "❤", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔", "❣",
+    "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟", "♥",
+)
+
+#: فهرستِ اختیاری برای افزودن ایموجی‌های بیشتر بدون تغییر کد (هر خط یک ایموجی).
+NAME_EMOJI_LIST_FILE = "profile_name_emojis.txt"
+_EXTRA_EMOJI_CACHE = {"next": 0.0, "items": ()}
+_EXTRA_EMOJI_TTL = 30.0
+
+
+def extra_name_emojis():
+    """ایموجی‌های اضافه از ``config/profile_name_emojis.txt`` (کش ۳۰ ثانیه‌ای)."""
+    now = time.monotonic()
+    if now < _EXTRA_EMOJI_CACHE["next"]:
+        return _EXTRA_EMOJI_CACHE["items"]
+    items = ()
+    try:
+        from modules.profile_guard import filters as profile_filters
+        items = tuple(
+            item for item in profile_filters._load(NAME_EMOJI_LIST_FILE) if item
+        )
+    except Exception:
+        items = ()
+    _EXTRA_EMOJI_CACHE["next"] = now + _EXTRA_EMOJI_TTL
+    _EXTRA_EMOJI_CACHE["items"] = items
+    return items
 
 _TERMS = (
     r"بیو\s*چک", r"چک\s*بیو", r"بیوگرافی\s*چک", r"بیومو\s*(?:چک|ببینید|ببین)",
@@ -98,8 +137,12 @@ def reason(user):
         if hit:
             return hit.raw
     for raw in (username_raw, first, last):
+        text = str(raw)
         for emoji in _NAME_EMOJIS:
-            if emoji in str(raw):
+            if emoji in text:
+                return emoji
+        for emoji in extra_name_emojis():
+            if emoji in text:
                 return emoji
 
     username = _norm(username_raw)
