@@ -3,7 +3,7 @@
 موارد تحت پوشش:
 1. افزایش سقف پاکسازی پیام‌ها به 1 تا 800.
 2. قالب جدید خطای دسترسی مالک:
-   ⛔️فقط مالک اصلی ربات : @osine2
+   ⛔️فقط مالک اصلی ربات : @osine1
    ⛔️ و مالک ثبت شده : {owner_label}
    اجازه استفاده از این قابلیت را دارند
 3. متن جدید خطای دسترسی ادمین:
@@ -46,7 +46,7 @@ def test_owner_permission_template():
     from handlers.message_handler import _owner_permission_denied_reply
     import inspect
     source = inspect.getsource(_owner_permission_denied_reply)
-    assert "⛔️فقط مالک اصلی ربات : @osine2" in source
+    assert "owner_username" in source
     assert "⛔️ و مالک ثبت شده :" in source
     assert "اجازه استفاده از این قابلیت را دارند" in source
 

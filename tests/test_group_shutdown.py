@@ -3,7 +3,7 @@
 
 پوشش کامل تمام موارد خواسته‌شده:
 1. تطابق دقیق قالب‌های تصویری کارفرما و آفست‌های UTF-16 برای Bold و Blockquote.
-2. اجرای دستور منحصراً توسط مالک ثبت‌شدهٔ اصلی ربات و رد سایر نقش‌ها (مالک گروه، ادمین گروه، ادمین ثبت‌شده، کاربر عادی) بدون هاردکد شناسه.
+2. دسترسی مالک سراسری، مالک ثبت‌شده، و ادمین‌های همان گروه؛ رد کاربران عادی و سایر گروه‌ها.
 3. دریافت و تجزیهٔ زمان در تمام قالب‌ها (ساعت:دقیقه:ثانیه، ساعتی، دقیقه‌ای، ثانیه‌ای، ترکیبی، ارقام فارسی) + رد صفر/منفی/نامعتبر/بیش‌ازحد طولانی.
 4. اجرای دقیق در timestamp تعیین‌شده مستقل از ترافیک پیام‌ها و تک‌تسک بودن زمان‌بند مرکزی.
 5. قفل واقعی گروه از طریق GroupActions موجود با حفظ کامل دسترسی‌های قبلی گروه (رسانه/لینک/گیف و اسنپ‌شات بازگشتی).
@@ -414,49 +414,89 @@ def test_templates_exact_screenshot_and_utf16_entities():
 # ---------------------------------------------------------------------------
 #  ۲) تست سطح دسترسی: فقط مالک اصلی ثبت‌شدهٔ ربات (بدون هاردکد)
 # ---------------------------------------------------------------------------
-def test_only_global_registered_owner_allowed_and_all_others_rejected(env):
-    async def _run():
-        bot = env.bot
-        client = env.client
-        # علامت‌گذاری native_admin در کش ادمین بومی گروه
-        bot.native_group_admin_cache[(group_storage.normalize_group_id(CHAT_1), str(NATIVE_ADMIN_ID))] = (
-            time.monotonic() + 300.0,
-            True,
-        )
+def test_group_managers_are_authorized_and_permissions_are_group_scoped(env, monkeypatch):
+    from modules import native_admin_exemption
+    native_roles = {(group_storage.normalize_group_id(CHAT_1), NATIVE_ADMIN_ID)}
 
-        # همهٔ نقش‌های غیر از مالک اصلی ربات باید رد شوند:
-        for role_key in ("group_owner", "native_admin", "reg_admin", "normal"):
-            actor = env.users[role_key]
-            ev = FakeEvent(client=client, sender=actor, text="خاموشی گروه")
-            await message_handler.handle_new_message(bot, ev)
-            assert ev.replies == [], f"نقش {role_key} نباید اجازهٔ شروع خاموشی گروه داشته باشد"
-            assert group_shutdown_commands.is_awaiting(CHAT_1, actor.id) is False
-            assert group_shutdown.get_schedule(CHAT_1) is None
+    async def native_admin(bot, chat_id, user_id, user=None, resolved_chat=None, *, fresh=False):
+        assert fresh
+        return (group_storage.normalize_group_id(chat_id), user_id) in native_roles
 
-            # تلاش مستقیم به صورت خطی هم باید رد شود
-            ev_inline = FakeEvent(client=client, sender=actor, text="خاموشی گروه 10 دقیقه")
-            await message_handler.handle_new_message(bot, ev_inline)
-            assert ev_inline.replies == []
-            assert group_shutdown.get_schedule(CHAT_1) is None
+    monkeypatch.setattr(native_admin_exemption, "is_native_admin", native_admin)
 
-        # مالک اصلی ثبت‌شدهٔ ربات مجاز است
-        g_owner = env.users["global_owner"]
-        ev_ok = FakeEvent(client=client, sender=g_owner, text="خاموشی گروه")
-        await message_handler.handle_new_message(bot, ev_ok)
-        assert len(ev_ok.replies) == 1
-        assert ev_ok.replies[0]["text"] == texts.group_shutdown_prompt()[0]
-        assert group_shutdown_commands.is_awaiting(CHAT_1, g_owner.id) is True
+    async def run():
+        for role in ("global_owner", "group_owner", "reg_admin", "native_admin"):
+            actor = env.users[role]
+            start = FakeEvent(client=env.client, sender=actor, text="خاموشی گروه")
+            await message_handler.handle_new_message(env.bot, start)
+            assert start.replies[0]["text"] == texts.group_shutdown_prompt()[0]
+            assert group_shutdown_commands.is_awaiting(CHAT_1, actor.id)
+            duration = FakeEvent(client=env.client, sender=actor, text="10 دقیقه")
+            await message_handler.handle_new_message(env.bot, duration)
+            assert duration.replies[0]["text"] == texts.group_shutdown_scheduled()[0]
+            assert group_shutdown.get_schedule(CHAT_1)["owner_id"] == str(actor.id)
+            cancel = FakeEvent(client=env.client, sender=actor, text="لغو خاموشی گروه")
+            await message_handler.handle_new_message(env.bot, cancel)
+            assert group_shutdown.get_schedule(CHAT_1)["status"] == group_shutdown.STATUS_CANCELLED
 
-        # اثبات عدم وابستگی به شناسهٔ هاردکدشده: اگر مالک ثبت‌شده در owner.json به مالک گروه تغییر کند
-        new_owner_data = {"user_id": GROUP_OWNER_ID, "username": "grp_owner"}
-        env.owner_file.write_text(json.dumps(new_owner_data), encoding="utf-8")
+        normal = env.users["normal"]
+        event = FakeEvent(client=env.client, sender=normal, text="خاموشی گروه 10 دقیقه")
+        await message_handler.handle_new_message(env.bot, event)
+        assert not event.replies
+        with pytest.raises(group_shutdown.UnauthorizedOwnerError):
+            await group_shutdown.schedule_shutdown(env.bot, CHAT_1, NORMAL_USER_ID, "10 دقیقه")
+        with pytest.raises(group_shutdown.UnauthorizedOwnerError):
+            await group_shutdown.cancel_shutdown_for_user(env.bot, CHAT_1, NORMAL_USER_ID)
+
+        # Being an admin in one group never grants access to another group.
+        admin_storage.remove_admin(CHAT_2, REG_ADMIN_ID)
+        assert not await group_shutdown.is_authorized(env.bot, CHAT_2, REG_ADMIN_ID)
+        assert not await group_shutdown.is_authorized(env.bot, CHAT_2, NATIVE_ADMIN_ID)
+
+        # A native admin losing the role between prompt and duration cannot schedule.
+        native = env.users["native_admin"]
+        start = FakeEvent(client=env.client, sender=native, text="خاموشی گروه")
+        await message_handler.handle_new_message(env.bot, start)
+        assert group_shutdown_commands.is_awaiting(CHAT_1, native.id)
+        native_roles.clear()
+        follow = FakeEvent(client=env.client, sender=native, text="5 دقیقه")
+        await group_shutdown_commands.handle(env.bot, follow, CHAT_1, native.id, native, "5 دقیقه")
+        assert not group_shutdown_commands.is_awaiting(CHAT_1, native.id)
+        assert group_shutdown.get_schedule(CHAT_1)["status"] == group_shutdown.STATUS_CANCELLED
+
+        new_owner = {"user_id": GROUP_OWNER_ID, "username": "grp_owner"}
+        env.owner_file.write_text(json.dumps(new_owner), encoding="utf-8")
         owner_check._CACHE_SIGNATURE = None
         owner_check._CACHE_OWNER = None
+        assert not group_shutdown.is_authorized_owner(GLOBAL_OWNER_ID)
+        assert group_shutdown.is_authorized_owner(GROUP_OWNER_ID)
 
-        assert group_shutdown.is_authorized_owner(GLOBAL_OWNER_ID) is False
-        assert group_shutdown.is_authorized_owner(GROUP_OWNER_ID) is True
+    asyncio.run(run())
 
-    asyncio.run(_run())
+
+def test_native_admin_real_role_check_and_revocation(env):
+    current = {NATIVE_ADMIN_ID}
+    checks = []
+
+    async def get_permissions(chat, user):
+        checks.append((chat, user))
+        return SimpleNamespace(is_admin=user in current, is_creator=False)
+
+    env.client.get_permissions = get_permissions
+
+    async def run():
+        actor = env.users["native_admin"]
+        event = FakeEvent(client=env.client, sender=actor, text="خاموشی گروه 10 دقیقه")
+        await message_handler.handle_new_message(env.bot, event)
+        assert event.replies[0]["text"] == texts.group_shutdown_scheduled()[0]
+        assert checks and all(chat == CHAT_1 for chat, _ in checks)
+        current.clear()
+        denied = FakeEvent(client=env.client, sender=actor, text="لغو خاموشی گروه")
+        await message_handler.handle_new_message(env.bot, denied)
+        assert group_shutdown.get_schedule(CHAT_1)["status"] == group_shutdown.STATUS_SCHEDULED
+        assert not denied.replies
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -860,19 +900,19 @@ def test_cancel_passthrough_and_cold_cache_recovery(env):
         assert handled is False
         assert group_shutdown_commands.is_awaiting(CHAT_1, owner.id) is False
 
-        # ب) ثبت زمان‌بندی خطی و عدم امکان لغو توسط مالک گروه (غیر از مالک اصلی ربات)
+        # ب) ثبت زمان‌بندی و رد لغو توسط کاربر عادی
         ev_inline = FakeEvent(client=client, sender=owner, text="خاموشی گروه 2 ساعت")
         await message_handler.handle_new_message(bot, ev_inline)
         assert len(ev_inline.replies) == 1
         assert ev_inline.replies[0]["text"] == texts.group_shutdown_scheduled()[0]
         assert group_shutdown.get_schedule(CHAT_1)["duration_seconds"] == 7200
 
-        ev_bad_cancel = FakeEvent(client=client, sender=grp_owner, text="لغو خاموشی گروه")
+        ev_bad_cancel = FakeEvent(client=client, sender=env.users["normal"], text="لغو خاموشی گروه")
         await message_handler.handle_new_message(bot, ev_bad_cancel)
         assert group_shutdown.get_schedule(CHAT_1)["status"] == group_shutdown.STATUS_SCHEDULED
 
-        # مالک اصلی لغو می‌کند -> پس از رسیدن به زمان، گروه قفل نمی‌شود
-        ev_ok_cancel = FakeEvent(client=client, sender=owner, text="لغو خاموشی گروه")
+        # مالک ثبت‌شدهٔ گروه نیز می‌تواند لغو کند.
+        ev_ok_cancel = FakeEvent(client=client, sender=grp_owner, text="لغو خاموشی گروه")
         await message_handler.handle_new_message(bot, ev_ok_cancel)
         assert group_shutdown.get_schedule(CHAT_1)["status"] == group_shutdown.STATUS_CANCELLED
 

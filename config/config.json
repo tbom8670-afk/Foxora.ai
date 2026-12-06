@@ -26,7 +26,7 @@
     "spam_counts_file": "logs/spam_counts.json",
     "enable_hot_reload_banned_words": true,
     "admin_usernames": [
-        "osine2"
+        "osine1"
     ],
     "banned_words": []
 }

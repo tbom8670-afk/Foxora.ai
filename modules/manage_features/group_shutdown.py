@@ -3,9 +3,8 @@
 
 ویژگی‌های معماری:
 
-1. **دسترسی منحصراً برای مالک اصلی ثبت‌شدهٔ ربات** (``owner_check.is_global_owner``)
-   بدون هرگونه شناسه یا نام کاربری هاردکدشده. مالک گروه، ادمین‌های گروه و
-   ادمین‌های ثبت‌شدهٔ ربات مجاز نیستند مگر آنکه همان مالک اصلی ربات باشند.
+1. **دسترسی برای مالک سراسری، مالک ثبت‌شده و ادمین‌های همان گروه**.
+   ادمین بومی گروه با استعلام نقش فعلی تأیید می‌شود.
 2. **زمان‌بند مرکزیِ پایدار (Single Central Scheduler)** مستقل از هندلر پیام‌ها:
    * بدون ساخت تسک ``sleep`` جداگانه به ازای هر گروه و بدون تسک‌های رهاشده.
    * محاسبهٔ زمان بر اساس ساعت واقعی (Unix ``timestamp``) و مقایسه با
@@ -250,9 +249,28 @@ def parse_duration_seconds(
 # ---------------------------------------------------------------------------
 #  بررسی احراز هویت مالک اصلی ثبت‌شدهٔ ربات
 # ---------------------------------------------------------------------------
-def is_authorized_owner(user) -> bool:
-    """فقط مالک ثبت‌شدهٔ اصلی ربات مجاز است (از منبع واحد ``owner_check``)."""
-    return bool(owner_check.is_global_owner(user))
+def is_authorized_owner(user, chat_id=None, username=None) -> bool:
+    """Global owner, or a registered owner/admin of this particular group."""
+    if user is None:
+        return False
+    if owner_check.is_global_owner(user):
+        return True
+    if chat_id is None:
+        return False
+    return bool(admin_tools.has_admin_permission(chat_id, user, username))
+
+
+async def is_authorized(bot, chat_id, user_id, *, actor=None, resolved_chat=None):
+    if chat_id is None or user_id is None:
+        return False
+    username = getattr(actor, "username", None)
+    if is_authorized_owner(user_id, chat_id, username):
+        return True
+    # Native group admin/creator must be confirmed for this specific group.
+    from modules.native_admin_exemption import is_native_admin
+    return bool(await is_native_admin(
+        bot, chat_id, user_id, resolved_chat=resolved_chat, fresh=True
+    ))
 
 
 # ---------------------------------------------------------------------------
@@ -432,15 +450,17 @@ async def schedule_shutdown(
     duration_seconds: Optional[int] = None,
     created_at: Optional[float] = None,
     logger=None,
+    actor=None,
+    resolved_chat=None,
 ) -> dict:
-    """ثبت یا جایگزینی اتمیک زمان‌بندی خاموشی گروه توسط مالک ثبت‌شدهٔ ربات.
+    """ثبت یا جایگزینی اتمیک زمان‌بندی خاموشی توسط مدیر مجاز همان گروه.
 
     اگر برای این گروه از قبل زمان‌بندی فعالی وجود داشته باشد، به‌صورت اتمیک با
     ``schedule_id`` جدید جایگزین می‌شود تا هرگز دو زمان‌بندی متناقض هم‌زمان وجود
     نداشته باشد.
     """
-    if not is_authorized_owner(owner_id):
-        raise UnauthorizedOwnerError("only global registered bot owner is permitted")
+    if not await is_authorized(bot, chat_id, owner_id, actor=actor, resolved_chat=resolved_chat):
+        raise UnauthorizedOwnerError("actor is not an authorized group manager")
 
     secs = (
         int(duration_seconds)
@@ -520,10 +540,17 @@ async def schedule_shutdown(
     return dict(rec)
 
 
+async def cancel_shutdown_for_user(bot, chat_id, user_id, *, actor=None, resolved_chat=None, logger=None):
+    """Authorize a cancellation, including a freshly verified native admin."""
+    if not await is_authorized(bot, chat_id, user_id, actor=actor, resolved_chat=resolved_chat):
+        raise UnauthorizedOwnerError("actor is not an authorized group manager")
+    return cancel_shutdown(chat_id, logger=logger)
+
+
 def cancel_shutdown(chat_id, *, owner_id=None, logger=None) -> bool:
-    """لغو زمان‌بندی فعال گروه (فقط توسط مالک ثبت‌شده در صورت ارسال ``owner_id``)."""
-    if owner_id is not None and not is_authorized_owner(owner_id):
-        raise UnauthorizedOwnerError("only global registered bot owner is permitted")
+    """لغو زمان‌بندی فعال گروه (با بررسی مدیر ثبت‌شده در صورت ارسال ``owner_id``)."""
+    if owner_id is not None and not is_authorized_owner(owner_id, chat_id):
+        raise UnauthorizedOwnerError("actor is not an authorized group manager")
 
     _ensure_loaded()
     gkey = _gkey(chat_id)
@@ -755,7 +782,7 @@ async def _execute_group_shutdown(
         try:
             admin_tools.log_action(
                 raw_chat_id,
-                {"id": int(rec["owner_id"]), "first_name": "مالک ربات"},
+                {"id": int(rec["owner_id"]), "first_name": "مدیر گروه"},
                 "خاموشی خودکار زمان‌بندی‌شده گروه",
             )
         except Exception:  # noqa: BLE001

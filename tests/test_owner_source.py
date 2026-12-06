@@ -70,6 +70,13 @@ class OwnerSourceTests(unittest.TestCase):
         self.assertEqual(owner, canonical)
         self.assertEqual(migrated, canonical)
 
+    def test_deployment_owner_is_new_owner(self):
+        data = json.loads((ROOT / "config" / "owner.json").read_text(encoding="utf-8"))
+        self.assertEqual(data, {"user_id": 71465693, "username": "osine1"})
+        config = json.loads((ROOT / "config" / "config.json").read_text(encoding="utf-8"))
+        self.assertIn("osine1", config["admin_usernames"])
+        self.assertNotIn("osine2", config["admin_usernames"])
+
     def test_stale_runtime_owner_is_never_fallback_authority(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

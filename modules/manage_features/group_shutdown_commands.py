@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""🌖 هندلر دستورات «خاموشی گروه» — ویژهٔ مالک ثبت‌شدهٔ اصلی ربات."""
+"""🌖 هندلر دستورات «خاموشی گروه» — برای مدیران مجاز همان گروه."""
 from __future__ import annotations
 
 import threading
@@ -158,16 +158,18 @@ async def handle(
     *,
     chat=None,
 ) -> bool:
-    """مدیریت دستور «خاموشی گروه» و دریافت مدت زمان از مالک اصلی ثبت‌شدهٔ ربات."""
+    """مدیریت دستور «خاموشی گروه» و دریافت زمان از مدیر مجاز."""
     if getattr(event, "is_private", False):
         return False
+    # Preserve the platform peer ID for role RPCs; state storage normalizes it.
+    chat_id = getattr(event, "chat_id", None) or chat_id
 
     log = logger or getattr(bot, "logger", None)
     kind, arg = _parse_command_kind(raw_text)
 
-    # ۱) بررسی سخت‌گیرانهٔ سطح دسترسی: فقط و فقط مالک ثبت‌شدهٔ اصلی ربات
+    # ۱) بررسی سطح دسترسی در همین گروه
     if kind is not None:
-        if not group_shutdown.is_authorized_owner(user_id):
+        if not await group_shutdown.is_authorized(bot, chat_id, user_id, actor=sender, resolved_chat=chat):
             if log and hasattr(log, "log_info"):
                 log.log_info(
                     f"[GROUP_SHUTDOWN] رد دستور غیرمجاز chat={chat_id} user={user_id} cmd={kind}"
@@ -185,8 +187,8 @@ async def handle(
 
         if kind == "cancel_schedule":
             clear_awaiting(chat_id, user_id)
-            cancelled = group_shutdown.cancel_shutdown(
-                chat_id, owner_id=user_id, logger=log
+            cancelled = await group_shutdown.cancel_shutdown_for_user(
+                bot, chat_id, user_id, actor=sender, resolved_chat=chat, logger=log
             )
             await _reply_optional(
                 event, "cancelled", chat_id=chat_id, cancelled=cancelled
@@ -196,15 +198,16 @@ async def handle(
         if kind == "inline":
             clear_awaiting(chat_id, user_id)
             return await _schedule_from_input(
-                bot, event, chat_id, user_id, arg, log, keep_awaiting_on_error=False
+                bot, event, chat_id, user_id, arg, log, keep_awaiting_on_error=False,
+                actor=sender, resolved_chat=chat
             )
 
     # ۲) مرحلهٔ دریافت زمان در وضعیت انتظار
     if not is_awaiting(chat_id, user_id):
         return False
 
-    # بررسی مجدد مالکیت در لحظهٔ دریافت زمان (ایمنی مضاعف در برابر تغییر فایل owner)
-    if not group_shutdown.is_authorized_owner(user_id):
+    # بررسی مجدد دسترسی هنگام دریافت زمان
+    if not await group_shutdown.is_authorized(bot, chat_id, user_id, actor=sender, resolved_chat=chat):
         clear_awaiting(chat_id, user_id)
         return False
 
@@ -219,7 +222,8 @@ async def handle(
 
     _remember_event_peer(bot, event, chat_id, chat=chat)
     return await _schedule_from_input(
-        bot, event, chat_id, user_id, raw_text, log, keep_awaiting_on_error=True
+        bot, event, chat_id, user_id, raw_text, log, keep_awaiting_on_error=True,
+        actor=sender, resolved_chat=chat
     )
 
 
@@ -232,6 +236,8 @@ async def _schedule_from_input(
     logger=None,
     *,
     keep_awaiting_on_error: bool = True,
+    actor=None,
+    resolved_chat=None,
 ) -> bool:
     try:
         secs = group_shutdown.parse_duration_seconds(duration_text)
@@ -283,6 +289,8 @@ async def _schedule_from_input(
         duration_text,
         duration_seconds=secs,
         logger=logger,
+        actor=actor,
+        resolved_chat=resolved_chat,
     )
     ok_text, ok_entities = texts.group_shutdown_scheduled()
     await _reply_formatted(event, ok_text, ok_entities)
