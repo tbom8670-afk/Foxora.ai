@@ -3491,6 +3491,15 @@ class SoroushAntiSpamBot:
                     f"chat_id={getattr(event, 'chat_id', None)} "
                     f"error={warning_drop_error!r}"
                 )
+            try:
+                from handlers.user_id_handler import handle as _handle_user_id
+                if await _handle_user_id(event, getattr(self, "bot_account_id", None)):
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as _user_id_error:
+                self.logger.log_error(f"USER ID HANDLER FAILED error={_user_id_error!r}")
+                return
             # 🗣️ سخنگوی عمومی را قبل از طبقه‌بندی و صف‌های پیام کنترل کن.
             # فرمان‌های روشن/خاموش فقط مالک/ادمین ثبت‌شدهٔ همین گروه را می‌پذیرند؛
             # حالت خاموش هم گفت‌وگوی کوتاه را همین‌جا حذف می‌کند تا وارد صف نشود.
