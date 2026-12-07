@@ -172,7 +172,8 @@ def test_batch_is_max_not_start_gate():
     check("id نامعتبر حذف شد", big_spam.chunk_ids([0, -2, "x", 7]) == [[7]])
 
 
-def test_drain_five_ids_immediately(monkeypatch=None):
+def test_drain_five_ids_immediately(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     print("\n### ۵ پیام فوراً پاک می‌شوند")
 
     async def scenario():
@@ -208,7 +209,8 @@ def test_drain_five_ids_immediately(monkeypatch=None):
     check("incident بعد از cleanup پاک شد", cleared)
 
 
-def test_drain_three_hundred_is_three_batches():
+def test_drain_three_hundred_is_three_batches(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     print("\n### ۳۰۰ پیام → ۳ batch صدتایی")
 
     async def scenario():
@@ -243,7 +245,8 @@ def test_drain_three_hundred_is_three_batches():
     check("سه دسته ۱۰۰تایی", sizes == [100, 100, 100], f"-> {sizes}")
 
 
-def test_retry_does_not_drop_or_double_complete():
+def test_retry_does_not_drop_or_double_complete(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     print("\n### retry همان id را نگه می‌دارد و دوباره‌کاری موفق را گم نمی‌کند")
 
     async def scenario():

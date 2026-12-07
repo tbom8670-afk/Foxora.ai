@@ -135,6 +135,11 @@ def drop_if_active(bot, event):
     if record is None:
         return False
 
+    from modules import native_admin_exemption
+    if native_admin_exemption.enabled():
+        release(bot, chat_id, user_id)
+        return False
+
     sender = (getattr(event, "sender", None)
               or getattr(event, "_bot_cached_sender", None))
     username = getattr(sender, "username", None)

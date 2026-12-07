@@ -1590,6 +1590,19 @@ def _collect_big_spam_ids(chat_id, user_id, seed_ids=(), current_id=None):
 async def _drain_big_spam_incident(bot, event, chat_id, user_id, incident):
     """Keep draining IDs added during cleanup; retain failed IDs for retry."""
     key = _spam_runtime_key(chat_id, user_id)
+    if native_admin_exemption.enabled():
+        role = await _is_native_group_admin(
+            bot, chat_id, user_id, getattr(event, "sender", None),
+            incident.get("rpc_peer") or _resolved_event_peer(event),
+            fresh=True, unknown_on_failure=True)
+        if role is not False:
+            incident["ban_state"] = "failed"
+            getattr(bot, "punished_users", set()).discard(_punishment_key(chat_id, user_id))
+            clear_lock = getattr(bot, "clear_spam_lock", None)
+            if callable(clear_lock): clear_lock(key)
+            if getattr(bot, "_big_spam_incidents", {}).get(key) is incident:
+                bot._big_spam_incidents.pop(key, None)
+            return
     while True:
         incident["ids"].update(_collect_big_spam_ids(chat_id, user_id))
         pending = (
@@ -1805,12 +1818,12 @@ def _queue_big_spam_ban(bot, event, chat_id, user_id, sender, seed_ids, reason):
             try:
                 if await _is_native_group_admin(
                         bot, chat_id, user_id, sender, resolved_peer,
-                        fresh=True):
+                        fresh=True, unknown_on_failure=True) is not False:
                     raise _NativeAdminExemptBan()
             except _NativeAdminExemptBan:
                 raise
             except Exception:
-                pass  # خطای بررسی نقش نباید بنِ اسپمر واقعی را متوقف کند.
+                raise _NativeAdminExemptBan()  # Role unknown: fail open for the user.
         _ban_result = bot.admin_actions.ban_user(
             chat_id, user_id, reason="اسپم بزرگ تکراری", user=sender,
         )
@@ -2098,7 +2111,7 @@ async def _native_admin_from_resolved_peer(
         response = await bot.client(request)
         # An absent or truncated admin list is not proof that this user is
         # ordinary. Fall back to another role source instead of guessing.
-        if response is None or (not hasattr(response, 'participants') and not hasattr(response, 'users')):
+        if response is None or not hasattr(response, 'participants'):
             raise RuntimeError('admin-list response unavailable')
         count = getattr(response, 'count', None)
         if isinstance(count, int) and count > 200:
@@ -2136,6 +2149,8 @@ async def _native_admin_from_resolved_peer(
         container = getattr(
             getattr(response, "full_chat", None), "participants", None
         )
+        if container is None or not hasattr(container, "participants"):
+            raise RuntimeError("group participant list unavailable")
         participants = getattr(container, "participants", ()) or ()
         target_id = str(user_id)
         for participant in participants:
@@ -2152,7 +2167,8 @@ async def _native_admin_from_resolved_peer(
 
 
 async def _is_native_group_admin(
-    bot, chat_id, user_id, sender, resolved_chat=None, *, fresh=False
+    bot, chat_id, user_id, sender, resolved_chat=None, *, fresh=False,
+    unknown_on_failure=False,
 ):
     """Read the actual Soroush group role on a management command or violation.
 
@@ -2179,8 +2195,12 @@ async def _is_native_group_admin(
     if not fresh:
         cached = cache.get(key)
         if cached and cached[1] > now:
-            return cached[0]
+            return cached[0] if cached[0] is not None or unknown_on_failure else False
     try:
+        participant = getattr(sender, "participant", None)
+        if _native_participant_is_admin(participant):
+            _store_native_admin_cache(cache, key, True, now + _NATIVE_ADMIN_POSITIVE_TTL)
+            return True
         try:
             is_admin = await _native_admin_from_resolved_peer(
                 bot, resolved_chat, sender, user_id, force=fresh
@@ -2194,7 +2214,9 @@ async def _is_native_group_admin(
             permissions = await bot.client.get_permissions(
                 resolved_chat or chat_id, sender or user_id
             )
-            is_admin = bool(getattr(permissions, "is_admin", False))
+            if permissions is None or not (hasattr(permissions, "is_admin") or hasattr(permissions, "is_creator")):
+                raise RuntimeError("admin role unavailable")
+            is_admin = bool(getattr(permissions, "is_admin", False) or getattr(permissions, "is_creator", False))
         # Admin status stays short-lived so a demotion is seen soon.
         # A confirmed non-admin uses the longer negative TTL to avoid
         # repeating get_permissions on every ordinary group message.
@@ -2205,7 +2227,7 @@ async def _is_native_group_admin(
         )
         return is_admin
     except Exception as error:
-        _store_native_admin_cache(cache, key, False, now + _NATIVE_ADMIN_FAIL_TTL)
+        _store_native_admin_cache(cache, key, None, now + _NATIVE_ADMIN_FAIL_TTL)
         last = getattr(bot, "_native_admin_fail_logged", None)
         if last is None:
             last = bot._native_admin_fail_logged = {}
@@ -2217,7 +2239,7 @@ async def _is_native_group_admin(
                 "NATIVE ADMIN CHECK FAILED "
                 f"chat_id={chat_id} user_id={user_id} error={error!r}"
             )
-        return False
+        return None if unknown_on_failure else False
 
 
 def _clear_native_admin_moderation_state(bot, chat_id, user_id, *, force=False):
@@ -5610,6 +5632,20 @@ async def handle_new_message(bot, event):
                 )
             )
         )
+        # GIF, forwarding and an existing spam lock delete before the regular
+        # detector; resolve their role here. Other paths verify before deleting.
+        # Unknown role is fail-open for moderation, never command authority.
+        native_role_unknown = False
+        if (not event.is_private and user_id and not registered_admin_bypass
+                and not is_vip_user and not native_admin_bypass
+                and native_admin_exemption.enabled()
+                and (is_gif_media or is_forwarded_media or bot.is_spam_locked((chat_id, user_id)))):
+            role = await _is_native_group_admin(
+                bot, chat_id, user_id, sender, resolved_permission_chat,
+                fresh=bool(is_gif_media or is_forwarded_media or bot.is_spam_locked((chat_id, user_id))), unknown_on_failure=True)
+            native_admin_bypass = role is True
+            native_role_unknown = role is None
+
         # A native group admin who is not registered in the bot is, by
         # default, fully exempt from automatic moderation — like a VIP
         # (``BOT_NATIVE_ADMIN_EXEMPT=0`` restores the legacy policy below:
@@ -5618,19 +5654,23 @@ async def handle_new_message(bot, event):
         # The exemption is moderation-only: it never grants command
         # authority, which stays registered-admin-only.
         # Registered bot admins retain the existing full bypass policy.
-        native_admin_warn_only = native_admin_bypass and not registered_admin_bypass
+        native_admin_warn_only = (native_admin_bypass or native_role_unknown) and not registered_admin_bypass
         native_admin_exempt = bool(
             native_admin_warn_only and native_admin_exemption.enabled()
         )
         admin_bypass = registered_admin_bypass
         blocked_cache = False if (is_vip_user or native_admin_exempt) else bot.is_spam_locked((chat_id, user_id))
-        if native_admin_exempt and native_admin_warning_lock.is_active(
+        if native_admin_bypass and native_admin_exempt and native_admin_warning_lock.is_active(
                 bot, chat_id, user_id):
             # Periods started before this policy (or before the role was
             # known) must not keep deleting an exempt admin's messages.
             native_admin_warning_lock.release(bot, chat_id, user_id)
             _clear_native_admin_moderation_state(
                 bot, chat_id, user_id, force=True)
+        if native_admin_bypass and native_admin_exemption.enabled():
+            _clear_native_admin_moderation_state(bot, chat_id, user_id)
+            from modules.gif_spam_detector import clear_user as _clear_gif_user
+            _clear_gif_user(chat_id, user_id)
         if (not native_admin_bypass and native_admin_exemption.enabled()
                 and not event.is_private and user_id
                 and not registered_admin_bypass):
@@ -5666,7 +5706,7 @@ async def handle_new_message(bot, event):
         # پیام حذف نمی‌شود (fail-open). وقتی قابلیت برای گروه خاموش است،
         # این بلوک فقط یک dict lookup است.
         if (not event.is_private and user_id
-                and not (admin_bypass or native_admin_bypass or is_vip_user)
+                and not (admin_bypass or native_admin_bypass or native_role_unknown or is_vip_user)
                 and force_join_service.is_enabled_cached(chat_id)):
             try:
                 _fj_started = time.perf_counter()
@@ -5883,7 +5923,7 @@ async def handle_new_message(bot, event):
                 if (native_admin_exemption.enabled()
                         and await _is_native_group_admin(
                             bot, chat_id, user_id, sender,
-                            resolved_permission_chat, fresh=True)):
+                            resolved_permission_chat, fresh=True, unknown_on_failure=True) is not False):
                     bot.logger.log_info(
                         "NATIVE ADMIN EXEMPT "
                         f"chat_id={chat_id} user_id={user_id} "
@@ -6012,6 +6052,11 @@ async def handle_new_message(bot, event):
                     # Claim the incident before any await. A burst can produce
                     # several NewMessage events before the kick RPC completes;
                     # only its first event may queue the ban or later notify.
+                    if (native_admin_exemption.enabled()
+                            and await _is_native_group_admin(
+                                bot, chat_id, user_id, sender, resolved_permission_chat,
+                                fresh=True, unknown_on_failure=True) is not False):
+                        return
                     punish_key = _punishment_key(chat_id, user_id)
                     if punish_key in bot.punished_users:
                         bot.logger.log_info(
@@ -6128,6 +6173,11 @@ async def handle_new_message(bot, event):
                     sender, group_id=chat_id
                 )
                 if matched_filtered_name:
+                    if (native_admin_exemption.enabled()
+                            and await _is_native_group_admin(
+                                bot, chat_id, user_id, sender, resolved_permission_chat,
+                                fresh=True, unknown_on_failure=True) is not False):
+                        return
                     punish_key = _punishment_key(chat_id, user_id)
                     if punish_key in bot.punished_users:
                         bot.logger.log_info(
@@ -6274,6 +6324,22 @@ async def handle_new_message(bot, event):
         # پیش‌تر این گیتِ دوم، فرمانی را که از گیت اول عبور کرده بود دوباره
         # می‌بلعید و «راهنما»/«روباه» هیچ‌وقت به handler نمی‌رسیدند.
         clean_text = normalize_command(message_text)
+
+        # نام اختصاصی برای هر کاربر؛ با قوانین ضداسپم گروه تداخل نداشته باشد.
+        if not event.is_private and message_text.strip():
+            from modules import personal_bot_name
+            # A chosen name must not become a way around group/spam filters.
+            if personal_bot_name.interested(chat_id, user_id, message_text):
+                personal_name_blocked = bool(banned_precheck)
+                if not (admin_bypass or native_admin_exempt or is_vip_user):
+                    from modules.group_words_storage import find_matching_filter_word, get_words
+                    personal_name_blocked = personal_name_blocked or bool(
+                        find_matching_filter_word(message_text, get_words(chat_id)))
+                    personal_name_blocked = personal_name_blocked or bool(
+                        bot.detector.is_spam(message_text, chat_id)[0])
+                if not personal_name_blocked and await personal_bot_name.handle(
+                        event, chat_id, user_id, message_text):
+                    return
 
         # 👑 مسیر مستقل ادمینِ واقعیِ همین گروه، پیش از تطبیقِ پیشوندیِ
         # «لغو ادمین» قدیمی (که فقط admins.json ربات را تغییر می‌دهد).
@@ -8971,13 +9037,7 @@ async def handle_new_message(bot, event):
             await event.reply(get_joke(chat_id))
             return
 
-        # پاسخ معرفی و فراخوانی مستقیم ربات (فقط تطابق دقیق عبارت کامل).
-        if clean_text.strip() in ["ربات", "روباه"]:
-            await event.reply(
-                "🦊 سلام، من روباه هستم 🤖\n\n"
-                "برای آشنایی با امکانات و خدمات بیشتر، کلمه «راهنما» را ارسال کنید."
-            )
-            return
+        # پاسخ مستقیم نام ربات در مسیر نام شخصی بالاتر پردازش می‌شود.
 
 
         # 🩺 دستور تشخیصی مالک: «وضعیت ربات» — در لحظه کندی نشان می‌دهد
@@ -9272,6 +9332,9 @@ async def handle_new_message(bot, event):
                 "📌 راهنمای روباه\n\n"
 
                 "👤 کاربران:\n\n"
+                "🦊 تغییر نام ربات برای خودتان:\n"
+                "تغییر نام ← سپس اسم دلخواه را بفرستید؛ یا بنویسید «تغییر نام خروس».\n"
+                "برای بازگشت به ربات و روباه بنویسید «نام پیش فرض».\n\n"
                 "برای ثبت اصل بنویسید:\n"
                 "ثبت اصل\n\n"
                 "برای نمایش اصل بنویسید:\n"
@@ -12366,10 +12429,13 @@ async def handle_new_message(bot, event):
                 # تصمیم نهایی همین‌جا با نقش تازه گرفته می‌شود (بدون کش)
                 # تا ادمینِ تازه‌ارتقایافته اخطار نگیرد و ادمینِ عزل‌شده
                 # هم معاف نماند.
-                native_admin_warn_only = await _is_native_group_admin(
+                role = await _is_native_group_admin(
                     bot, chat_id, user_id, sender, resolved_permission_chat,
-                    fresh=True,
+                    fresh=True, unknown_on_failure=native_admin_exemption.enabled(),
                 )
+                if role is None:
+                    return  # Never punish when current role could not be verified.
+                native_admin_warn_only = role
                 if native_admin_warn_only:
                     auto_punish_protected = True
                     if native_admin_exemption.enabled():

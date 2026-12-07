@@ -83,6 +83,7 @@ def test_lock_is_per_bot_group_user_and_expires_without_refresh():
 
 
 def test_drop_after_threshold_including_media_and_edits(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     monkeypatch.setattr(admin_tools, "has_admin_permission", lambda *_a, **_kw: False)
     monkeypatch.setattr(vip_storage, "is_vip", lambda *_a, **_kw: False)
     batches = []
@@ -362,7 +363,8 @@ def test_in_flight_warnings_after_role_rpc_do_not_restart_or_renotify(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_group_overflow_uses_native_period_without_text():
+def test_group_overflow_uses_native_period_without_text(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     chat, user_id = -1_000_000_811_103, 4600
     batches = []
     bot = SimpleNamespace(
@@ -403,6 +405,7 @@ def test_time_expiry_and_early_release_do_not_modify_generic_lock():
 
 
 def test_edited_post_also_cleans_its_registered_bot_reply(monkeypatch):
+    monkeypatch.setenv("BOT_NATIVE_ADMIN_EXEMPT", "0")
     from modules import bot_reply_registry
     monkeypatch.setattr(admin_tools, "has_admin_permission", lambda *_a, **_kw: False)
     monkeypatch.setattr(vip_storage, "is_vip", lambda *_a, **_kw: False)

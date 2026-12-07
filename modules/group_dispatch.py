@@ -235,6 +235,8 @@ def classify_priority(text, event=None):
         return PRIORITY_ADMIN, LANE_ADMIN
     if raw in _COMMAND_EXACT:
         return PRIORITY_COMMAND, LANE_COMMAND
+    if raw in ("تغییر نام", "نام پیش فرض", "نام پیش‌فرض") or raw.startswith("تغییر نام "):
+        return PRIORITY_COMMAND, LANE_COMMAND
     # Owner-configured commands not yet listed above must not fall into the
     # droppable normal/chat lane. The index is memory-only after startup.
     try:

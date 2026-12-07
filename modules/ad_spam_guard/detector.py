@@ -504,34 +504,28 @@ async def guard_message(bot, event, chat_id, user_id, sender, message_id) -> boo
     cooling = b_in_cooldown(chat_id, user_id)
     result = evaluate(sender, message_text, behavior_signals, cooling=cooling)
 
-    # ادمین/مالک معاف‌اند، **مگر** اینکه هویتِ فرستنده با مارکر مطابقت
-    # داشته باشد. این عمدی است: این ربات‌ها گاهی نشانِ ادمین هم دارند و
-    # اگر معافیتِ ادمین بی‌قید اجرا شود، آن‌ها عبور می‌کنند. در مقابل،
-    # ادمینِ واقعی هرگز مارکر را در نام/یوزرنیم ندارد، پس پیامِ او دست
-    # نمی‌خورد.
+    if not result["is_spam"]:
+        return False
+
+    # Real group admins are exempt even when their display name resembles an
+    # ad bot. An unknown role also fails open; neither grants commands.
+    try:
+        from modules import native_admin_exemption
+        if await native_admin_exemption.exempt(
+                bot, chat_id, user_id, sender, fresh=True):
+            return False
+    except Exception as exc:
+        logger.warning("ad-spam guard native admin check failed: %r", exc)
+        return False
+
     if not result["identity_strong"]:
         try:
             from modules.admin_tools import has_admin_permission
-
             if has_admin_permission(chat_id, user_id, P.sender_username(sender)):
                 return False
-        except Exception as exc:  # noqa: BLE001 — قابلیت نکند نه گروه را
+        except Exception as exc:
             logger.warning("ad-spam guard admin check failed: %r", exc)
             return False
-
-        # 🛡️ معافیت سراسری ادمین بومی گروه (مثل VIP): ضدتبلیغ هم به
-        # ادمین خودِ گروه گیر نمی‌دهد؛ ولی هیچ مجوز دستوری‌ای نمی‌سازد.
-        try:
-            from modules import native_admin_exemption
-
-            if await native_admin_exemption.exempt(
-                    bot, chat_id, user_id, sender, fresh=True):
-                return False
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("ad-spam guard native admin check failed: %r", exc)
-
-    if not result["is_spam"]:
-        return False
 
     # --- حذف از طریق صف اختصاصی ---
     queued = False

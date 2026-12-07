@@ -179,7 +179,7 @@ async def _exempt(bot, chat_id, user_id, sender):
         from modules import native_admin_exemption
         exempt = bool(
             native_admin_exemption.enabled()
-            and await native_admin_exemption.is_native_admin(
+            and await native_admin_exemption.exempt(
                 bot, chat_id, user_id, sender, fresh=True
             )
         )

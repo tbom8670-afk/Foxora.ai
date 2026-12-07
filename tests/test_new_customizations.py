@@ -108,7 +108,7 @@ def test_new_banned_words_present():
         # پیام‌های سالم می‌شد (نگاه کنید به config/banned_words_retired.txt).
         "سک س", "بایو چک", "بیعو چ", "گروهم بیایین", "بایو",
         "ف ی ل م", "ف یلم", "ثبادل", "طبادل", "ث بادل", "ت با دل",
-        "شاه", "بی"
+        "شاه"
     ]
     for w in required:
         assert w in words_set, f"کلمه ممنوعه '{w}' در فایل نیست!"

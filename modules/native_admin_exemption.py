@@ -81,7 +81,7 @@ def _cached_role(bot, chat_id, user_id):
     key = (normalize_group_id(chat_id), str(user_id))
     cached = (getattr(bot, "native_group_admin_cache", None) or {}).get(key)
     if cached and cached[1] > now:
-        return bool(cached[0])
+        return cached[0] if cached[0] is None else bool(cached[0])
     admin_list = (getattr(bot, "native_group_admin_ids_cache", None)
                   or {}).get(key[0])
     if admin_list and admin_list[1] > now:
@@ -97,7 +97,7 @@ def cached_native_admin(bot, chat_id, user_id) -> bool:
 def _store_role(bot, chat_id, user_id, value, ttl):
     key = (normalize_group_id(chat_id), str(user_id))
     cache = _cache(bot)
-    cache[key] = (bool(value), time.monotonic() + ttl)
+    cache[key] = (None if value is None else bool(value), time.monotonic() + ttl)
     if len(cache) > 5000:
         cache.pop(next(iter(cache)), None)
 
@@ -171,6 +171,11 @@ async def fetch_group_admin_ids(bot, chat_id, resolved_chat=None, *,
             filter=types.ChannelParticipantsAdmins(),
             offset=0, limit=200, hash=0,
         ))
+        if response is None or not hasattr(response, 'participants'):
+            raise RuntimeError('admin list unavailable')
+        count = getattr(response, 'count', None)
+        if isinstance(count, int) and count > 200:
+            raise RuntimeError('admin list truncated')
         found = set()
         for entry in getattr(response, "users", ()) or ():
             entry_id = getattr(entry, "id", None)
@@ -196,6 +201,8 @@ async def fetch_group_admin_ids(bot, chat_id, resolved_chat=None, *,
                 functions.messages.GetFullChatRequest(chat_id=short_id))
             container = getattr(
                 getattr(response, "full_chat", None), "participants", None)
+            if container is None or not hasattr(container, 'participants'):
+                raise RuntimeError('group participant list unavailable')
             found = set()
             for participant in getattr(container, "participants", ()) or ():
                 if not participant_is_admin(participant):
@@ -315,7 +322,7 @@ async def sync_group_admins(bot, chat_id, resolved_chat=None):
 
 
 async def is_native_admin(bot, chat_id, user_id, user=None,
-                          resolved_chat=None, *, fresh=False) -> bool:
+                          resolved_chat=None, *, fresh=False, unknown_on_failure=False):
     """نقش واقعی کاربر در همین گروه: ادمین/سازندهٔ بومی هست یا نه.
 
     ترتیب منابع (از ارزان/مطمئن به گران): نقش همراه رویداد → کش نقش و
@@ -347,23 +354,27 @@ async def is_native_admin(bot, chat_id, user_id, user=None,
     client = getattr(bot, "client", None)
     get_permissions = getattr(client, "get_permissions", None)
     if not callable(get_permissions):
-        return False
+        return None if unknown_on_failure else False
     try:
-        permissions = await get_permissions(chat_id, user or user_id)
+        permissions = await get_permissions(resolved_chat or chat_id, user or user_id)
+        if permissions is None or not (hasattr(permissions, 'is_admin') or hasattr(permissions, 'is_creator')):
+            raise RuntimeError('admin role unavailable')
         result = bool(
             getattr(permissions, "is_admin", False)
             or getattr(permissions, "is_creator", False)
         )
     except Exception:
-        _store_role(bot, chat_id, user_id, False, _FAIL_TTL)
-        return False
+        _store_role(bot, chat_id, user_id, None, _FAIL_TTL)
+        return None if unknown_on_failure else False
     _store_role(bot, chat_id, user_id, result,
                 _POSITIVE_TTL if result else _NEGATIVE_TTL)
     return result
 
 
-async def exempt(bot, chat_id, user_id, user=None) -> bool:
-    """معافیت کامل این کاربر در این گروه (روشن‌بودن قابلیت + نقش بومی)."""
+async def exempt(bot, chat_id, user_id, user=None, resolved_chat=None, *, fresh=False) -> bool:
+    """Moderation protection only; unknown role is protected, not authorized."""
     if not enabled():
         return False
-    return await is_native_admin(bot, chat_id, user_id, user)
+    role = await is_native_admin(bot, chat_id, user_id, user, resolved_chat,
+                                 fresh=fresh, unknown_on_failure=True)
+    return role is not False

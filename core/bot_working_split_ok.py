@@ -1153,6 +1153,10 @@ class SoroushAntiSpamBot:
 
             if not locked and not is_link and not is_spam:
                 return
+            from modules import native_admin_exemption
+            if native_admin_exemption.enabled():
+                # Overflow is synchronous: no fresh role check means no delete.
+                return
             queue = getattr(self, "message_delete_queue", None)
             if queue is not None:
                 rpc_peer = None

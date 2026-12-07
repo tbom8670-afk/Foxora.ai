@@ -52,6 +52,9 @@ class FakeClient:
         self.deleted = []
         self.sent = []
 
+    async def get_permissions(self, chat, user):
+        return SimpleNamespace(is_admin=False)
+
     async def delete_messages(self, chat_id, ids):
         self.deleted.extend(int(i) for i in ids)
         return True

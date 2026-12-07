@@ -364,6 +364,12 @@ class _Client:
         self.rpc = 0
 
     async def __call__(self, request):
+        # Independent role lookup is not a profile RPC.
+        if type(request).__name__ == 'GetParticipantsRequest':
+            return _pytypes.SimpleNamespace(participants=[], users=[], count=0)
+        if type(request).__name__ == 'GetFullChatRequest':
+            return _pytypes.SimpleNamespace(full_chat=_pytypes.SimpleNamespace(
+                participants=_pytypes.SimpleNamespace(participants=[])))
         self.rpc += 1
         return self.response
 

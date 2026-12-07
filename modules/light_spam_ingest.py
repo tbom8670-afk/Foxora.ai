@@ -250,6 +250,12 @@ def _ingest(bot, chat_id, user_id, message_id, text, *, event=None, is_private=F
             skip_heavy=True, detected=True, tracked=tracked,
         )
 
+    from modules import native_admin_exemption
+    if (event is not None and native_admin_exemption.enabled()
+            and callable(getattr(bot, "is_spam_locked", None))
+            and bot.is_spam_locked(key)):
+        return IngestResult(skip_heavy=False, detected=False, reason="role_check_needed")
+
     # A confirmed spam lock may outlive the short incident drain. Delete new
     # burst messages here instead of sending them through the expensive full
     # handler, where get_chat/get_sender and a full normal queue delayed them.
@@ -292,6 +298,10 @@ def _ingest(bot, chat_id, user_id, message_id, text, *, event=None, is_private=F
 
     if isinstance(message_id, int) and message_id > 0:
         ids.add(message_id)
+    if event is not None and native_admin_exemption.enabled():
+        # Even a cached non-admin may have just been promoted; the async
+        # handler verifies the role before starting deletion or punishment.
+        return IngestResult(skip_heavy=False, detected=True, reason=reason, tracked=tracked)
     _start_wave(bot, event, chat_id, user_id, ids, reason)
     return IngestResult(
         skip_heavy=True, detected=True, reason=reason, tracked=tracked,
