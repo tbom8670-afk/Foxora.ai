@@ -38,7 +38,7 @@ def test_personal_names_are_isolated_persistent_and_resettable(name_db):
     async def run():
         a,b=ReplyEvent(),ReplyEvent()
         assert await names.handle(a,-1,1,'ربات')
-        assert 'روباه' in a.replies[-1]
+        assert a.replies[-1] == 'جانم ؟ 🦊'
         assert await names.handle(a,-1,1,'تغییر نام')
         assert not await names.handle(b,-1,2,'خروس')
         assert await names.handle(a,-1,1,'خروس')
@@ -48,10 +48,10 @@ def test_personal_names_are_isolated_persistent_and_resettable(name_db):
         before=len(a.replies)
         assert await names.handle(a,-2,1,'روباه') and len(a.replies)==before
         assert await names.handle(a,-2,1,'ربات') and len(a.replies)==before
-        assert await names.handle(a,-2,1,'خروس') and 'من خروس هستم' in a.replies[-1]
-        assert await names.handle(b,-1,2,'روباه') and 'من روباه هستم' in b.replies[-1]
+        assert await names.handle(a,-2,1,'خروس') and a.replies[-1] == 'جانم ؟ 🦊'
+        assert await names.handle(b,-1,2,'روباه') and b.replies[-1] == 'جانم ؟ 🦊'
         assert await names.handle(a,-2,1,'نام پیش فرض')
-        assert await names.handle(a,-2,1,'ربات') and 'من روباه هستم' in a.replies[-1]
+        assert await names.handle(a,-2,1,'ربات') and a.replies[-1] == 'جانم ؟ 🦊'
     asyncio.run(run())
 
 
@@ -81,10 +81,10 @@ def test_actual_group_handler_changes_name_per_user(tmp_path, monkeypatch, name_
     async def run():
         assert 'اسم جدید' in (await send(a,'تغییر نام',1001)).replies[-1][0]
         assert 'خروس' in (await send(a,'خروس',1002)).replies[-1][0]
-        assert 'من خروس هستم' in (await send(a,'خروس',1003)).replies[-1][0]
+        assert (await send(a,'خروس',1003)).replies[-1][0] == 'جانم ؟ 🦊'
         assert not (await send(a,'ربات',1004)).replies
         assert not (await send(a,'روباه',1005)).replies
-        assert 'من روباه هستم' in (await send(b,'روباه',1006)).replies[-1][0]
+        assert (await send(b,'روباه',1006)).replies[-1][0] == 'جانم ؟ 🦊'
     asyncio.run(run())
 
 

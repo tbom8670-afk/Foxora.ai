@@ -125,8 +125,7 @@ async def handle(event,chat_id,user_id,text):
         await event.reply(f'✅ از این پس برای صدا زدن من بنویسید «{_clean(raw)}».')
         return True
     if matches(user_id,raw):
-        name=get(user_id) or 'روباه'
-        await event.reply(f'🦊 سلام، من {name} هستم 🤖\n\nبرای آشنایی با امکانات و خدمات بیشتر، کلمه «راهنما» را ارسال کنید.')
+        await event.reply('جانم ؟ 🦊')
         return True
     if get(user_id) and value.casefold() in ('ربات','روباه'):
         return True  # Suppress the old wake words only for this user.
