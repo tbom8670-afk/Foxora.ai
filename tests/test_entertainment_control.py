@@ -816,3 +816,16 @@ def test_user_list_music_instruction_and_command_are_real_bold():
                for e in entities)
     admin_text, _ = _help_output("لیست ادمینی")
     assert block not in admin_text
+
+
+def test_user_list_personal_name_help_all_bold():
+    text, entities = _help_output("لیست کاربران")
+    block = ("🦊برای اینکه از این پس با نامی که میخواهید ربات رو صدا بزنید بنویسید و لغو\n\n"
+             "• تغییر نام\n\n"
+             "• نام پیش فرض")
+    assert text.count(block) == 1
+    assert block in _spans(text, entities, "MessageEntityBold")
+    assert all(0 <= e.offset and e.offset + e.length <= len(text.encode("utf-16-le")) // 2
+               for e in entities)
+    admin_text, _ = _help_output("لیست ادمینی")
+    assert block not in admin_text
