@@ -127,6 +127,48 @@ class Tests(unittest.TestCase):
                 message_handler.ADMIN_PERMISSION_CACHE.update(old_cache)
         asyncio.run(scenario())
 
+    def test_bare_numbers_reset_only_selected_ids(self):
+        async def scenario():
+            admin_storage.save_admins({'101': [
+                {'user_id': '10', 'username': 'owner'},
+                {'user_id': '99', 'username': 'global'},
+            ] + [{'user_id': str(100 + i), 'username': f'admin{i}'}
+                 for i in range(1, 10)]})
+            await self.cmd(10, 'ریست ادمین ها')
+            probe = Event(10, '۵ ۸')
+            self.assertEqual(classify_priority('۵ ۸', probe)[1], LANE_ADMIN)
+            ok, event = await self.cmd(10, '۵ ۸')
+            self.assertTrue(ok)
+            self.assertIn('2 نفر', event.replies[-1][0])
+            self.assertFalse(admin_storage.is_admin(CHAT, 105))
+            self.assertFalse(admin_storage.is_admin(CHAT, 108))
+            self.assertTrue(admin_storage.is_admin(CHAT, 109))
+            self.assertFalse(reset.is_awaiting(CHAT, 10))
+            # Reopen to obtain a fresh, accurate index list.
+            await self.cmd(10, 'ریست ادمین ها')
+            self.assertTrue((await self.cmd(10, '۷'))[0])
+            self.assertFalse(admin_storage.is_admin(CHAT, 109))
+            self.assertTrue(admin_storage.is_admin(CHAT, 10))
+            self.assertTrue(admin_storage.is_admin(CHAT, 99))
+        asyncio.run(scenario())
+
+    def test_direct_invalid_mixed_selection_is_atomic_and_single_nine_works(self):
+        async def scenario():
+            admin_storage.save_admins({'101': [
+                {'user_id': str(100 + i), 'username': f'admin{i}'}
+                for i in range(1, 10)]})
+            await self.cmd(10, 'ریست ادمین ها')
+            ok, event = await self.cmd(10, '۵ ۱۰')
+            self.assertTrue(ok)
+            self.assertIn('معتبر نیست', event.replies[-1][0])
+            self.assertTrue(admin_storage.is_admin(CHAT, 105))
+            self.assertTrue(reset.is_awaiting(CHAT, 10))
+            self.assertFalse((await self.cmd(22, '۹'))[0])
+            self.assertTrue((await self.cmd(10, '٩'))[0])
+            self.assertFalse(admin_storage.is_admin(CHAT, 109))
+            self.assertTrue(admin_storage.is_admin(CHAT, 105))
+        asyncio.run(scenario())
+
     def test_global_owner_all_cancel_reconfirm_and_stale_selection(self):
         async def scenario():
             opened, ev = await self.cmd(99, 'ریست ادمین ها')

@@ -21,6 +21,7 @@ _sessions = {}  # (group, actor) -> {rows, selected, expires, confirming}
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _CHOOSE = re.compile(r"^(?:گزینه|گزينه|تایید گزینه|تأیید گزینه)\s+([0-9۰-۹٠-٩\s]+)$")
 _REMOVE = re.compile(r"^لغو انتخاب\s+([0-9۰-۹٠-٩\s]+)$")
+_DIRECT = re.compile(r"^[0-9۰-۹٠-٩]+(?:\s+[0-9۰-۹٠-٩]+)*$")
 
 
 def normalize(text):
@@ -231,16 +232,23 @@ async def handle(bot, event, chat_id, user_id, text):
         state['confirming'] = True
         await event.reply(f'🔺 حذف دسترسی ثبت‌شدهٔ {len(state["selected"])} ادمین؟ برای اجرای نهایی «تایید» را بنویسید؛ «بازگشت» یعنی لغو.')
         return True
-    if value not in ('تایید همه', 'تأیید همه', 'تایید', 'تأیید',
-                     'تایید ریست ادمین ها', 'تأیید ریست ادمین ها'):
-        return False
-    if value in ('تایید همه', 'تأیید همه'):
+    # Bare numbers are the final selection described in the panel. Resolve
+    # every index against the original snapshot, reject the entire request if
+    # any number is invalid, and reset only those stable IDs immediately.
+    if _DIRECT.fullmatch(value):
+        chosen = _numbers(value, state['rows'])
+        if chosen is None:
+            await event.reply('❌ شمارهٔ گزینه معتبر نیست؛ شماره‌های داخل پنل را وارد کنید.')
+            return True
+    elif value in ('تایید همه', 'تأیید همه'):
         chosen = {uid for uid, _ in state['rows']}
-    else:
+    elif value in ('تایید', 'تأیید', 'تایید ریست ادمین ها', 'تأیید ریست ادمین ها'):
         if not state['confirming'] or not state['selected']:
             await event.reply('❌ ابتدا ادمین‌های موردنظر را انتخاب کنید.')
             return True
         chosen = set(state['selected'])
+    else:
+        return False
     try:
         removed = _reset(chat_id, chosen)
     except Exception as error:
