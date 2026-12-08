@@ -4554,7 +4554,7 @@ _INTERNAL_EXACT_COMMANDS = frozenset({
     "برکناری مالک", "ثبت گروه", "حذف گروه", "حذف اخطار", "حذف اخطارها",
     "تغییر اخطار", "تغییر مجازات",
     "لاگ مدیریتی", "مین یاب", "بهترین جواب", "نبرد", "بخند یا بباز",
-    "وضعیت ربات", "پینگ ربات", "کپی بورد", "کپی",
+    "وضعیت ربات", "پینگ ربات", "پینگ", "کپی بورد", "کپی",
     "نمودار",
     "سایت بازی", "سایت", "لینک بازی", "/game", "/site",
     "جعبه شانسی", "خون آشام", "خون‌آشام", "دادگاه", "دادگاه روباه", "جرعت", "جرات", "جرئت",
@@ -5103,6 +5103,11 @@ async def handle_new_message(bot, event):
             except Exception:
                 sender = None
         user_id = sender.id if sender else (getattr(event, "sender_id", None) or 0)
+        # A cheap owner-only diagnostic before the heavy command/moderation path.
+        if message_text.strip() == "پینگ":
+            from modules.ping_command import handle_ping
+            await handle_ping(event, user_id, message_text)
+            return
         if sender is None and user_id:
             try:
                 sender = await bot.client.get_entity(user_id)

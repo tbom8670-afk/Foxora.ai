@@ -3054,6 +3054,10 @@ class SoroushAntiSpamBot:
                     # silently stop the notification workflow.
                     sender_id = getattr(sender, "id", None)
                     _owner_ok = is_global_owner(sender_id)
+                    if text == "پینگ":
+                        from modules.ping_command import handle_ping
+                        await handle_ping(event, sender_id, text)
+                        return
                     if _is_broadcast_word or _owner_ok:
                         self.logger.log_info(
                             "BROADCAST OWNER CHECK "
