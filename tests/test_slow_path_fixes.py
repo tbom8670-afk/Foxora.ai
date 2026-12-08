@@ -48,12 +48,15 @@ def test_bio_bounded_wait():
     os.environ.pop("BIO_LINK_AWAIT_FIRST_CHECK", None)
     os.environ.pop("BIO_LINK_AWAIT_TIMEOUT", None)
     try:
-        check("bio first-check await still ON (first message protected)",
-              bls.await_first_check() is True)
+        check("bio first-check await defaults OFF (message path stays nonblocking)",
+              bls.await_first_check() is False)
         check("bio await cap reduced to <=0.5s (was 8s)",
               0.0 < bls.await_timeout() <= 0.5)
         os.environ["BIO_LINK_AWAIT_TIMEOUT"] = "3"
         check("bio await cap env override works", bls.await_timeout() == 3.0)
+        os.environ["BIO_LINK_AWAIT_FIRST_CHECK"] = "1"
+        check("legacy inline wait remains an explicit opt-in",
+              bls.await_first_check() is True)
         os.environ["BIO_LINK_AWAIT_FIRST_CHECK"] = "0"
         check("bio await can still be disabled fully",
               bls.await_first_check() is False)

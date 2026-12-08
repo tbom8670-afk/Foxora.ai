@@ -992,11 +992,12 @@ def test_first_message_with_inaccessible_bio_is_not_punished(tmp_path, monkeypat
     asyncio.run(_scenario())
 
 
-def test_slow_api_never_blocks_message_and_falls_back_to_background(tmp_path, monkeypatch):
+def test_slow_api_never_blocks_message_by_default(tmp_path, monkeypatch):
     chat_id = -10099404
     _setup_group(tmp_path, monkeypatch, chat_id)
     _enable_live_checks(monkeypatch)
-    monkeypatch.setenv("BIO_LINK_AWAIT_TIMEOUT", "1")
+    # Exercise the actual default, even if the parent environment overrides it.
+    monkeypatch.delenv("BIO_LINK_AWAIT_FIRST_CHECK", raising=False)
 
     class SlowClient(FakeClient):
         def __call__(self, request):
@@ -1020,7 +1021,7 @@ def test_slow_api_never_blocks_message_and_falls_back_to_background(tmp_path, mo
         ev = FakeEvent(chat_id, user, "هوا امروز خوب است", msg_id=2401)
         await handle_new_message(bot, ev)
         elapsed = asyncio.get_running_loop().time() - start
-        assert elapsed < 3.5, f"پیام بیش از حد بلاک شد: {elapsed}"
+        assert elapsed < 0.2, f"مسیر پیام منتظر RPC بیو ماند: {elapsed:.3f}s"
         # این پیام مجازات نمی‌شود (نتیجه هنوز نرسیده)
         assert actions.warnings == []
         assert deleted == []
