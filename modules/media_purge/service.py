@@ -167,6 +167,7 @@ class LiveStatus:
             deleting=deleting,
             queued=state.get("queued", 0),
             identified=state.get("identified", 0),
+            scanned=state.get("scanned", 0),
             elapsed=duration,
             state=status_state,
             failed=state.get("failed", 0),

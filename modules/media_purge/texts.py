@@ -129,11 +129,13 @@ def menu_message():
 
 
 def status_message(category, *, deleting=0, queued=0, identified=0,
-                   elapsed=0, state="running", failed=0):
+                   scanned=None, elapsed=0, state="running", failed=0):
     """یک قالب پیشرفت/پایان؛ پیام اصلی فقط با همین متن ویرایش می‌شود.
 
     ``deleting`` تعداد حذف‌های موفق به‌علاوهٔ شناسه‌های RPC جاری است؛ پس عدد
     در طول کار پیش می‌رود و در پیام پایانی، تعداد حذف‌های موفق را نشان می‌دهد.
+    ``scanned`` دیدِ پیمایش است: تا اولین صفحه از سرور برسد صفر می‌ماند و در
+    حالت اجرا به‌جای عدد، «در انتظار پاسخ سرور...» نمایش داده می‌شود.
     """
     category = category_for_key(category)
     if category is None:
@@ -156,11 +158,18 @@ def status_message(category, *, deleting=0, queued=0, identified=0,
         f"↷ تعداد در حال پاک شدن : [ {deleting} ]",
         f"↷ تعداد در صف : [ {queued} ]",
         f"↷ تعداد شناسایی شده : [ {identified} ]",
-        f"↷ زمان در حال پاکسازی : {seconds} ثانیه",
     ]
-    if state == "partial" and failed:
-        lines.append(f"↷ تعداد حذف‌نشده : [ {max(0, int(failed))} ]")
-    elif state == "failed" and failed:
+    scanned_bold = None
+    if scanned is not None:
+        scanned_value = max(0, int(scanned or 0))
+        if state == "running" and scanned_value <= 0:
+            lines.append("↷ در انتظار پاسخ سرور...")
+        else:
+            lines.append(f"↷ تعداد بررسی شده : [ {scanned_value} ]")
+            scanned_bold = f"[ {scanned_value} ]"
+    elapsed_index = len(lines)
+    lines.append(f"↷ زمان در حال پاکسازی : {seconds} ثانیه")
+    if state in ("partial", "failed") and failed:
         lines.append(f"↷ تعداد حذف‌نشده : [ {max(0, int(failed))} ]")
 
     text = "\n".join(lines)
@@ -179,7 +188,9 @@ def status_message(category, *, deleting=0, queued=0, identified=0,
     _bold_on_line(1, f"[ {deleting} ]")
     _bold_on_line(2, f"[ {queued} ]")
     _bold_on_line(3, f"[ {identified} ]")
-    _bold_on_line(4, str(seconds))
+    if scanned_bold is not None:
+        _bold_on_line(4, scanned_bold)
+    _bold_on_line(elapsed_index, str(seconds))
     if state in ("partial", "failed") and failed:
-        _bold_on_line(5, f"[ {max(0, int(failed))} ]")
+        _bold_on_line(elapsed_index + 1, f"[ {max(0, int(failed))} ]")
     return text, entities

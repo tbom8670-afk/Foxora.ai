@@ -192,6 +192,24 @@ def test_menu_and_status_use_real_utf16_entities():
     assert "زمان در حال پاکسازی : 20 ثانیه" in progress
     assert bolds == ["[ 21 ]", "[ 32 ]", "[ 120 ]", "20"]
 
+    # دیدِ اسکن: تا اولین صفحه از سرور نرسیده «در انتظار سرور»، بعد عدد بررسی
+    waiting_text, _waiting_entities = texts.status_message("files", scanned=0)
+    assert "در انتظار پاسخ سرور" in waiting_text
+    counted_text, counted_entities = texts.status_message(
+        "files", scanned=350, state="running")
+    assert "تعداد بررسی شده : [ 350 ]" in counted_text
+    assert "زمان در حال پاکسازی : 0 ثانیه" in counted_text
+    for entity in counted_entities:
+        assert entity.offset >= 0 and entity.length > 0
+        assert entity.offset + entity.length <= len(
+            counted_text.encode("utf-16-le")) // 2
+    counted_bolds = [
+        _slice_u16(counted_text, entity)
+        for entity in counted_entities
+        if isinstance(entity, MessageEntityBold)
+    ]
+    assert "[ 350 ]" in counted_bolds
+
     final_text, final_entities = texts.status_message(
         "gifs", deleting=120, queued=0, identified=120, elapsed=20,
         state="done",
@@ -283,6 +301,7 @@ def test_pipeline_pages_history_with_own_boundaries_and_batch_queue():
     assert status_message.edits
     final_text, final_entities = status_message.edits[-1]
     assert "پاکسازی رسانهٔ فایل ها انجام شد" in final_text
+    assert "تعداد بررسی شده : [ 250 ]" in final_text
     assert _slice_u16(
         final_text,
         next(entity for entity in final_entities

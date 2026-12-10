@@ -481,6 +481,11 @@ async def _produce_scan(bot, chat_id, category, queue, state,
             raise RuntimeError("MEDIA_PURGE_SCAN_STALLED")
 
         offset_id = oldest
+        _log(logger, "log_info",
+             "MEDIA PURGE SCAN PROGRESS "
+             f"chat_id={chat_id} category={category.key} "
+             f"scanned={state['scanned']} identified={state['identified']} "
+             f"next_offset={offset_id}")
         await asyncio.sleep(READ_WAIT_TIME)
 
     _log(logger, "log_info",
