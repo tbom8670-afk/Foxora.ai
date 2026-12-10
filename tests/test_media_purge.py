@@ -143,6 +143,10 @@ def test_menu_and_status_use_real_utf16_entities():
         if isinstance(entity, MessageEntityBlockquote)
     ]
     assert menu_quotes == [option for option, _ in texts.MENU_OPTIONS]
+    # گزینه‌ها پشتِ سرِ هم و فقط با یک اینتر؛ نقل‌قول‌ها با خط خالی از هم
+    # جدا نمی‌شوند.
+    assert "\n\n" not in menu_text
+    assert "\n".join(option for option, _ in texts.MENU_OPTIONS) in menu_text
     assert any(
         isinstance(entity, MessageEntityBold)
         and _slice_u16(menu_text, entity) == texts.MENU_TITLE
@@ -273,6 +277,119 @@ def test_link_purge_uses_url_filter_and_deletes_every_match():
     assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterUrl"
     assert "search" not in client.iter_calls[0][1]
     assert set(client.deleted_ids) == set(range(41, 47))
+
+
+class FilterBlindClient(FakeClient):
+    """سرور فیلتر را نادیده می‌گیرد و فقط پیمایش عادی تاریخچه جواب می‌دهد."""
+
+    def iter_messages(self, entity, **kwargs):
+        self.iter_calls.append((entity, dict(kwargs)))
+        if kwargs.get("filter") is not None:
+            return FakeIterator([], total=0)
+        return FakeIterator(self.messages, total=self.total)
+
+
+class BrokenFilterClient(FakeClient):
+    """درخواست فیلتر سمت‌سرور همان اول با خطا می‌شکند."""
+
+    def iter_messages(self, entity, **kwargs):
+        self.iter_calls.append((entity, dict(kwargs)))
+        if kwargs.get("filter") is not None:
+            raise RuntimeError("RPC_CALL_FAIL")
+        return FakeIterator(self.messages, total=self.total)
+
+
+def test_empty_filtered_scan_falls_back_to_history_and_deletes_plain_links():
+    async def scenario():
+        messages = [
+            FakeMessage(11, "چالش روباه https://shirakat.foxaiemad.workers.dev"),
+            FakeMessage(12, "متن معمولی بدون هیچ آدرسی"),
+            FakeMessage(13, "لینک دوم www.example.com/path"),
+        ]
+        client = FilterBlindClient(messages, total=len(messages))
+        bot = FakeBot(client)
+        result = await core.run(bot, -909, "links", logger=bot.logger)
+        return client, bot, result
+
+    client, bot, result = asyncio.run(scenario())
+    assert result["reason"] is None
+    assert result["fallback"] is True
+    assert result["deleted"] == 2
+    assert result["identified"] == 2
+    assert set(client.deleted_ids) == {11, 13}
+    assert client.get_calls == 0
+    # اول فیلتر سمت‌سرور، بعد پیمایش تاریخچه بدون فیلتر
+    assert len(client.iter_calls) == 2
+    assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterUrl"
+    assert "filter" not in client.iter_calls[1][1]
+    assert client.iter_calls[1][1]["limit"] is None
+    assert client.iter_calls[1][1]["wait_time"] == core.READ_WAIT_TIME
+    assert any("MEDIA PURGE HISTORY FALLBACK STARTED" in line
+               for line in bot.logger.infos)
+    assert any("MEDIA PURGE HISTORY SCAN FINISHED" in line
+               for line in bot.logger.infos)
+    assert not core.is_running(-909)
+
+
+def test_filter_error_falls_back_to_history_scan():
+    async def scenario():
+        messages = [
+            FakeMessage(21, "پیوند https://example.org/a"),
+            FakeMessage(22, "بدون لینک"),
+        ]
+        client = BrokenFilterClient(messages, total=len(messages))
+        bot = FakeBot(client)
+        result = await core.run(bot, -910, "links", logger=bot.logger)
+        return client, bot, result
+
+    client, bot, result = asyncio.run(scenario())
+    assert result["reason"] is None
+    assert result["fallback"] is True
+    assert result["deleted"] == 1
+    assert client.deleted_ids == [21]
+    assert len(client.iter_calls) == 2
+    assert client.get_calls == 0
+    assert any("MEDIA PURGE FILTER SCAN FAILED" in line
+               for line in bot.logger.errors)
+    assert any("MEDIA PURGE HISTORY FALLBACK STARTED" in line
+               and "cause=filter_error" in line
+               for line in bot.logger.infos)
+
+
+def test_client_side_matcher_covers_each_category():
+    def build(**kwargs):
+        base = {"id": 1, "message": ""}
+        base.update(kwargs)
+        return type("FakeMatchMessage", (), base)()
+
+    # لینک‌ها: متن، entity و پیش‌نمایش وب
+    assert core.message_matches(
+        build(message="ببین https://x.com/y"), "links")
+    assert core.message_matches(
+        build(message="اینجا", entities=[type("MessageEntityUrl", (), {})()]),
+        "links")
+    assert core.message_matches(
+        build(media=type("MessageMediaWebPage", (), {})()), "links")
+    assert not core.message_matches(build(message="متن ساده"), "links")
+
+    # بقیهٔ دسته‌ها بر اساس نوع رسانه
+    document, gif, audio = object(), object(), object()
+    photo, video = object(), object()
+    assert core.message_matches(build(document=document), "files")
+    assert not core.message_matches(build(message="سند ندارد"), "files")
+    assert core.message_matches(build(gif=gif), "gifs")
+    assert core.message_matches(build(audio=audio), "music")
+    assert not core.message_matches(build(), "music")
+    assert core.message_matches(build(photo=photo), "media")
+    assert core.message_matches(build(video=video), "media")
+    assert not core.message_matches(build(), "media")
+
+    try:
+        core.message_matches(build(), "unknown-category")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("دستهٔ ناشناخته باید ValueError بدهد")
 
 
 def test_unauthorized_command_is_denied_before_menu_or_scan():
@@ -504,6 +621,9 @@ if __name__ == "__main__":
         test_media_command_and_pending_choice_are_high_priority,
         test_pipeline_uses_filtered_iterator_and_its_own_batch_queue,
         test_link_purge_uses_url_filter_and_deletes_every_match,
+        test_empty_filtered_scan_falls_back_to_history_and_deletes_plain_links,
+        test_filter_error_falls_back_to_history_scan,
+        test_client_side_matcher_covers_each_category,
         test_unauthorized_command_is_denied_before_menu_or_scan,
         test_progress_is_edited_during_slow_deletes,
         test_one_undeletable_id_does_not_stop_the_filtered_batch,

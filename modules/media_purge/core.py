@@ -3,12 +3,14 @@
 
 در SPlusthon، ``iter_messages(..., filter=...)`` به‌جای ``getHistory`` از
 درخواستِ سمت‌سرورِ ``messages.SearchRequest`` با ``q=''`` و فیلترِ رسانه یا URL
-استفاده می‌کند. این ماژول هیچ پیمایشِ عادیِ تاریخچه و هیچ جست‌وجوی متنی
-انجام نمی‌دهد.
+استفاده می‌کند. اگر آن فیلتر چیزی برنگرداند یا شکست بخورد، برای همان یک بار
+پیمایشِ تاریخچه با تشخیصِ سمت کلاینت ادامه می‌یابد تا پاکسازی واقعاً انجام
+شود؛ جست‌وجوی متنیِ سمت‌سرور همچنان انجام نمی‌شود.
 """
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import OrderedDict
 
@@ -296,6 +298,59 @@ def _message_id(message):
     return value if value > 0 else None
 
 
+_LINK_URL_RE = re.compile(
+    r"(?i)(?:https?://|www\.)[^\s<>\"']+"
+    r"|(?:t\.me|telegram\.me|splus\.ir|sapp\.ir|soroush\.ir)/[^\s<>\"']+"
+)
+
+
+def _attr(message, name):
+    try:
+        return getattr(message, name, None)
+    except Exception:
+        return None
+
+
+def _entity_is_url(message):
+    for entity in (_attr(message, "entities") or ()):
+        if "url" in type(entity).__name__.lower():
+            return True
+    return False
+
+
+def _media_is_webpage(message):
+    media = _attr(message, "media")
+    return media is not None and "webpage" in type(media).__name__.lower()
+
+
+def message_matches(message, category):
+    """تشخیصِ سمت کلاینتِ همان معنای فیلترهای سمت‌سرور (برای پیمایش جایگزین).
+
+    برای لینک‌ها: entity از نوع URL، پیش‌نمایش وب، یا متنِ حاوی آدرس.
+    برای بقیهٔ دسته‌ها: نوع رسانهٔ پیام (سند، گیف، صوتِ غیرصوتی، عکس/ویدیو).
+    """
+    category = texts.category_for_key(category)
+    if category is None:
+        raise ValueError("دستهٔ رسانه ناشناخته است")
+    key = category.key
+
+    if key == "links":
+        if _entity_is_url(message) or _media_is_webpage(message):
+            return True
+        return bool(_LINK_URL_RE.search(str(_attr(message, "message") or "")))
+    if key == "files":
+        return _attr(message, "document") is not None
+    if key == "gifs":
+        return _attr(message, "gif") is not None
+    if key == "music":
+        # همان‌طور که splusthon می‌گوید، ``.audio`` صداهای غیر وویسی است.
+        return _attr(message, "audio") is not None
+    if key == "media":
+        return (_attr(message, "photo") is not None
+                or _attr(message, "video") is not None)
+    raise ValueError("دستهٔ رسانه ناشناخته است")
+
+
 async def _enqueue_batch(queue, state, batch):
     if not batch:
         return
@@ -365,6 +420,61 @@ async def _produce_filtered(bot, chat_id, category, queue, state,
          f"filter={filter_for(category).__name__}")
 
 
+async def _produce_history(bot, chat_id, category, queue, state,
+                           protected_ids, logger):
+    """پیمایش تاریخچه با تشخیص سمت کلاینت؛ فقط وقتی فیلتر سمت‌سرور چیزی نیاورد.
+
+    ``iter_messages`` بدون ``filter`` (یعنی ``GetHistory``) صدا زده می‌شود و هر
+    پیام با :func:`message_matches` بررسی می‌شود؛ هیچ جست‌وجوی متنی‌ای در کار
+    نیست و شناسه‌های محافظت‌شده حذف نمی‌شوند.
+    """
+    peer = _peer(bot, chat_id)
+    iterator = bot.client.iter_messages(
+        peer,
+        limit=None,
+        wait_time=READ_WAIT_TIME,
+    )
+    iterator = iterator.__aiter__()
+    batch = []
+
+    async def _next_message():
+        return await asyncio.wait_for(iterator.__anext__(),
+                                      timeout=READ_RPC_TIMEOUT)
+
+    try:
+        while True:
+            try:
+                message = await _next_message()
+            except StopAsyncIteration:
+                break
+
+            state["scanned"] += 1
+            if not message_matches(message, category):
+                continue
+            state["identified"] += 1
+
+            message_id = _message_id(message)
+            if message_id and message_id not in protected_ids:
+                batch.append(message_id)
+                if len(batch) >= BATCH_SIZE:
+                    await _enqueue_batch(queue, state, batch)
+                    batch = []
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        if batch:
+            await _enqueue_batch(queue, state, batch)
+        raise
+    else:
+        if batch:
+            await _enqueue_batch(queue, state, batch)
+
+    _log(logger, "log_info",
+         "MEDIA PURGE HISTORY SCAN FINISHED "
+         f"chat_id={chat_id} category={category.key} "
+         f"scanned={state['scanned']} identified={state['identified']}")
+
+
 async def _delete_worker(bot, chat_id, queue, state, logger):
     while True:
         batch = await queue.get()
@@ -415,7 +525,9 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
 
     ``iter_messages`` همیشه با فیلتر نوع رسانه/URL صدا زده می‌شود و هیچ‌گاه
     ``get_messages`` یا ``search=...`` برای پیمایش پیام‌های عادی استفاده
-    نمی‌شود. دسته‌های مختلف و گروه‌های دیگر state/queue مستقل دارند.
+    نمی‌شود؛ فقط وقتی فیلتر سمت‌سرور چیزی برنگرداند، یک پیمایشِ تاریخچه با
+    تشخیصِ سمت کلاینت جایگزین می‌شود. دسته‌های مختلف و گروه‌های دیگر
+    state/queue مستقل دارند.
     """
     category = texts.category_for_key(category)
     if category is None:
@@ -463,6 +575,7 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
     )
     reason = None
     cancelled = False
+    scan_error = None
     try:
         try:
             await producer
@@ -470,10 +583,42 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
             cancelled = True
             reason = "cancelled"
         except Exception as error:
-            reason = f"read_error:{error.__class__.__name__}"
+            scan_error = error
             _log(logger, "log_error",
                  "MEDIA PURGE FILTER SCAN FAILED "
                  f"chat_id={chat_id} category={category.key} error={error!r}")
+
+        # فیلتر سمت‌سرور چیزی برنگرداند (یا همان اول شکست خورد)؛ پیمایشِ
+        # تاریخچه با تشخیصِ سمت کلاینت ادامه می‌یابد تا پاکسازی واقعاً انجام
+        # شود. تا این لحظه هیچ شناسه‌ای در صف نرفته، پس تکراری پیش نمی‌آید.
+        if not cancelled and not state["scanned"]:
+            _log(
+                logger, "log_info",
+                "MEDIA PURGE HISTORY FALLBACK STARTED "
+                f"chat_id={chat_id} category={category.key} "
+                f"cause={'filter_error' if scan_error is not None else 'empty_filter'}",
+            )
+            state["fallback"] = True
+            fallback = asyncio.create_task(
+                _produce_history(bot, chat_id, category, queue, state,
+                                 protected, logger),
+                name=f"media-purge-history:{_key(chat_id)}",
+            )
+            try:
+                await fallback
+                scan_error = None
+            except asyncio.CancelledError:
+                cancelled = True
+                reason = "cancelled"
+                fallback.cancel()
+            except Exception as error:
+                scan_error = error
+                _log(logger, "log_error",
+                     "MEDIA PURGE HISTORY FALLBACK FAILED "
+                     f"chat_id={chat_id} category={category.key} error={error!r}")
+
+        if scan_error is not None and reason is None:
+            reason = f"read_error:{scan_error.__class__.__name__}"
 
         if cancelled:
             producer.cancel()
@@ -566,6 +711,7 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
             "elapsed": elapsed,
             "category": category.key,
             "filter": filter_for(category).__name__,
+            "fallback": bool(state.get("fallback")),
         }
         _log(logger, "log_info",
              "MEDIA PURGE FINISHED "

@@ -119,8 +119,8 @@ def menu_message():
     entities = [MessageEntityBold(offset=0, length=u16(MENU_TITLE))]
     cursor = u16(MENU_TITLE)
     for option, _category in MENU_OPTIONS:
-        parts.append("\n\n")
-        cursor += u16("\n\n")
+        parts.append("\n")
+        cursor += u16("\n")
         entities.append(MessageEntityBlockquote(offset=cursor,
                                                 length=u16(option)))
         parts.append(option)
