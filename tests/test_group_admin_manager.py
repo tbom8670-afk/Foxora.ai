@@ -589,16 +589,30 @@ def test_real_message_pipeline_reaches_independent_handler(setup, monkeypatch):
     assert bot.client.edits[0].admin_rights.delete_messages is False
     assert isinstance(bot.client.roles[1234, 101], types.ChannelParticipantAdmin)
 
-    # The actual group message route sends precisely the two original help
-    # messages: the new block is in the SECOND, not a third.
+    # The real group message route now sends the new 10-option menu; a
+    # numeric selection then returns only that section's rows, with the
+    # same quotes/bolds as the original list.
     help_event = PipelineEvent("لیست ادمینی")
     run(main_handler.handle_new_message(bot, help_event))
-    assert len(help_event.replies) == 2, (help_event.replies, bot.logger.errors)
-    assert "🌡 برای روشن کردن حالت بحرانی" in help_event.replies[1]
-    assert "🌐 برای اضافه کردن یک کاربر به ادمین های گروه" in help_event.replies[1]
-    assert "🪫برای فعال سازی پروتکل امنیتی روباه\nپروتکل روشن\nپروتکل خاموش" in help_event.replies[1]
+    assert len(help_event.replies) == 1, (help_event.replies, bot.logger.errors)
+    assert "یکی از گزینه های مدیریتی رو انتخاب کنید" in help_event.replies[0]
+    assert "10- ⏳ اشتراک و امکانات ویژه" in help_event.replies[0]
     assert "پروتکل روشن" not in help_event.replies[0]
-    assert "تماس با سازنده" not in help_event.replies[1]
+
+    section_one = PipelineEvent("1")
+    run(main_handler.handle_new_message(bot, section_one))
+    assert len(section_one.replies) == 1, (
+        section_one.replies, bot.logger.errors)
+    assert "🌡 برای روشن کردن حالت بحرانی" in section_one.replies[0]
+    assert "🪫برای فعال سازی پروتکل امنیتی روباه\nپروتکل روشن\nپروتکل خاموش" in section_one.replies[0]
+
+    section_three = PipelineEvent("3")
+    run(main_handler.handle_new_message(bot, section_three))
+    assert len(section_three.replies) == 1, (
+        section_three.replies, bot.logger.errors)
+    assert "🌐 برای اضافه کردن یک کاربر به ادمین های گروه" in section_three.replies[0]
+    assert "تماس با سازنده" not in section_one.replies[0]
+    assert "تماس با سازنده" not in section_three.replies[0]
 
 
 def test_exclusive_temporary_admin_cannot_be_overwritten_or_auto_regranted(

@@ -458,12 +458,41 @@ def test_help_entities_are_valid():
 
 
 def test_admin_help_still_works():
-    print("\n### 📌 راهنمای ادمین دست‌نخورده است")
-    text, entities = _help_output("لیست ادمینی")
-    check("بخش ادمین می‌آید", "👑 دستورات ادمین‌ها:" in text)
-    check("دستور قفل هست", "قفل" in text)
-    check("بخش کاربران در آن نیست", "👤 کاربران:" not in text)
-    check("entity دارد", len(entities) > 0)
+    print("\n### 📌 راهنمای ادمین: منوی جدید + انتخاب بخش")
+    from modules.owner_check import get_owner
+    owner = get_owner()["user_id"]
+
+    async def scenario():
+        group_storage.activate_group(CHAT, "گروه تست")
+        bot, handler = await build_handler()
+        menu_event = HelpEvent("لیست ادمینی", owner)
+        await handler(menu_event)
+        section_event = HelpEvent("4", owner)
+        await handler(section_event)
+        # «۴» پیامِ غیرفرمانی است و از مسیر group_dispatcher اجرا می‌شود؛
+        # به صف فرصت اجرا می‌دهیم تا پاسخ بخش ثبت شود.
+        await asyncio.sleep(0.2)
+        return menu_event, section_event
+
+    menu_event, section_event = asyncio.run(scenario())
+    check("پاسخ منو دارد", bool(menu_event.captured))
+    menu_text, menu_entities = menu_event.captured[0]
+    check("عنوان منو هست",
+          "یکی از گزینه های مدیریتی رو انتخاب کنید" in menu_text)
+    check("۱۰ گزینهٔ منو هست",
+          all(option in menu_text for option in (
+              "1- 🛡 امنیت ومحافظت گروه",
+              "5- 🧹 پاکسازی و مدیریت پیام‌ها",
+              "10- ⏳ اشتراک و امکانات ویژه")))
+    check("منو entity دارد", len(menu_entities) > 0)
+    # انتخاب شمارهٔ ۴ → فقط محتوای بخش «قفل‌ها و تنظیمات گروه».
+    check("پاسخ بخش دارد", bool(section_event.captured))
+    section_text, section_entities = section_event.captured[0]
+    check("سرپیام بخش همان خط گزینهٔ منوست",
+          section_text.startswith("4- 🔒 قفل‌ها و تنظیمات گروه\n"))
+    check("دستور قفل هست", "قفل" in section_text)
+    check("بخش کاربران در آن نیست", "👤 کاربران:" not in section_text)
+    check("entity دارد", len(section_entities) > 0)
 
 
 # ===========================================================================

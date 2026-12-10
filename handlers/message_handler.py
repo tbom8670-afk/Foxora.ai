@@ -9025,6 +9025,42 @@ async def handle_new_message(bot, event):
         # بازی جرعت حقیقت
         clean_text = message_text.strip()
 
+        # 🧭 انتخاب بخش از منوی «لیست ادمینی»: عدد ۱ تا ۱۰ (فارسی یا
+        # انگلیسی)، با ریپلای یا بدون آن، فقط تا ۱۰ دقیقه بعد از ارسال منوی
+        # همان چت. بعد از انقضا عدد دیگر مصرف نمی‌شود و مثل هر پیام عادی
+        # به مسیرهای بعدی می‌رود. پاسخ بازیِ در جریان مقدم است.
+        try:
+            from modules.admin_help_builder import take_admin_menu_section
+            _admin_menu_section = take_admin_menu_section(chat_id, clean_text)
+        except Exception:
+            _admin_menu_section = None
+        if _admin_menu_section is not None:
+            try:
+                from modules import group_dispatch as _menu_dispatch
+                _menu_is_game = _menu_dispatch.is_game_message(
+                    message_text, event)
+            except Exception:
+                _menu_is_game = False
+            if not _menu_is_game:
+                try:
+                    from modules.admin_help_builder import (
+                        build_section_messages,
+                    )
+                    for _sec_text, _sec_entities in build_section_messages(
+                            _admin_menu_section):
+                        await event.reply(
+                            _sec_text,
+                            formatting_entities=list(_sec_entities),
+                        )
+                    bot.logger.log_info(
+                        f"ADMIN MENU SECTION chat_id={chat_id} "
+                        f"section={_admin_menu_section}"
+                    )
+                except Exception as _menu_error:
+                    bot.logger.log_error(
+                        f"ADMIN MENU SECTION FAILED: {_menu_error!r}")
+                return
+
         if clean_text in ["جرعت", "جرات", "جرئت"]:
             await event.reply("🎯 جرعت:\n" + get_jorat(chat_id))
             return
@@ -9327,6 +9363,22 @@ async def handle_new_message(bot, event):
         help_commands = {"راهنما", "/help", "!help", "help", "لیست کاربران", "لیست ادمینی"}
         if clean_text.strip() in help_commands:
             bot.logger.log_info(f"HANDLER CALLED handler=help command={clean_text!r}")
+            if clean_text.strip() == "لیست ادمینی":
+                # 🧭 منوی ۱۰ گزینه‌ای به‌جای لیست یکجا (طبق اسکرین‌شات
+                # کارفرما). انتخاب با عدد ۱ تا ۱۰ (فارسی/انگلیسی، با ریپلای
+                # یا بدون آن) تا ۱۰ دقیقه بعد از همین منو معتبر است؛
+                # جزئیاتِ پنجره در modules.admin_help_builder.
+                from modules.admin_help_builder import (
+                    ADMIN_MENU_ENTITIES,
+                    ADMIN_MENU_TEXT,
+                    mark_admin_menu,
+                )
+                mark_admin_menu(chat_id)
+                await event.reply(
+                    ADMIN_MENU_TEXT,
+                    formatting_entities=list(ADMIN_MENU_ENTITIES),
+                )
+                return
             # 🎮 بخش «کنترل سرگرمی» در راهنمای ادمین‌ها. یک متغیر نگه داشته
             # می‌شود تا متن، نقل‌قول شیشه‌ای و Bold هرگز از هم جدا نیفتند:
             # هر سه از همین یک رشته ساخته می‌شوند.
@@ -9476,20 +9528,7 @@ async def handle_new_message(bot, event):
 
             admin_marker = "👑 دستورات ادمین‌ها:\n\n"
             games_marker = "🎮 لیست بازی‌ها:\n\n"
-            if clean_text.strip() == "لیست ادمینی":
-                # ⚠️ سروش‌پلاس تعداد نقل‌قول‌های یک پیام را محدود می‌کند؛
-                # اگر همهٔ ردیف‌ها در یک پیام برود، چند نقل‌قولِ آخر
-                # بی‌صدا حذف می‌شود. برای همین لیست تکه‌تکه فرستاده می‌شود
-                # (هر تکه حداکثر ۳۲ نقل‌قول) تا بخش تازهٔ ادمین گروه
-                # داخل پیام دوم بماند و پیام سومِ جداگانه ساخته نشود.
-                from modules.admin_help_builder import ADMIN_HELP_MESSAGES
-                for _chunk_text, _chunk_entities in ADMIN_HELP_MESSAGES:
-                    await event.reply(
-                        _chunk_text,
-                        formatting_entities=list(_chunk_entities)
-                    )
-                return
-            elif clean_text.strip() == "لیست کاربران":
+            if clean_text.strip() == "لیست کاربران":
                 bot.logger.log_info("HANDLER CALLED handler=user_list")
                 # «لیست کاربران» فقط دستورات کاربری را نشان می‌دهد؛ بخش بازی‌ها
                 # از آن حذف می‌شود تا بازی‌ها فقط در «🎮 لیست بازی‌ها» دیده شوند.

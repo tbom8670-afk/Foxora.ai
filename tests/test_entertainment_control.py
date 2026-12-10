@@ -706,9 +706,9 @@ def _merge_chunks(pieces):
 def _help_output(command):
     """متن و entityهای واقعیِ پاسخ «لیست ادمینی» / «لیست کاربران».
 
-    «لیست ادمینی» برای اینکه هیچ نقتیول به‌خاطر ازدحام حذف نشود،
-    تکه‌تکه فرستاده می‌شود؛ اینجا همهٔ تکه‌ها یکی می‌شوند تا محتوا و
-    entityها مثل یک پیامِ واحد آزموده شوند.
+    «لیست ادمینی» حالا منوی ۱۰ گزینه‌ای می‌فرستد (طبق اسکرین‌شات کارفرما)؛
+    برای آزمونِ محتوای لیست، هر ۱۰ بخش پشت‌سرهم انتخاب می‌شوند و همهٔ
+    پیام‌ها (منو + بخش‌ها) به‌صورت یک متن واحد ادغام می‌شوند.
     """
     from modules.owner_check import get_owner
     event, _bot = _drive(command, get_owner()["user_id"])
@@ -717,6 +717,18 @@ def _help_output(command):
     if not pieces:
         raise AssertionError(f"no {command!r} reply in {event.replies!r}")
     if command == "لیست ادمینی":
+        for section in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10"):
+            section_event, _ = _drive(section, get_owner()["user_id"])
+            section_pieces = [
+                (text, kwargs.get("formatting_entities") or [])
+                for text, kwargs in section_event.sent
+                if isinstance(text, str)
+            ]
+            if not section_pieces:
+                raise AssertionError(
+                    f"no reply for admin section {section!r} in "
+                    f"{section_event.replies!r}")
+            pieces.extend(section_pieces)
         return _merge_chunks(pieces)
     return pieces[0]
 
