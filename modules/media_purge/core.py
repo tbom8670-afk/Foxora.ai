@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""هستهٔ مستقلِ «پاکسازی رسانه» با پیمایشِ صفحه‌ایِ تاریخچه و صفِ حذفِ خودش.
+"""هستهٔ مستقلِ «پاکسازی رسانه» با فیلترِ سمت‌سرور و صفِ حذفِ خودش.
 
-در SPlusthon، ``iter_messages`` به‌ازای هر صفحه یک ``GetHistory`` می‌زند؛ این
-ماژول خودش صفحه‌بندی را با ``offset_id`` کنترل می‌کند (هر صفحه حدکثر
-``BATCH_SIZE`` پیام از نوترین به قدیمی‌ترین) و هر پیام را سمت کلاینت با
-:func:`message_matches` بررسی می‌کند. بنابراین پیمایش تا «آخرِ تاریخچه»
-ادامه می‌یابد، به ایندکس جست‌وجوی سرور وابسته نیست و خطای موقت
-(FloodWait/timeout) با انتظار صبورانه و ادامه از همان صفحه مدیریت می‌شود؛
-هیچ جست‌وجوی متنی‌ای انجام نمی‌شود.
+منبع پیام‌ها همان فیلترهای نوع رسانهٔ خودِ گروه است — همان چیزی که تب‌های
+«رسانه/فایل/موسیقی/لینک» گالری گروه را پر می‌کند:
+``iter_messages(..., filter=...)`` به‌ازای هر صفحه یک درخواستِ فیلتر‌دار
+می‌زند و این ماژول خودش صفحه‌بندی را با ``offset_id`` کنترل می‌کند (هر صفحه
+حداکثر ``BATCH_SIZE`` پیام از نوترین به قدیمی‌ترین) تا به «آخرِ نتایج»
+برسد؛ تشخیص سمت کلاینت (:func:`message_matches`) فقط بررسی تکمیلیِ همان
+پیام‌های فیلترشده است. خطای موقت (FloodWait/timeout) با انتظار صبورانه و
+ادامه از همان صفحه مدیریت می‌شود.
 """
 from __future__ import annotations
 
@@ -376,9 +377,10 @@ async def _enqueue_batch(queue, state, batch):
     state["queued"] += len(payload)
 
 
-async def _fetch_page(bot, peer, offset_id):
-    """یک صفحهٔ حداکثر ``BATCH_SIZE`` پیام از تاریخچه؛ صفحه‌بندی دستی.
+async def _fetch_page(bot, peer, offset_id, filter_cls):
+    """یک صفحهٔ حداکثر ``BATCH_SIZE`` پیام از نتایجِ فیلترِ نوع رسانه.
 
+    فیلترِ سمت‌سرور همان چیزی است که گالری رسانهٔ خودِ گروه را پر می‌کند.
     خودِ splusthon برای تشخیص «پایان» به ``isinstance(result, messages.Messages)``
     تکیه دارد که روی سروش‌پلاس قابل اتکا نیست و اسکن را زودتر از موعد تمام
     می‌کند؛ اینجا هر صفحه فقط یک بار خوانده می‌شود و مرز صفحهٔ بعد را خودمان
@@ -388,6 +390,7 @@ async def _fetch_page(bot, peer, offset_id):
         peer,
         limit=BATCH_SIZE,
         offset_id=offset_id,
+        filter=filter_cls,
     )
     page = []
     while len(page) < BATCH_SIZE:
@@ -399,23 +402,25 @@ async def _fetch_page(bot, peer, offset_id):
     return page
 
 
-async def _produce_history(bot, chat_id, category, queue, state,
-                           protected_ids, logger):
-    """پیمایش کامل تاریخچه تا آخر، با ادامه بعد از خطای موقت.
+async def _produce_scan(bot, chat_id, category, queue, state,
+                        protected_ids, logger):
+    """پیمایش کامل نتایجِ فیلترِ نوع رسانه تا آخر، با ادامه بعد از خطای موقت.
 
-    هر پیام با :func:`message_matches` (تشخیص سمت کلاینت) بررسی می‌شود و
-    شناسه‌های محافظت‌شده حذف نمی‌شوند. خطای موقت (FloodWait/timeout/اتصال)
-    با انتظار و تلاش دوباره از «همان صفحه» ادامه می‌یابد تا هیچ پیامی جا
-    نماند؛ فقط بعد از ``READ_RESUME_MAX`` شکست پیاپی عملیات با خطا تمام
-    می‌شود تا حلقهٔ بی‌نهایت پیش نیاید.
+    پیام‌ها همان‌هایی‌اند که گالری رسانهٔ گروه نشان می‌دهد (فیلتر سمت‌سرور)؛
+    :func:`message_matches` فقط بررسی تکمیلی روی همان‌هاست و شناسه‌های
+    محافظت‌شده حذف نمی‌شوند. خطای موقت (FloodWait/timeout/اتصال) با انتظار و
+    تلاش دوباره از «همان صفحه» ادامه می‌یابد تا هیچ پیامی جا نماند؛ فقط بعد
+    از ``READ_RESUME_MAX`` شکست پیاپی عملیات با خطا تمام می‌شود تا حلقهٔ
+    بی‌نهایت پیش نیاید.
     """
     peer = _peer(bot, chat_id)
+    filter_cls = filter_for(category)
     offset_id = 0
     failures = 0
 
     while True:
         try:
-            page = await _fetch_page(bot, peer, offset_id)
+            page = await _fetch_page(bot, peer, offset_id, filter_cls)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -532,9 +537,9 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
               protect_ids=(), state=None, clock=time.monotonic):
     """پاکسازی یک دسته با producer، صفِ محدود و چهار کارگرِ مستقل.
 
-    تاریخچه با صفحه‌بندی دستی تا «آخر» پیمایش می‌شود و هر پیام سمت کلاینت
-    با ``message_matches`` تشخیص داده می‌شود؛ خطای موقت از همان صفحه ادامه
-    می‌یابد. دسته‌های مختلف و گروه‌های دیگر state/queue مستقل دارند.
+    نتایجِ فیلترِ نوع رسانه (همان منبعِ گالری رسانهٔ گروه) با صفحه‌بندی
+    دستی تا «آخر» پیمایش می‌شود؛ خطای موقت از همان صفحه ادامه می‌یابد.
+    دسته‌های مختلف و گروه‌های دیگر state/queue مستقل دارند.
     """
     category = texts.category_for_key(category)
     if category is None:
@@ -576,8 +581,8 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
         )
 
     producer = asyncio.create_task(
-        _produce_history(bot, chat_id, category, queue, state,
-                         protected, logger),
+        _produce_scan(bot, chat_id, category, queue, state,
+                      protected, logger),
         name=f"media-purge-scan:{_key(chat_id)}",
     )
     reason = None

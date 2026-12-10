@@ -272,7 +272,7 @@ def test_pipeline_pages_history_with_own_boundaries_and_batch_queue():
     for entity, kwargs in client.iter_calls:
         assert entity == -303
         assert kwargs["limit"] == core.BATCH_SIZE
-        assert "filter" not in kwargs
+        assert kwargs["filter"].__name__ == "InputMessagesFilterDocument"
         assert "search" not in kwargs
     assert all(0 < len(ids) <= core.BATCH_SIZE
                for _entity, ids in client.delete_calls)
@@ -310,7 +310,7 @@ def test_link_purge_walks_history_and_deletes_every_match():
     assert offsets == [0, 41]
     for _entity, kwargs in client.iter_calls:
         assert kwargs["limit"] == core.BATCH_SIZE
-        assert "filter" not in kwargs
+        assert kwargs["filter"].__name__ == "InputMessagesFilterUrl"
         assert "search" not in kwargs
     assert set(client.deleted_ids) == set(range(41, 47))
 
@@ -638,7 +638,7 @@ def test_fifth_menu_option_starts_link_purge_and_finishes_in_same_message():
     assert [kwargs.get("offset_id", 0)
             for _entity, kwargs in client.iter_calls] == [0, 1]
     for _entity, kwargs in client.iter_calls:
-        assert "filter" not in kwargs
+        assert kwargs["filter"].__name__ == "InputMessagesFilterUrl"
     assert _slice_u16(final_text, quote) == "پاکسازی رسانهٔ لینک ها انجام شد"
 
 
@@ -690,7 +690,7 @@ def test_command_flow_sends_menu_then_edits_one_status_message():
                     for _entity, kwargs in client.iter_calls] == [0, 21, 1]
             for _entity, kwargs in client.iter_calls:
                 assert kwargs["limit"] == core.BATCH_SIZE
-                assert "filter" not in kwargs
+                assert kwargs["filter"].__name__ == "InputMessagesFilterGif"
             assert client.get_calls == 0
             assert not core.is_running(choice.chat_id)
         finally:
