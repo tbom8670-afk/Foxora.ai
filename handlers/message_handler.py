@@ -5494,6 +5494,26 @@ async def handle_new_message(bot, event):
                     f"error={_full_purge_error!r}"
                 )
 
+        # ===== ♻️ مسیر مستقل «پاکسازی رسانه» =====
+        # منو و پاسخ انتخاب فقط برای مالک/ادمین ثبت‌شده؛ حذف رسانه‌ها در
+        # modules/media_purge صف و وضعیت زندهٔ خودش را دارد و از فیلترِ
+        # سمت‌سرورِ نوع رسانه استفاده می‌کند، نه صف پاکسازی‌های موجود.
+        if not event.is_private:
+            try:
+                from modules.media_purge import service as _media_purge
+                if _media_purge.claims(chat_id, user_id, message_text):
+                    if await _media_purge.handle(
+                        bot, event, chat_id, user_id, sender, message_text,
+                        bot.logger,
+                    ):
+                        return
+            except Exception as _media_purge_error:
+                bot.logger.log_error(
+                    "MEDIA PURGE HOOK FAILED "
+                    f"chat_id={chat_id} user_id={user_id} "
+                    f"error={_media_purge_error!r}"
+                )
+
         # ===== 🗂️ قابلیت‌های مدیریتی: اختصاصی / پیام زماندار / گزارش / متخلف =====
         # هر کدام صف، وضعیت و ذخیره‌سازی مستقل خودشان را دارند
         # (modules/manage_features). این قلاب فقط «تشخیص» است؛ هیچ RPC‌ای در

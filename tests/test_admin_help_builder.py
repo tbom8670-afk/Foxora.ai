@@ -62,6 +62,8 @@ def test_blocks_count_and_no_contact():
     # + ۱ نقل‌قول دوسطریِ مشترکِ «ادمین گروه» / «لغو ادمین گروه» = ۶۱
     # + ۱ نقل‌قول تک‌خطیِ «تگ ادمین ها» = ۶۲
     # + ۱ نقل‌قولِ «سخنگو» + ۱ نقل‌قولِ «ضد استوری» = ۶۴
+    # «پاکسازی رسانه» با «پاکسازی خودکار» یک نقل‌قول دوسطریِ مشترک دارد
+    # تا سقف ۳۲ نقل‌قول در هر پیام و همان دو تکهٔ راهنما حفظ شود.
     # (نقل‌قولِ «تماس با سازنده» به‌کلی حذف شده است)
     assert len(bquote_entities) == 64
     assert "تماس با سازنده" not in ADMIN_HELP_TEXT
@@ -96,6 +98,42 @@ def test_bio_link_commands_removed_and_purge_block_present():
         _slice_u16(ADMIN_HELP_TEXT, e.offset, e.length) == "پاک کامل"
         for e in bquote_entities
     )
+
+
+def test_media_purge_help_is_bold_and_inside_real_shared_quote():
+    """راهنمای پاکسازی رسانه در همان فهرست ادمین و با entityهای واقعی است."""
+    from modules.admin_help_builder import (
+        MessageEntityBold,
+        MessageEntityBlockquote,
+    )
+
+    title = (
+        "♻️ برای پاکسازی تکی رسانه های گیف، فیلم، عکس، موسیقی، فایل و لینک های گروه دستور"
+    )
+    full = (
+        "🗑 پاکسازی خودکار پیام های گروه با دستور\n"
+        f"{title}\n"
+        "پاکسازی خودکار\n"
+        "پاکسازی رسانه"
+    )
+    assert ADMIN_HELP_TEXT.count(full) == 1
+    assert len(ADMIN_HELP_MESSAGES) == 2
+
+    bolds = [
+        _slice_u16(ADMIN_HELP_TEXT, entity.offset, entity.length)
+        for entity in ADMIN_HELP_ENTITIES
+        if isinstance(entity, MessageEntityBold)
+    ]
+    quotes = [
+        _slice_u16(ADMIN_HELP_TEXT, entity.offset, entity.length)
+        for entity in ADMIN_HELP_ENTITIES
+        if isinstance(entity, MessageEntityBlockquote)
+    ]
+    assert "🗑 پاکسازی خودکار پیام های گروه با دستور" in bolds
+    assert title in bolds and "پاکسازی رسانه" in bolds
+    assert "پاکسازی خودکار" not in bolds
+    assert "پاکسازی خودکار\nپاکسازی رسانه" in quotes
+    assert any(full in chunk_text for chunk_text, _ in ADMIN_HELP_MESSAGES)
 
 
 def test_no_raw_markers_in_text():
@@ -174,7 +212,8 @@ def test_bold_entities_content():
     # + ۱ هدرِ «🌡 سپر محافظتی» + 2 دستورِ Boldِ «سپر روشن/سپر خاموش»
     # + عنوان و دو دستورِ Bold برای «ادمین گروه» = ۷۰
     # + عنوان/دستورهای جدیدِ «تگ ادمین ها» و سخنگو = ۸۴
-    assert len(bold_entities) == 84
+    # + عنوانِ پاکسازی رسانه و فرمانِ Bold آن (در کنار پاکسازی خودکار) = ۸۶
+    assert len(bold_entities) == 86
 
     # بلوک‌هایی که به‌درخواستِ کارفرما کلِ متن‌شان (چندخطی) Bold است.
     for ent in bold_entities:
@@ -187,8 +226,8 @@ def test_bold_entities_content():
             # چندخطی‌اند (کلِ بلوک Bold، دستورها داخل یک نقل‌قول).
             assert sliced.startswith(
                 ("🕹️", "🔐", "🧬", "📊", "⏰", "⛔️", "💥", "🛎", "🌖",
-                 "👒", "⚠️", "🎪", "🦊برای روشن / خاموش کردن", "برای لغو vip",
-                 "🔍 دیدن لیست تمام")
+                 "👒", "⚠️", "🎪", "🗑 پاکسازی خودکار", "🦊برای روشن / خاموش کردن",
+                 "برای لغو vip", "🔍 دیدن لیست تمام")
             ), sliced
 
 

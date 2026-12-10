@@ -99,7 +99,7 @@ LANE_NORMAL = "normal"
 _ADMIN_EXACT = frozenset({
     # ⚙️ محدودیتِ دستورهای ادمین‌ها (فقط مالک).
     "محدودیت دستورات", "لغو دستور",
-    "بن", "اخراج", "قفل", "باز", "پاک", "پاک کامل", "purge", "purge user",
+    "بن", "اخراج", "قفل", "باز", "پاک", "پاک کامل", "پاکسازی رسانه", "purge", "purge user",
     # 🕹️ «اختصاصی» فقط مالک/ادمینِ ثبت‌شده ⇒ خط admin (نه صف عادی).
     "اختصاصی", "لغو اختصاصی",
     "سکوت", "رفع سکوت", "آزاد", "اخطار",
@@ -208,6 +208,28 @@ _COMMAND_PREFIXES = (
     "ثبت اسم ", "شخصیت ", "فونت ", "جستجو ",
 )
 
+_MEDIA_PURGE_SELECTION_LABELS = frozenset({
+    "فایل", "فایل ها", "فایلها", "گیف", "گیف ها", "گیفها",
+    "موسیقی", "موسیقی ها", "موسیقیها", "موزیک", "موزیک ها",
+    "رسانه", "رسانه ها", "رسانهها", "عکس و فیلم", "عکس و ویدیو",
+    "لینک", "لینک ها", "لینکها", "لینک های گروه", "لینکهای گروه",
+})
+_MEDIA_PURGE_DIGITS = str.maketrans({
+    **{chr(ord("۰") + i): str(i) for i in range(10)},
+    **{chr(ord("٠") + i): str(i) for i in range(10)},
+})
+
+
+def _looks_like_media_purge_selection(raw):
+    """فیلتر متنی ارزان تا پاسخ‌های منو فقط هنگام وجود گزینه claim شوند."""
+    if raw in _MEDIA_PURGE_SELECTION_LABELS:
+        return True
+    value = raw.translate(_MEDIA_PURGE_DIGITS)
+    if value in ("1", "2", "3", "4", "5"):
+        return True
+    return bool(value and value[0] in "12345" and len(value) > 1
+                and value[1] in " -.)")
+
 _LINK_MARKERS = (
     "http://", "https://", "www.", "t.me/", "telegram.me/",
     "splus.ir", "sapp.ir", "soroush.ir",
@@ -235,6 +257,17 @@ def classify_priority(text, event=None):
         return PRIORITY_ADMIN, LANE_ADMIN
     if raw in _COMMAND_EXACT:
         return PRIORITY_COMMAND, LANE_COMMAND
+    # پاسخِ منوی «پاکسازی رسانه» (عدد یا نام دسته) هم مثل فرمان ادمین
+    # از صف عادی جدا می‌ماند؛ claims فقط state درون‌حافظه‌ای را می‌خواند.
+    if event is not None and _looks_like_media_purge_selection(raw):
+        try:
+            from modules.media_purge import service as _media_purge
+            if _media_purge.claims(
+                getattr(event, "chat_id", None), _event_user_id(event), raw
+            ):
+                return PRIORITY_ADMIN, LANE_ADMIN
+        except Exception:
+            pass
     if raw in ("تغییر نام", "نام پیش فرض", "نام پیش‌فرض") or raw.startswith("تغییر نام "):
         return PRIORITY_COMMAND, LANE_COMMAND
     # Owner-configured commands not yet listed above must not fall into the

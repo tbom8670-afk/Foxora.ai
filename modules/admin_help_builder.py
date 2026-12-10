@@ -32,6 +32,7 @@ GROWTH_HELP_TEXT = (
 
 #: نشانهٔ «این ردیف یک بلوکِ آمادهٔ Bold/نقل‌قول است، نه عنوان + دستور».
 READY_BLOCK = object()
+_MEDIA_PURGE_BLOCK = object()
 
 #: ⚠️ ارسال همهٔ نقل‌قول‌های لیست در یک پیام، برخی نقل‌قول‌های آخر را
 #: در سروش‌پلاس بی‌اثر می‌کند. ۶۴ نقل‌قول بین *همان دو پیامِ موجود*
@@ -283,7 +284,15 @@ def _admin_rows():
         ("✂️ نمایش پیام سنجاق شده گروه با دستور", ["پیام سنجاق"]),
         ("🗂  دیدن لیست اینکه ادمین ها چه کسی و چه پیامی را اخراج یا حذف کردند با دستور", ["لاگ مدیریتی"]),
         ("📋 برای دیدن سابقه اخراج شده ها سکوت شده ها و اخطار کاربران (۲۴ ساعت اخیر ) دستور", ["سابقه ها"]),
-        ("🗑 پاکسازی خودکار پیام های گروه با دستور", ["پاکسازی خودکار"]),
+        # 🧹 «پاکسازی رسانه» در همین فهرست و کنار پاکسازی خودکار.
+        # دو دستور در یک نقل‌قول دوسطری‌اند تا سقف ۳۲ نقل‌قول/پیام و دو
+        # تکهٔ راهنما حفظ شود؛ توضیح و دستور رسانه Bold جداگانه دارند.
+        (_MEDIA_PURGE_BLOCK, [
+            "🗑 پاکسازی خودکار پیام های گروه با دستور",
+            "♻️ برای پاکسازی تکی رسانه های گیف، فیلم، عکس، موسیقی، فایل و لینک های گروه دستور",
+            "پاکسازی خودکار",
+            "پاکسازی رسانه",
+        ]),
         # 🕹️ «اختصاصی»: عنوان Bold، دو دستور پشت سر هم داخل **یک** نقل‌قول.
         # 🔐 «پیام زماندار»: همان الگو.
         (READY_BLOCK, [
@@ -402,6 +411,24 @@ def _admin_rows():
     ]
 
     for title, cmds in blocks_after_vip:
+        if title is _MEDIA_PURGE_BLOCK:
+            auto_title, media_title, auto_command, media_command = cmds
+            block_text = "\n".join(cmds)
+            command_text = f"{auto_command}\n{media_command}"
+            commands_offset = _u16(f"{auto_title}\n{media_title}\n")
+            media_command_offset = _u16(
+                f"{auto_title}\n{media_title}\n{auto_command}\n"
+            )
+            rows.append((block_text, [
+                MessageEntityBold(offset=0, length=_u16(auto_title)),
+                MessageEntityBold(offset=_u16(auto_title + "\n"),
+                                  length=_u16(media_title)),
+                MessageEntityBlockquote(offset=commands_offset,
+                                        length=_u16(command_text)),
+                MessageEntityBold(offset=media_command_offset,
+                                  length=_u16(media_command)),
+            ]))
+            continue
         if title is READY_BLOCK:
             add_rich_item(cmds[0], quote_texts=cmds[1])
             continue

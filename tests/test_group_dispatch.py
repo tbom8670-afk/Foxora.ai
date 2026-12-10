@@ -75,6 +75,35 @@ def test_classify_priority():
     check("plain hello is not a link", not looks_like_link("سلام خوبی"))
 
 
+def test_media_purge_and_its_pending_selection_use_admin_lane():
+    print("\n### پاکسازی رسانه و پاسخ منو در صف ادمین")
+    priority, kind = classify_priority("پاکسازی رسانه")
+    check("دستور پاکسازی رسانه admin است",
+          priority == PRIORITY_ADMIN and kind == "admin",
+          f"-> {priority} {kind}")
+
+    from modules.media_purge import service as media_purge
+
+    class Event:
+        chat_id = -987654321
+        sender_id = 31415
+
+    media_purge._remember(Event.chat_id, Event.sender_id)
+    try:
+        priority, kind = classify_priority("۲", Event())
+        check("پاسخ عددی منوی رسانه admin است",
+              priority == PRIORITY_ADMIN and kind == "admin",
+              f"-> {priority} {kind}")
+        check("انتخاب نام دسته هم claim می‌شود",
+              media_purge.claims(Event.chat_id, Event.sender_id, "گیف ها"))
+        check("پاسخ شمارهٔ پنج هم در صف ادمین می‌ماند",
+              classify_priority("۵", Event())[0] == PRIORITY_ADMIN)
+        check("گزینهٔ لینک‌ها claim می‌شود",
+              media_purge.claims(Event.chat_id, Event.sender_id, "لینک ها"))
+    finally:
+        media_purge.reset_all(Event.chat_id)
+
+
 def test_groups_are_isolated():
     print("\n### گروه شلوغ گروه دیگر را بند نمی‌کند")
 
@@ -410,6 +439,7 @@ def test_gif_uses_per_chat_delete_queue():
 
 def main():
     test_classify_priority()
+    test_media_purge_and_its_pending_selection_use_admin_lane()
     test_groups_are_isolated()
     test_admin_runs_while_normal_held()
     test_user_command_has_own_lane()
