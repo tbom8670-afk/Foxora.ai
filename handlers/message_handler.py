@@ -5027,6 +5027,28 @@ async def handle_new_message(bot, event):
                         bot, event, chat_id, call_actor, call_text):
                     return
 
+        # ♻️ انتقال مالکِ ثبت‌شدهٔ همین گروه؛ مستقل از مالک سراسری. این مسیر
+        # باید پیش از workflowهایی باشد که «تایید/انصراف» را مصرف می‌کنند.
+        if not getattr(event, "is_private", False) and message_text:
+            from modules import owner_transfer as _owner_transfer
+            _transfer_actor = (getattr(event, "sender_id", None)
+                               or getattr(getattr(event, "sender", None), "id", None))
+            try:
+                if await _owner_transfer.handle(
+                        bot, event, chat_id, _transfer_actor, message_text):
+                    return
+            except Exception as _transfer_error:
+                bot.logger.log_error(
+                    "REGISTERED OWNER TRANSFER FAILED "
+                    f"chat_id={chat_id} user_id={_transfer_actor} "
+                    f"error={_transfer_error!r}"
+                )
+                _normalized_transfer_text = normalize_command(message_text)
+                if (_normalized_transfer_text == _owner_transfer.TRANSFER_COMMAND
+                        or _owner_transfer.is_awaiting(chat_id, _transfer_actor)):
+                    await event.reply("❌ عملیات مالکیت انجام نشد؛ لطفاً بعداً دوباره تلاش کنید.")
+                    return
+
         # 🧻 Reset only bot-registered admins (never native Soroush roles).
         # Handle owner selections before other workflows can consume «تایید».
         if not getattr(event, "is_private", False):

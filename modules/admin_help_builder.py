@@ -643,6 +643,11 @@ def build_section_messages(section_no, max_quotes=MAX_QUOTES_PER_MESSAGE,
     body = [(text, entities)
             for section, text, entities in _rows_with_sections()
             if section == section_no]
+    if section_no == 7:
+        body.extend([
+            _row("برای انتقال مالکیت ربات به فرد دیگه بنویسید",
+                 ["انتقال مالکیت"], bold_cmds=True, quote=True),
+        ])
     if not body:
         raise AssertionError(f"admin section {section_no} is empty")
     option, description = ADMIN_MENU_OPTIONS[section_no - 1]
