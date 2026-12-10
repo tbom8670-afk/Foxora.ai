@@ -375,6 +375,35 @@ def test_persistent_read_failure_reports_error():
     assert not core.is_running(-912)
 
 
+def test_pages_without_matches_advance_and_later_pages_still_delete():
+    """یک صفحهٔ کاملاً بدون مچ نباید عملیات را تمام کند."""
+
+    async def scenario():
+        messages = []
+        for message_id in range(1, 151):
+            if message_id > 50:
+                # صفحه‌های جدیدتر (۱۵۰ تا ۵۱) هیچ موسیقی‌ای ندارند
+                messages.append(
+                    FakeMessage(message_id, audio=None, entities=[]))
+            else:
+                messages.append(FakeMessage(message_id))
+        client = FakeClient(messages, total=len(messages))
+        bot = FakeBot(client)
+        result = await core.run(bot, -914, "music", logger=bot.logger)
+        return client, bot, result
+
+    client, bot, result = asyncio.run(scenario())
+    assert result["reason"] is None
+    assert result["scanned"] == 150
+    assert result["identified"] == 50
+    assert result["deleted"] == 50
+    assert set(client.deleted_ids) == set(range(1, 51))
+    offsets = [kwargs.get("offset_id", 0)
+               for _entity, kwargs in client.iter_calls]
+    assert offsets == [0, 51, 1]
+    assert not core.is_running(-914)
+
+
 def test_delete_waits_out_flood_and_finishes():
     class FloodOnceClient(FakeClient):
         def __init__(self, *args, **kwargs):
@@ -682,6 +711,7 @@ if __name__ == "__main__":
         test_link_purge_walks_history_and_deletes_every_match,
         test_scan_resumes_after_transient_read_error,
         test_persistent_read_failure_reports_error,
+        test_pages_without_matches_advance_and_later_pages_still_delete,
         test_delete_waits_out_flood_and_finishes,
         test_client_side_matcher_covers_each_category,
         test_unauthorized_command_is_denied_before_menu_or_scan,

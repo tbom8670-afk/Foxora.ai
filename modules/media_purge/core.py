@@ -444,14 +444,17 @@ async def _produce_history(bot, chat_id, category, queue, state,
         oldest = None
         for message in page:
             state["scanned"] += 1
+            # مرز صفحهٔ بعد از «همهٔ» پیام‌های همین صفحه محاسبه می‌شود، حتی
+            # اگر هیچ‌کدام به دستهٔ انتخاب‌شده مربوط نباشند؛ وگرنه یک صفحهٔ
+            # کاملاً بدون مچ، کل عملیات را به‌اشتباه تمام می‌کرد.
+            message_id = _message_id(message)
+            if message_id is not None:
+                oldest = (message_id if oldest is None
+                          else min(oldest, message_id))
             if not message_matches(message, category):
                 continue
             state["identified"] += 1
-            message_id = _message_id(message)
-            if message_id is None:
-                continue
-            oldest = message_id if oldest is None else min(oldest, message_id)
-            if message_id not in protected_ids:
+            if message_id and message_id not in protected_ids:
                 batch.append(message_id)
 
         if batch:
