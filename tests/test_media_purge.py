@@ -37,11 +37,24 @@ class FakeLogger:
         self.errors.append(value)
 
 
+class MessageEntityUrl:
+    """نام کلاس باید «Url» باشد تا تشخیص لینکِ سمت کلاینت آن را ببیند."""
+
+
 class FakeMessage:
-    def __init__(self, message_id, text=""):
+    def __init__(self, message_id, text="", **media):
         self.id = message_id
         self.message = text
         self.edits = []
+        # پیش‌فرض: پیام برای هر دسته‌ای «مچ» محسوب شود (همان رفتار فیلترِ
+        # بی‌اعتنا به دسته در fakeهای قبلی)؛ با کلید اختیاری می‌توان رسانهٔ
+        # خاصی را برای تست‌های تشخیص سمت کلاینت تغییر داد.
+        self.document = media.get("document", object())
+        self.gif = media.get("gif", object())
+        self.audio = media.get("audio", object())
+        self.photo = media.get("photo", object())
+        self.video = media.get("video", object())
+        self.entities = media.get("entities", [MessageEntityUrl()])
 
 
 class FakeIterator:
@@ -81,9 +94,18 @@ class FakeClient:
 
     def iter_messages(self, entity, **kwargs):
         self.iter_calls.append((entity, dict(kwargs)))
-        # A positive server total is exposed like SPlusthon's request iterator.
+        # صفحه‌بندی واقعی: هر فراخوانی فقط پیام‌های کوچک‌تر از offset_id را
+        # با حداکثر limit و ترتیب نزولی برمی‌گرداند.
+        offset = kwargs.get("offset_id") or 0
+        limit = kwargs.get("limit")
+        if limit is None:
+            limit = len(self.messages)
+        page = [message for message in self.messages
+                if offset == 0 or (message.id or 0) < offset]
+        page.sort(key=lambda message: message.id or 0, reverse=True)
+        page = page[:limit]
         gate = self.gates.get(entity)
-        return FakeIterator(self.messages, total=self.total, gate=gate)
+        return FakeIterator(page, total=self.total, gate=gate)
 
     async def get_messages(self, *args, **kwargs):
         self.get_calls += 1
@@ -213,7 +235,7 @@ def test_media_command_and_pending_choice_are_high_priority():
         service.reset_all(Event.chat_id)
 
 
-def test_pipeline_uses_filtered_iterator_and_its_own_batch_queue():
+def test_pipeline_pages_history_with_own_boundaries_and_batch_queue():
     async def scenario():
         messages = [FakeMessage(message_id) for message_id in range(1, 251)]
         client = FakeClient(messages, total=250, delete_delay=0.01)
@@ -224,10 +246,17 @@ def test_pipeline_uses_filtered_iterator_and_its_own_batch_queue():
             bot, -303, status_message, texts.category_for_key("files"),
             initial, logger=bot.logger,
         )
-        result = await core.run(
-            bot, -303, "files", status=status, logger=bot.logger,
-            protect_ids=(1, 9999),
-        )
+        # بدون مکث بین صفحه‌ها، دسته‌ها پشتِ سر هم آماده می‌شوند تا همزمانی
+        # چهار کارگر حذف (max_active_deletes) قابل بررسی باشد.
+        old_wait = core.READ_WAIT_TIME
+        core.READ_WAIT_TIME = 0
+        try:
+            result = await core.run(
+                bot, -303, "files", status=status, logger=bot.logger,
+                protect_ids=(1, 9999),
+            )
+        finally:
+            core.READ_WAIT_TIME = old_wait
         return client, status_message, result
 
     client, status_message, result = asyncio.run(scenario())
@@ -236,13 +265,15 @@ def test_pipeline_uses_filtered_iterator_and_its_own_batch_queue():
     assert result["identified"] == 250
     assert result["filter"] == "InputMessagesFilterDocument"
     assert client.get_calls == 0
-    assert len(client.iter_calls) == 1
-    entity, kwargs = client.iter_calls[0]
-    assert entity == -303
-    assert kwargs["limit"] is None
-    assert kwargs["filter"].__name__ == "InputMessagesFilterDocument"
-    assert kwargs["wait_time"] == core.READ_WAIT_TIME
-    assert "search" not in kwargs
+    # صفحه‌بندی دستی: سه صفحه (۱۰۰+۱۰۰+۵۰) و یک درخواست خالی برای پایان
+    offsets = [kwargs.get("offset_id", 0)
+               for _entity, kwargs in client.iter_calls]
+    assert offsets == [0, 151, 51, 1]
+    for entity, kwargs in client.iter_calls:
+        assert entity == -303
+        assert kwargs["limit"] == core.BATCH_SIZE
+        assert "filter" not in kwargs
+        assert "search" not in kwargs
     assert all(0 < len(ids) <= core.BATCH_SIZE
                for _entity, ids in client.delete_calls)
     assert len(client.delete_calls) == 3
@@ -260,7 +291,7 @@ def test_pipeline_uses_filtered_iterator_and_its_own_batch_queue():
     assert not core.is_running(-303)
 
 
-def test_link_purge_uses_url_filter_and_deletes_every_match():
+def test_link_purge_walks_history_and_deletes_every_match():
     async def scenario():
         messages = [FakeMessage(message_id) for message_id in range(41, 47)]
         client = FakeClient(messages, total=len(messages))
@@ -274,86 +305,104 @@ def test_link_purge_uses_url_filter_and_deletes_every_match():
     assert result["identified"] == 6
     assert result["filter"] == "InputMessagesFilterUrl"
     assert client.get_calls == 0
-    assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterUrl"
-    assert "search" not in client.iter_calls[0][1]
+    offsets = [kwargs.get("offset_id", 0)
+               for _entity, kwargs in client.iter_calls]
+    assert offsets == [0, 41]
+    for _entity, kwargs in client.iter_calls:
+        assert kwargs["limit"] == core.BATCH_SIZE
+        assert "filter" not in kwargs
+        assert "search" not in kwargs
     assert set(client.deleted_ids) == set(range(41, 47))
 
 
-class FilterBlindClient(FakeClient):
-    """سرور فیلتر را نادیده می‌گیرد و فقط پیمایش عادی تاریخچه جواب می‌دهد."""
+class FloodWaitError(Exception):
+    """شبیه‌سازی خطای طوفان سروش‌پلاس برای تست."""
 
-    def iter_messages(self, entity, **kwargs):
-        self.iter_calls.append((entity, dict(kwargs)))
-        if kwargs.get("filter") is not None:
-            return FakeIterator([], total=0)
-        return FakeIterator(self.messages, total=self.total)
+    def __init__(self, seconds):
+        super().__init__(f"FLOOD_WAIT_{seconds}")
+        self.seconds = seconds
 
 
-class BrokenFilterClient(FakeClient):
-    """درخواست فیلتر سمت‌سرور همان اول با خطا می‌شکند."""
+def test_scan_resumes_after_transient_read_error():
+    class FlakyClient(FakeClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.read_failures_left = 1
 
-    def iter_messages(self, entity, **kwargs):
-        self.iter_calls.append((entity, dict(kwargs)))
-        if kwargs.get("filter") is not None:
-            raise RuntimeError("RPC_CALL_FAIL")
-        return FakeIterator(self.messages, total=self.total)
+        def iter_messages(self, entity, **kwargs):
+            self.iter_calls.append((entity, dict(kwargs)))
+            if self.read_failures_left > 0:
+                self.read_failures_left -= 1
+                raise FloodWaitError(0.05)
+            return super().iter_messages(entity, **kwargs)
 
-
-def test_empty_filtered_scan_falls_back_to_history_and_deletes_plain_links():
     async def scenario():
-        messages = [
-            FakeMessage(11, "چالش روباه https://shirakat.foxaiemad.workers.dev"),
-            FakeMessage(12, "متن معمولی بدون هیچ آدرسی"),
-            FakeMessage(13, "لینک دوم www.example.com/path"),
-        ]
-        client = FilterBlindClient(messages, total=len(messages))
+        messages = [FakeMessage(message_id) for message_id in range(1, 6)]
+        client = FlakyClient(messages, total=len(messages))
         bot = FakeBot(client)
-        result = await core.run(bot, -909, "links", logger=bot.logger)
+        result = await core.run(bot, -911, "gifs", logger=bot.logger)
         return client, bot, result
 
     client, bot, result = asyncio.run(scenario())
     assert result["reason"] is None
-    assert result["fallback"] is True
-    assert result["deleted"] == 2
-    assert result["identified"] == 2
-    assert set(client.deleted_ids) == {11, 13}
-    assert client.get_calls == 0
-    # اول فیلتر سمت‌سرور، بعد پیمایش تاریخچه بدون فیلتر
-    assert len(client.iter_calls) == 2
-    assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterUrl"
-    assert "filter" not in client.iter_calls[1][1]
-    assert client.iter_calls[1][1]["limit"] is None
-    assert client.iter_calls[1][1]["wait_time"] == core.READ_WAIT_TIME
-    assert any("MEDIA PURGE HISTORY FALLBACK STARTED" in line
-               for line in bot.logger.infos)
-    assert any("MEDIA PURGE HISTORY SCAN FINISHED" in line
-               for line in bot.logger.infos)
-    assert not core.is_running(-909)
-
-
-def test_filter_error_falls_back_to_history_scan():
-    async def scenario():
-        messages = [
-            FakeMessage(21, "پیوند https://example.org/a"),
-            FakeMessage(22, "بدون لینک"),
-        ]
-        client = BrokenFilterClient(messages, total=len(messages))
-        bot = FakeBot(client)
-        result = await core.run(bot, -910, "links", logger=bot.logger)
-        return client, bot, result
-
-    client, bot, result = asyncio.run(scenario())
-    assert result["reason"] is None
-    assert result["fallback"] is True
-    assert result["deleted"] == 1
-    assert client.deleted_ids == [21]
-    assert len(client.iter_calls) == 2
-    assert client.get_calls == 0
-    assert any("MEDIA PURGE FILTER SCAN FAILED" in line
+    assert result["deleted"] == 5
+    assert set(client.deleted_ids) == {1, 2, 3, 4, 5}
+    assert any("MEDIA PURGE SCAN RETRY" in line
                for line in bot.logger.errors)
-    assert any("MEDIA PURGE HISTORY FALLBACK STARTED" in line
-               and "cause=filter_error" in line
-               for line in bot.logger.infos)
+    assert not core.is_running(-911)
+
+
+def test_persistent_read_failure_reports_error():
+    class DeadClient(FakeClient):
+        def iter_messages(self, entity, **kwargs):
+            self.iter_calls.append((entity, dict(kwargs)))
+            raise FloodWaitError(0.01)
+
+    async def scenario():
+        client = DeadClient([FakeMessage(1)], total=1)
+        bot = FakeBot(client)
+        result = await core.run(bot, -912, "files", logger=bot.logger)
+        return client, bot, result
+
+    client, bot, result = asyncio.run(scenario())
+    assert result["reason"] == "read_error:FloodWaitError"
+    assert result["deleted"] == 0
+    assert len(client.iter_calls) == core.READ_RESUME_MAX
+    assert any("MEDIA PURGE SCAN RETRY" in line
+               for line in bot.logger.errors)
+    assert any("MEDIA PURGE SCAN FAILED" in line
+               for line in bot.logger.errors)
+    assert not core.is_running(-912)
+
+
+def test_delete_waits_out_flood_and_finishes():
+    class FloodOnceClient(FakeClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.floods_left = 2
+
+        async def delete_messages(self, entity, ids):
+            if self.floods_left > 0:
+                self.floods_left -= 1
+                raise FloodWaitError(0.05)
+            return await super().delete_messages(entity, ids)
+
+    async def scenario():
+        client = FloodOnceClient(
+            [FakeMessage(message_id) for message_id in range(1, 4)],
+            total=3,
+        )
+        bot = FakeBot(client)
+        result = await core.run(bot, -913, "media", logger=bot.logger)
+        return client, bot, result
+
+    client, bot, result = asyncio.run(scenario())
+    assert result["reason"] is None
+    assert result["deleted"] == 3
+    assert result["failed"] == 0
+    assert set(client.deleted_ids) == {1, 2, 3}
+    assert any("MEDIA PURGE DELETE RPC ERROR" in line
+               for line in bot.logger.errors)
 
 
 def test_client_side_matcher_covers_each_category():
@@ -557,7 +606,10 @@ def test_fifth_menu_option_starts_link_purge_and_finishes_in_same_message():
     client, result, final_text, quote = asyncio.run(scenario())
     assert result["deleted"] == 3
     assert result["filter"] == "InputMessagesFilterUrl"
-    assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterUrl"
+    assert [kwargs.get("offset_id", 0)
+            for _entity, kwargs in client.iter_calls] == [0, 1]
+    for _entity, kwargs in client.iter_calls:
+        assert "filter" not in kwargs
     assert _slice_u16(final_text, quote) == "پاکسازی رسانهٔ لینک ها انجام شد"
 
 
@@ -567,6 +619,8 @@ def test_command_flow_sends_menu_then_edits_one_status_message():
         service.start_allowed = lambda *args, **kwargs: True
         service.reset_all()
         core.reset_all()
+        old_wait = core.READ_WAIT_TIME
+        core.READ_WAIT_TIME = 0
         try:
             client = FakeClient(
                 [FakeMessage(message_id) for message_id in range(1, 121)],
@@ -603,11 +657,16 @@ def test_command_flow_sends_menu_then_edits_one_status_message():
                          if isinstance(entity, MessageEntityBlockquote))
             assert _slice_u16(final_text, quote) == "پاکسازی رسانهٔ گیف ها انجام شد"
             assert result["deleted"] == 120
-            assert client.iter_calls[0][1]["filter"].__name__ == "InputMessagesFilterGif"
+            assert [kwargs.get("offset_id", 0)
+                    for _entity, kwargs in client.iter_calls] == [0, 21, 1]
+            for _entity, kwargs in client.iter_calls:
+                assert kwargs["limit"] == core.BATCH_SIZE
+                assert "filter" not in kwargs
             assert client.get_calls == 0
             assert not core.is_running(choice.chat_id)
         finally:
             service.start_allowed = old_allowed
+            core.READ_WAIT_TIME = old_wait
             service.reset_all()
             core.reset_all()
 
@@ -619,10 +678,11 @@ if __name__ == "__main__":
         test_menu_and_status_use_real_utf16_entities,
         test_category_aliases_and_server_filters,
         test_media_command_and_pending_choice_are_high_priority,
-        test_pipeline_uses_filtered_iterator_and_its_own_batch_queue,
-        test_link_purge_uses_url_filter_and_deletes_every_match,
-        test_empty_filtered_scan_falls_back_to_history_and_deletes_plain_links,
-        test_filter_error_falls_back_to_history_scan,
+        test_pipeline_pages_history_with_own_boundaries_and_batch_queue,
+        test_link_purge_walks_history_and_deletes_every_match,
+        test_scan_resumes_after_transient_read_error,
+        test_persistent_read_failure_reports_error,
+        test_delete_waits_out_flood_and_finishes,
         test_client_side_matcher_covers_each_category,
         test_unauthorized_command_is_denied_before_menu_or_scan,
         test_progress_is_edited_during_slow_deletes,

@@ -5496,8 +5496,8 @@ async def handle_new_message(bot, event):
 
         # ===== ♻️ مسیر مستقل «پاکسازی رسانه» =====
         # منو و پاسخ انتخاب فقط برای مالک/ادمین ثبت‌شده؛ حذف رسانه‌ها در
-        # modules/media_purge صف و وضعیت زندهٔ خودش را دارد و از فیلترِ
-        # سمت‌سرورِ نوع رسانه استفاده می‌کند، نه صف پاکسازی‌های موجود.
+        # modules/media_purge صف و وضعیت زندهٔ خودش را دارد و تاریخچه را با
+        # تشخیصِ سمت کلاینت تا انتها پیمایش می‌کند، نه صف پاکسازی‌های موجود.
         if not event.is_private:
             try:
                 from modules.media_purge import service as _media_purge

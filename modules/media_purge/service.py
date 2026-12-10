@@ -200,6 +200,9 @@ class LiveStatus:
         self.last_text = text
         self.last_at = now
         self.edits += 1
+        # یک ویرایش موفق، شمارندهٔ خطا را صفر می‌کند تا چند خطای پراکنده در
+        # عملیات‌های طولانی، تیکر وضعیت را برای همیشه از کار نیندازد.
+        self.failures = 0
         return True
 
 

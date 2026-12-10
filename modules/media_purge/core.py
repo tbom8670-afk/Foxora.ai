@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""هستهٔ مستقلِ «پاکسازی رسانه» با اسکنِ فیلترشده و صفِ حذفِ خودش.
+"""هستهٔ مستقلِ «پاکسازی رسانه» با پیمایشِ صفحه‌ایِ تاریخچه و صفِ حذفِ خودش.
 
-در SPlusthon، ``iter_messages(..., filter=...)`` به‌جای ``getHistory`` از
-درخواستِ سمت‌سرورِ ``messages.SearchRequest`` با ``q=''`` و فیلترِ رسانه یا URL
-استفاده می‌کند. اگر آن فیلتر چیزی برنگرداند یا شکست بخورد، برای همان یک بار
-پیمایشِ تاریخچه با تشخیصِ سمت کلاینت ادامه می‌یابد تا پاکسازی واقعاً انجام
-شود؛ جست‌وجوی متنیِ سمت‌سرور همچنان انجام نمی‌شود.
+در SPlusthon، ``iter_messages`` به‌ازای هر صفحه یک ``GetHistory`` می‌زند؛ این
+ماژول خودش صفحه‌بندی را با ``offset_id`` کنترل می‌کند (هر صفحه حدکثر
+``BATCH_SIZE`` پیام از نوترین به قدیمی‌ترین) و هر پیام را سمت کلاینت با
+:func:`message_matches` بررسی می‌کند. بنابراین پیمایش تا «آخرِ تاریخچه»
+ادامه می‌یابد، به ایندکس جست‌وجوی سرور وابسته نیست و خطای موقت
+(FloodWait/timeout) با انتظار صبورانه و ادامه از همان صفحه مدیریت می‌شود؛
+هیچ جست‌وجوی متنی‌ای انجام نمی‌شود.
 """
 from __future__ import annotations
 
@@ -59,7 +61,13 @@ READ_RPC_TIMEOUT = 75.0
 DELETE_RPC_TIMEOUT = 75.0
 STATUS_RPC_TIMEOUT = 15.0
 MAX_RETRY = 3
-FLOOD_MAX_WAIT = 60.0
+# طوفان‌های طولانی به‌جای شکستِ فوری، با انتظار صبورانه مدیریت می‌شوند.
+FLOOD_MAX_WAIT = 600.0
+FLOOD_TOTAL_BUDGET = 1800.0
+FLOOD_MAX_ATTEMPTS = 20
+# اگر صفحه‌خوانیِ تاریخچه پشت سر هم شکست بخورد، عملیات با خطا تمام می‌شود.
+READ_RESUME_MAX = 30
+READ_RETRY_CAP = 60.0
 STATUS_INTERVAL = 2.0
 MAX_STATUS_FAILURES = 3
 
@@ -112,7 +120,6 @@ def reserve(chat_id, category):
         "started_at": time.monotonic(),
         "scanned": 0,
         "identified": 0,
-        "server_total": None,
         "queued": 0,
         "inflight": 0,
         "deleted": 0,
@@ -237,7 +244,10 @@ async def _delete_once(bot, chat_id, ids):
 
 async def _delete_with_retry(bot, chat_id, ids, *, logger=None):
     last_error = None
-    for attempt in range(1, MAX_RETRY + 1):
+    attempt = 0
+    flood_spent = 0.0
+    flood_attempts = 0
+    while True:
         try:
             await _delete_once(bot, chat_id, ids)
             return True, None
@@ -247,14 +257,21 @@ async def _delete_with_retry(bot, chat_id, ids, *, logger=None):
             last_error = error
             _log(logger, "log_error",
                  "MEDIA PURGE DELETE RPC ERROR "
-                 f"chat_id={chat_id} count={len(ids)} attempt={attempt} "
+                 f"chat_id={chat_id} count={len(ids)} attempt={attempt + 1} "
                  f"error={error!r}")
             wait = flood_seconds(error)
             if wait is not None:
-                if wait <= FLOOD_MAX_WAIT and attempt < MAX_RETRY:
+                # طوفان با انتظار صبورانه تمام می‌شود؛ تا سقف هر انتظار و
+                # بودجهٔ کلِ این دسته، بدون مصرف کردن سهم تلاش‌های معمولی.
+                flood_attempts += 1
+                if (wait <= FLOOD_MAX_WAIT
+                        and flood_spent + wait <= FLOOD_TOTAL_BUDGET
+                        and flood_attempts <= FLOOD_MAX_ATTEMPTS):
+                    flood_spent += wait
                     await asyncio.sleep(wait + 0.5)
                     continue
                 return False, error
+            attempt += 1
             if _is_transient(error) and attempt < MAX_RETRY:
                 await asyncio.sleep(min(2.0, 0.25 * (2 ** (attempt - 1))))
                 continue
@@ -359,115 +376,104 @@ async def _enqueue_batch(queue, state, batch):
     state["queued"] += len(payload)
 
 
-async def _produce_filtered(bot, chat_id, category, queue, state,
-                            protected_ids, logger):
-    """نتیجهٔ فیلترِ سمت‌سرور را دسته‌بندی و در صفِ اختصاصی می‌گذارد."""
-    peer = _peer(bot, chat_id)
+async def _fetch_page(bot, peer, offset_id):
+    """یک صفحهٔ حداکثر ``BATCH_SIZE`` پیام از تاریخچه؛ صفحه‌بندی دستی.
+
+    خودِ splusthon برای تشخیص «پایان» به ``isinstance(result, messages.Messages)``
+    تکیه دارد که روی سروش‌پلاس قابل اتکا نیست و اسکن را زودتر از موعد تمام
+    می‌کند؛ اینجا هر صفحه فقط یک بار خوانده می‌شود و مرز صفحهٔ بعد را خودمان
+    از کوچک‌ترین شناسهٔ همان صفحه می‌سازیم.
+    """
     iterator = bot.client.iter_messages(
         peer,
-        limit=None,
-        filter=filter_for(category),
-        wait_time=READ_WAIT_TIME,
+        limit=BATCH_SIZE,
+        offset_id=offset_id,
     )
-    iterator = iterator.__aiter__()
-    batch = []
-
-    async def _next_message():
-        return await asyncio.wait_for(iterator.__anext__(),
-                                      timeout=READ_RPC_TIMEOUT)
-
-    try:
-        while True:
-            try:
-                message = await _next_message()
-            except StopAsyncIteration:
-                break
-
-            raw_total = getattr(iterator, "total", None)
-            if raw_total is not None:
-                try:
-                    state["server_total"] = max(0, int(raw_total))
-                except (TypeError, ValueError):
-                    pass
-
-            state["scanned"] += 1
-            server_total = state.get("server_total")
-            state["identified"] = max(
-                state["scanned"], server_total or 0)
-
-            message_id = _message_id(message)
-            if message_id and message_id not in protected_ids:
-                batch.append(message_id)
-                if len(batch) >= BATCH_SIZE:
-                    await _enqueue_batch(queue, state, batch)
-                    batch = []
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # اگر خواندن در میانهٔ دسته شکست خورد، آنچه از فیلتر دریافت شده
-        # همچنان حذف می‌شود و خطای خواندن در نتیجه/لاگ گزارش خواهد شد.
-        if batch:
-            await _enqueue_batch(queue, state, batch)
-        raise
-    else:
-        if batch:
-            await _enqueue_batch(queue, state, batch)
-
-    _log(logger, "log_info",
-         "MEDIA PURGE FILTER SCAN FINISHED "
-         f"chat_id={chat_id} category={category.key} "
-         f"scanned={state['scanned']} identified={state['identified']} "
-         f"filter={filter_for(category).__name__}")
+    page = []
+    while len(page) < BATCH_SIZE:
+        try:
+            page.append(await asyncio.wait_for(iterator.__anext__(),
+                                               timeout=READ_RPC_TIMEOUT))
+        except StopAsyncIteration:
+            break
+    return page
 
 
 async def _produce_history(bot, chat_id, category, queue, state,
                            protected_ids, logger):
-    """پیمایش تاریخچه با تشخیص سمت کلاینت؛ فقط وقتی فیلتر سمت‌سرور چیزی نیاورد.
+    """پیمایش کامل تاریخچه تا آخر، با ادامه بعد از خطای موقت.
 
-    ``iter_messages`` بدون ``filter`` (یعنی ``GetHistory``) صدا زده می‌شود و هر
-    پیام با :func:`message_matches` بررسی می‌شود؛ هیچ جست‌وجوی متنی‌ای در کار
-    نیست و شناسه‌های محافظت‌شده حذف نمی‌شوند.
+    هر پیام با :func:`message_matches` (تشخیص سمت کلاینت) بررسی می‌شود و
+    شناسه‌های محافظت‌شده حذف نمی‌شوند. خطای موقت (FloodWait/timeout/اتصال)
+    با انتظار و تلاش دوباره از «همان صفحه» ادامه می‌یابد تا هیچ پیامی جا
+    نماند؛ فقط بعد از ``READ_RESUME_MAX`` شکست پیاپی عملیات با خطا تمام
+    می‌شود تا حلقهٔ بی‌نهایت پیش نیاید.
     """
     peer = _peer(bot, chat_id)
-    iterator = bot.client.iter_messages(
-        peer,
-        limit=None,
-        wait_time=READ_WAIT_TIME,
-    )
-    iterator = iterator.__aiter__()
-    batch = []
+    offset_id = 0
+    failures = 0
 
-    async def _next_message():
-        return await asyncio.wait_for(iterator.__anext__(),
-                                      timeout=READ_RPC_TIMEOUT)
+    while True:
+        try:
+            page = await _fetch_page(bot, peer, offset_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failures += 1
+            if failures >= READ_RESUME_MAX:
+                _log(logger, "log_error",
+                     "MEDIA PURGE SCAN FAILED "
+                     f"chat_id={chat_id} category={category.key} "
+                     f"failures={failures} error={error!r}")
+                raise
+            wait = flood_seconds(error)
+            if wait is None:
+                wait = min(READ_RETRY_CAP, 1.0 * (2 ** (failures - 1)))
+            _log(logger, "log_error",
+                 "MEDIA PURGE SCAN RETRY "
+                 f"chat_id={chat_id} category={category.key} "
+                 f"attempt={failures} wait={wait:.1f}s error={error!r}")
+            await asyncio.sleep(wait)
+            continue
 
-    try:
-        while True:
-            try:
-                message = await _next_message()
-            except StopAsyncIteration:
-                break
+        if not page:
+            break
 
+        failures = 0
+        batch = []
+        oldest = None
+        for message in page:
             state["scanned"] += 1
             if not message_matches(message, category):
                 continue
             state["identified"] += 1
-
             message_id = _message_id(message)
-            if message_id and message_id not in protected_ids:
+            if message_id is None:
+                continue
+            oldest = message_id if oldest is None else min(oldest, message_id)
+            if message_id not in protected_ids:
                 batch.append(message_id)
-                if len(batch) >= BATCH_SIZE:
-                    await _enqueue_batch(queue, state, batch)
-                    batch = []
-    except asyncio.CancelledError:
-        raise
-    except Exception:
+
         if batch:
             await _enqueue_batch(queue, state, batch)
-        raise
-    else:
-        if batch:
-            await _enqueue_batch(queue, state, batch)
+
+        if oldest is None:
+            _log(logger, "log_error",
+                 "MEDIA PURGE SCAN STALLED "
+                 f"chat_id={chat_id} category={category.key} "
+                 "page had no usable message ids")
+            raise RuntimeError("MEDIA_PURGE_SCAN_STALLED")
+        if offset_id and oldest >= offset_id:
+            # سرور مرز صفحه را رعایت نکرد؛ بدون این بررسی حلقهٔ بی‌نهایت
+            # همان یک صفحه را تکرار می‌کرد.
+            _log(logger, "log_error",
+                 "MEDIA PURGE SCAN STALLED "
+                 f"chat_id={chat_id} category={category.key} "
+                 f"offset_id={offset_id} oldest={oldest}")
+            raise RuntimeError("MEDIA_PURGE_SCAN_STALLED")
+
+        offset_id = oldest
+        await asyncio.sleep(READ_WAIT_TIME)
 
     _log(logger, "log_info",
          "MEDIA PURGE HISTORY SCAN FINISHED "
@@ -523,11 +529,9 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
               protect_ids=(), state=None, clock=time.monotonic):
     """پاکسازی یک دسته با producer، صفِ محدود و چهار کارگرِ مستقل.
 
-    ``iter_messages`` همیشه با فیلتر نوع رسانه/URL صدا زده می‌شود و هیچ‌گاه
-    ``get_messages`` یا ``search=...`` برای پیمایش پیام‌های عادی استفاده
-    نمی‌شود؛ فقط وقتی فیلتر سمت‌سرور چیزی برنگرداند، یک پیمایشِ تاریخچه با
-    تشخیصِ سمت کلاینت جایگزین می‌شود. دسته‌های مختلف و گروه‌های دیگر
-    state/queue مستقل دارند.
+    تاریخچه با صفحه‌بندی دستی تا «آخر» پیمایش می‌شود و هر پیام سمت کلاینت
+    با ``message_matches`` تشخیص داده می‌شود؛ خطای موقت از همان صفحه ادامه
+    می‌یابد. دسته‌های مختلف و گروه‌های دیگر state/queue مستقل دارند.
     """
     category = texts.category_for_key(category)
     if category is None:
@@ -569,13 +573,12 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
         )
 
     producer = asyncio.create_task(
-        _produce_filtered(bot, chat_id, category, queue, state,
-                          protected, logger),
+        _produce_history(bot, chat_id, category, queue, state,
+                         protected, logger),
         name=f"media-purge-scan:{_key(chat_id)}",
     )
     reason = None
     cancelled = False
-    scan_error = None
     try:
         try:
             await producer
@@ -583,42 +586,10 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
             cancelled = True
             reason = "cancelled"
         except Exception as error:
-            scan_error = error
+            reason = f"read_error:{error.__class__.__name__}"
             _log(logger, "log_error",
-                 "MEDIA PURGE FILTER SCAN FAILED "
+                 "MEDIA PURGE SCAN FAILED "
                  f"chat_id={chat_id} category={category.key} error={error!r}")
-
-        # فیلتر سمت‌سرور چیزی برنگرداند (یا همان اول شکست خورد)؛ پیمایشِ
-        # تاریخچه با تشخیصِ سمت کلاینت ادامه می‌یابد تا پاکسازی واقعاً انجام
-        # شود. تا این لحظه هیچ شناسه‌ای در صف نرفته، پس تکراری پیش نمی‌آید.
-        if not cancelled and not state["scanned"]:
-            _log(
-                logger, "log_info",
-                "MEDIA PURGE HISTORY FALLBACK STARTED "
-                f"chat_id={chat_id} category={category.key} "
-                f"cause={'filter_error' if scan_error is not None else 'empty_filter'}",
-            )
-            state["fallback"] = True
-            fallback = asyncio.create_task(
-                _produce_history(bot, chat_id, category, queue, state,
-                                 protected, logger),
-                name=f"media-purge-history:{_key(chat_id)}",
-            )
-            try:
-                await fallback
-                scan_error = None
-            except asyncio.CancelledError:
-                cancelled = True
-                reason = "cancelled"
-                fallback.cancel()
-            except Exception as error:
-                scan_error = error
-                _log(logger, "log_error",
-                     "MEDIA PURGE HISTORY FALLBACK FAILED "
-                     f"chat_id={chat_id} category={category.key} error={error!r}")
-
-        if scan_error is not None and reason is None:
-            reason = f"read_error:{scan_error.__class__.__name__}"
 
         if cancelled:
             producer.cancel()
@@ -711,7 +682,6 @@ async def run(bot, chat_id, category, *, status=None, logger=None,
             "elapsed": elapsed,
             "category": category.key,
             "filter": filter_for(category).__name__,
-            "fallback": bool(state.get("fallback")),
         }
         _log(logger, "log_info",
              "MEDIA PURGE FINISHED "
