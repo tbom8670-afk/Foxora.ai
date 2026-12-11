@@ -1,7 +1,6 @@
-# SPlusthon - کتابخانه اصلی برای یوزر-بات سروش پلاس (فورک Telethon)
-# نصب مستقیم از گیت‌هاب اگر نسخه pip قدیمی بود:
-# splusthon @ git+https://github.com/shayanheidari01/SPlusthon.git
-splusthon
+# SPlusthon - نسخهٔ دارای APIهای group description / reactions / invite links
+# SHA ثابت از مخزن رسمی پروژه تا APIهای پنل در Termux موجود باشند.
+splusthon @ git+https://github.com/shayanheidari01/SPlusthon.git@cad975488c66f91e4548c7fd4c255b4f787f9b0e
 
 # برای مدیریت تنظیمات و env
 python-dotenv

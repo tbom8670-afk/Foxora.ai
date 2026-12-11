@@ -64,6 +64,8 @@ from modules import speed_bomb as _speed_bomb
 from handlers.photo_download_handler import handle as handle_photo_download
 # 👑 مدیریت ادمین واقعی گروه: فقط مالک ثبت‌شده، مستقل از admins.json.
 from handlers import group_admin_handler as native_group_admin
+# ⚙️ پنل مدیریت گروه: فقط مالک ثبت‌شدهٔ همان گروه.
+from handlers import group_panel_handler as group_panel
 # 🦊 منشنِ یک‌بارهٔ ادمین‌های واقعی و ثبت‌شدهٔ همین گروه.
 from modules import admin_tagging
 # ⏳ تاریخ انقضای گروه — قابلیتی کاملاً مستقل با مسیر پردازش جدا.
@@ -6388,6 +6390,15 @@ async def handle_new_message(bot, event):
                 if not personal_name_blocked and await personal_bot_name.handle(
                         event, chat_id, user_id, message_text):
                     return
+
+        # ⚙️ پنل گروه و پاسخ‌های مرحله‌ای آن، پیش از مسیر دستورات عمومی.
+        # مالکیت در هر پیام دوباره از groups.json بررسی می‌شود.
+        if (group_panel.is_command(clean_text)
+                or group_panel.is_awaiting(chat_id, user_id)):
+            if await group_panel.handle(
+                    bot, event, chat_id, user_id, message_text,
+                    logger=bot.logger):
+                return
 
         # 👑 مسیر مستقل ادمینِ واقعیِ همین گروه، پیش از تطبیقِ پیشوندیِ
         # «لغو ادمین» قدیمی (که فقط admins.json ربات را تغییر می‌دهد).

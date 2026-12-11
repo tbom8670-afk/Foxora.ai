@@ -585,6 +585,205 @@ class GroupActions:
         )
         return True
 
+    async def get_group_settings(self, chat_id):
+        """Read current default member restrictions for the group panel.
+
+        Values are ``True`` when the ordinary members are allowed to do the
+        action.  This is a read-only fetch; it does not infer from local state.
+        """
+        peer = await self._group_peer(chat_id)
+        rights, source = await self._fetch_default_banned_rights(chat_id, peer)
+        result = {
+            flag: not bool(getattr(rights, flag, False))
+            for flag in BANNED_RIGHT_FLAGS
+        }
+        result["_source"] = source
+        return result
+
+    async def set_group_settings(self, chat_id, flags, enabled):
+        """Set selected default permissions and preserve every other flag.
+
+        ``enabled`` is user-facing: True means members may perform the action.
+        The server's ChatBannedRights uses the inverse meaning.  Text sending
+        is a coupled legacy/granular right, so both text flags always change
+        together.  State is read back before the operation is reported.
+        """
+        if isinstance(flags, str):
+            flags = (flags,)
+        flags = tuple(dict.fromkeys(str(flag) for flag in flags))
+        if not flags or any(flag not in BANNED_RIGHT_FLAGS for flag in flags):
+            raise ValueError("درخواست شامل دسترسی گروه ناشناخته است")
+        if any(flag in TEXT_MESSAGE_FLAGS for flag in flags):
+            flags = tuple(dict.fromkeys((*flags, *TEXT_MESSAGE_FLAGS)))
+
+        peer = await self._group_peer(chat_id)
+        current, source = await self._fetch_default_banned_rights(chat_id, peer)
+        banned_value = not bool(enabled)
+        updated = clone_banned_rights(
+            current, **{flag: banned_value for flag in flags}
+        )
+        changed = [
+            flag for flag in BANNED_RIGHT_FLAGS
+            if bool(getattr(current, flag, False) if current is not None else False)
+            != bool(getattr(updated, flag, False))
+        ]
+        unexpected = [flag for flag in changed if flag not in flags]
+        if unexpected:
+            raise ValueError(f"از تغییر دسترسی‌های دیگر جلوگیری شد: {unexpected}")
+
+        await self.client(
+            functions.messages.EditChatDefaultBannedRightsRequest(
+                peer=peer, banned_rights=updated
+            )
+        )
+        verified, verify_source = await self._fetch_default_banned_rights(chat_id, peer)
+        mismatched = [
+            flag for flag in flags
+            if bool(getattr(verified, flag, False)) != banned_value
+        ]
+        if mismatched:
+            raise ValueError(
+                "سرور تغییر دسترسی را تأیید نکرد: " + ", ".join(mismatched)
+            )
+        drifted = [
+            flag for flag in BANNED_RIGHT_FLAGS if flag not in flags
+            and bool(getattr(current, flag, False) if current is not None else False)
+            != bool(getattr(verified, flag, False) if verified is not None else False)
+        ]
+        if drifted:
+            self.logger.log_error(
+                f"GROUP PANEL RIGHTS DRIFT chat_id={chat_id} "
+                f"source={source} verify_source={verify_source} flags={drifted}"
+            )
+        return True
+
+    async def _fetch_group_panel_info(self, chat_id, peer=None):
+        """Fetch authoritative full chat state needed by the panel APIs."""
+        peer = peer or await self._group_peer(chat_id)
+        if hasattr(peer, "channel_id") and hasattr(peer, "access_hash"):
+            channel = types.InputChannel(peer.channel_id, peer.access_hash)
+            request_type = getattr(getattr(functions, "channels", None), "GetFullChannelRequest", None)
+            if request_type is None:
+                raise RuntimeError("نسخهٔ کتابخانه دریافت اطلاعات کامل گروه را ندارد")
+            response = await self.client(request_type(channel))
+            full = getattr(response, "full_chat", None)
+            chats = list(getattr(response, "chats", ()) or ())
+            chat_id_short = getattr(peer, "channel_id", None)
+            chat = next((item for item in chats
+                         if getattr(item, "id", None) == chat_id_short),
+                        chats[0] if chats else None)
+            return peer, channel, chat, full
+
+        if hasattr(peer, "chat_id"):
+            request_type = getattr(getattr(functions, "messages", None), "GetFullChatRequest", None)
+            if request_type is None:
+                raise RuntimeError("نسخهٔ کتابخانه اطلاعات کامل گروه را ندارد")
+            response = await self.client(request_type(peer.chat_id))
+            return peer, None, None, getattr(response, "full_chat", None)
+
+        raise ValueError("این نوع گفتگو تنظیمات پنل گروه را پشتیبانی نمی‌کند")
+
+    async def get_group_panel_status(self, chat_id):
+        """Return server-read bio, member visibility, reaction and invite state."""
+        _peer, _channel, chat, full = await self._fetch_group_panel_info(chat_id)
+        exported = getattr(full, "exported_invite", None)
+        return {
+            "about": getattr(full, "about", None),
+            "participants_hidden": getattr(full, "participants_hidden", None),
+            "reactions": getattr(full, "available_reactions", None),
+            "invite_link": getattr(exported, "link", None),
+            "chat": chat,
+        }
+
+    async def change_description(self, chat_id, about):
+        """Set group bio/description using SPlusthon's native TL request."""
+        request_type = getattr(getattr(functions, "messages", None), "EditChatAboutRequest", None)
+        if request_type is None:
+            raise RuntimeError("نسخهٔ SPlusthon این API ویرایش توضیحات را ندارد")
+        peer = await self._group_peer(chat_id)
+        await self.client(request_type(peer=peer, about=str(about)))
+        _peer, _channel, _chat, full = await self._fetch_group_panel_info(chat_id, peer)
+        actual = getattr(full, "about", None)
+        if actual is None or str(actual) != str(about):
+            raise ValueError("سرور تغییر توضیحات گروه را تأیید نکرد")
+        return True
+
+    async def set_participants_hidden(self, chat_id, hidden):
+        """Hide/unhide the participants list (supergroups only)."""
+        request_type = getattr(getattr(functions, "channels", None), "ToggleParticipantsHiddenRequest", None)
+        if request_type is None:
+            raise RuntimeError("نسخهٔ SPlusthon این API پنهان‌کردن اعضا را ندارد")
+        peer, channel, _chat, _before = await self._fetch_group_panel_info(chat_id)
+        if channel is None:
+            raise ValueError("پنهان‌کردن فهرست اعضا فقط برای سوپرگروه پشتیبانی می‌شود")
+        await self.client(request_type(channel=channel, enabled=bool(hidden)))
+        _peer, _channel, _chat, after = await self._fetch_group_panel_info(chat_id, peer)
+        actual = getattr(after, "participants_hidden", None)
+        if actual is None or bool(actual) != bool(hidden):
+            raise ValueError("سرور وضعیت نمایش اعضا را تأیید نکرد")
+        return True
+
+    async def set_group_reactions(self, chat_id, enabled):
+        """Enable all or disable all reactions allowed for the group."""
+        request_type = getattr(getattr(functions, "messages", None), "SetChatAvailableReactionsRequest", None)
+        constructor = getattr(types, "ChatReactionsAll" if enabled else "ChatReactionsNone", None)
+        if request_type is None or constructor is None:
+            raise RuntimeError("نسخهٔ SPlusthon تنظیم واکنش‌های گروه را پشتیبانی نمی‌کند")
+        peer = await self._group_peer(chat_id)
+        await self.client(request_type(
+            peer=peer, available_reactions=constructor()
+        ))
+        _peer, _channel, _chat, full = await self._fetch_group_panel_info(chat_id, peer)
+        actual = getattr(full, "available_reactions", None)
+        actual_name = type(actual).__name__ if actual is not None else ""
+        if enabled and actual_name not in {"ChatReactionsAll"}:
+            raise ValueError("سرور روشن‌بودن واکنش‌ها را تأیید نکرد")
+        if not enabled and actual_name not in {"ChatReactionsNone", "ChatReactionsDisabled"}:
+            raise ValueError("سرور خاموش‌بودن واکنش‌ها را تأیید نکرد")
+        return True
+
+    async def get_group_invite_link(self, chat_id):
+        """Read an active invite link without creating or revoking anything."""
+        peer, _channel, _chat, full = await self._fetch_group_panel_info(chat_id)
+        exported = getattr(full, "exported_invite", None)
+        link = getattr(exported, "link", None)
+        if link and not bool(getattr(exported, "revoked", False)):
+            return str(link)
+
+        functions_messages = getattr(functions, "messages", None)
+        list_request = getattr(functions_messages, "GetExportedChatInvitesRequest", None)
+        self_type = getattr(types, "InputUserSelf", None)
+        if list_request is None or self_type is None:
+            return None
+        result = await self.client(list_request(
+            peer=peer, admin_id=self_type(), limit=100
+        ))
+        invites = list(getattr(result, "invites", ()) or ())
+        active = [item for item in invites if not bool(getattr(item, "revoked", False))]
+        if not active:
+            return None
+        # Prefer the permanent/primary link if present, otherwise the newest
+        # active link returned by the server.
+        active.sort(key=lambda item: bool(getattr(item, "permanent", False)), reverse=True)
+        return str(getattr(active[0], "link", "") or "") or None
+
+    async def create_or_replace_invite_link(self, chat_id):
+        """Create a fresh primary invite link, replacing the old primary link."""
+        request_type = getattr(getattr(functions, "messages", None), "ExportChatInviteRequest", None)
+        if request_type is None:
+            raise RuntimeError("نسخهٔ SPlusthon ساخت لینک دعوت را پشتیبانی نمی‌کند")
+        peer = await self._group_peer(chat_id)
+        result = await self.client(request_type(
+            peer=peer, legacy_revoke_permanent=True
+        ))
+        link = getattr(result, "link", None)
+        if not link:
+            invite = getattr(result, "invite", None)
+            link = getattr(invite, "link", None)
+        if not link:
+            raise ValueError("سرور لینک دعوت جدیدی برنگرداند")
+        return str(link)
+
     async def change_title(self, chat_id, title):
         chat = await self.client.get_input_entity(chat_id)
         await self.client(EditTitleRequest(chat, title))

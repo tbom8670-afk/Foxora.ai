@@ -104,7 +104,7 @@ _ADMIN_EXACT = frozenset({
     "اختصاصی", "لغو اختصاصی",
     "سکوت", "رفع سکوت", "آزاد", "اخطار",
     "ثبت ادمین", "لغو ادمین", "برکناری ادمین", "ریست ادمین ها",
-    "ادمین گروه", "لغو ادمین گروه",
+    "ادمین گروه", "لغو ادمین گروه", "پنل گروه", "انصراف پنل", "لغو پنل",
     "فعال", "غیر فعال", "فعال سازی",
     "ثبت گروه", "حذف گروه", "ثبت مالک", "لغو مالک", "برکناری مالک",
     "انتقال مالکیت",
@@ -245,14 +245,28 @@ def normalize_dispatch_text(text):
     return " ".join(value.split())
 
 
+def _is_active_group_panel_input(event):
+    if event is None or getattr(event, "is_private", False):
+        return False
+    try:
+        from handlers.group_panel_handler import is_awaiting
+        return is_awaiting(
+            getattr(event, "chat_id", None), _event_user_id(event)
+        )
+    except Exception:
+        return False
+
+
 def classify_priority(text, event=None):
-    """Return ``(priority, kind)`` from the message text alone."""
+    """Return ``(priority, kind)`` from text and O(1) active-flow state."""
     raw = normalize_dispatch_text(text)
     if not raw:
-        if _is_active_command_photo_input(event):
+        if _is_active_group_panel_input(event) or _is_active_command_photo_input(event):
             return PRIORITY_ADMIN, LANE_ADMIN
         return PRIORITY_NORMAL, LANE_NORMAL
     if raw in _ADMIN_EXACT:
+        return PRIORITY_ADMIN, LANE_ADMIN
+    if _is_active_group_panel_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN
     if raw.startswith(_ADMIN_PREFIXES):
         return PRIORITY_ADMIN, LANE_ADMIN
