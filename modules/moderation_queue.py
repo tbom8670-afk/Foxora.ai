@@ -477,14 +477,13 @@ class ModerationQueue:
         self._rpc_total_ms += rpc_ms
 
     async def _run_callback(self, callback, argument, chat_id, action):
-        # Completion callbacks send cosmetic notices/history updates. They are
-        # created by a worker that originally inherited an admin dispatcher
-        # context; clear it so those sends are P2, never P0 beside manual mute.
+        # Clear inherited P0 context. Manual-command confirmations belong to
+        # the bounded command queue, not the shed-able background/game queue.
+        # Neither kind may borrow critical moderation RPC priority.
         try:
             from modules.outgoing_sender import DISPATCH_ACTIVE_VAR, _SEND_PRIORITY
-            # Let patched event.reply enqueue this callback's cosmetic output
-            # as a normal P2 job; it must not issue a direct RPC here.
-            dispatch_token = DISPATCH_ACTIVE_VAR.set(2)
+            command_reply = action in {"lock", "unlock", "mute", "unmute", "unban"}
+            dispatch_token = DISPATCH_ACTIVE_VAR.set(1 if command_reply else 2)
             send_token = _SEND_PRIORITY.set(1)
         except Exception:
             DISPATCH_ACTIVE_VAR = _SEND_PRIORITY = None

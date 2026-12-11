@@ -144,31 +144,38 @@ async def _send(bot, event, chat_id, payload, *, notice: bool = False) -> None:
     """
     text, entities = payload if isinstance(payload, tuple) else (payload, None)
     kwargs = {"formatting_entities": entities} if entities else {}
-    target = None
-    try:
-        from modules.manage_features import peers
-        target = peers.group_peer(bot, chat_id)
-    except Exception:
-        target = None
-    for candidate in (target, chat_id):
-        if candidate is None:
-            continue
+    from modules.manage_features import peers
+    target = peers.group_peer(bot, chat_id)
+
+    async def deliver():
+        # The outgoing worker clears dispatch context before awaiting this.
+        # Never use a positive storage group ID as a numeric user fallback.
         try:
-            sent = await bot.client.send_message(candidate, text, **kwargs)
+            return await bot.client.send_message(target, text, **kwargs)
         except Exception as error:
-            _log(bot, f"send failed target={type(candidate).__name__} "
+            _log(bot, f"send failed target={type(target).__name__} "
                       f"error={type(error).__name__}", error=True)
-            continue
-        if notice:
+            return await event.reply(text, **kwargs)
+
+    def completed(sent):
+        # Patched send_message/reply returns None on admission, not on delivery.
+        # Start TTL only when the actual send has completed successfully.
+        if notice and sent is not None:
             _schedule_cleanup(bot, chat_id, sent, text)
+        _log(bot, "notice delivered" if notice else "response delivered")
+
+    sender = getattr(bot, "outgoing_sender", None)
+    if sender is not None:
+        accepted = sender.enqueue(chat_id, deliver, priority=1, on_done=completed)
+        if not accepted:
+            _log(bot, "send queue rejected response", error=True)
         return
     try:
-        sent = await event.reply(text, **kwargs)
+        sent = await deliver()
     except Exception as error:
         _log(bot, f"reply failed error={type(error).__name__}", error=True)
         return
-    if notice:
-        _schedule_cleanup(bot, chat_id, sent, text)
+    completed(sent)
 
 
 # ---------------------------------------------------------------------------

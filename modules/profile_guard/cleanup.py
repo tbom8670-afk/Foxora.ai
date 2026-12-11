@@ -128,39 +128,16 @@ def _chat_target(bot, chat_id):
     return chat_id
 
 
-def _id_variants(chat_id):
-    """شکل‌های ممکنِ شناسهٔ گروه برای RPC حذف (خام و ``-100…``)."""
-    variants = []
-    try:
-        raw = int(chat_id)
-    except (TypeError, ValueError):
-        return [chat_id]
-    variants.append(raw)
-    # بعضی نسخه‌ها شناسهٔ کانال/گروه را بدونِ پیشوندِ -100 می‌گیرند.
-    text = str(raw)
-    if not text.startswith("-100") and len(text.lstrip("-")) >= 10:
-        try:
-            variants.append(int("-100" + text.lstrip("-")))
-        except ValueError:
-            pass
-    elif text.startswith("-100") and len(text) > 10:
-        try:
-            variants.append(int(text[4:]))
-        except ValueError:
-            pass
-    return variants
-
-
 def _targets(bot, chat_id):
-    """همهٔ مقصدهای ممکن برای حذف: peerِ ساخته‌شده و شناسه‌های خام."""
-    targets = []
+    """Only group-safe peers; positive storage IDs resolve as users in SPlusthon."""
     peer = _chat_target(bot, chat_id)
-    if peer is not None:
-        targets.append(peer)
-    for value in _id_variants(chat_id):
-        if value not in targets:
-            targets.append(value)
-    return targets
+    try:
+        if isinstance(peer, int) and peer > 0:
+            from modules.manage_features.peers import CHANNEL_ID_OFFSET
+            peer = -(CHANNEL_ID_OFFSET + peer)
+    except (TypeError, ValueError):
+        pass
+    return [peer] if peer is not None else []
 
 
 def _same_text(left, right) -> bool:
@@ -173,9 +150,10 @@ def _same_text(left, right) -> bool:
 #: (ارزان)، بعد پنجرهٔ بزرگ‌تر: در گروه‌های شلوغ کارت تا ۶۰ ثانیه بعد از ۲۰
 #: پیامِ آخر بیرون می‌افتد و همین باعث می‌شد حذف انجام نشود.
 LOCATE_LIMITS = (20, 50, 100)
+HISTORY_TIMEOUT_SECONDS = 8.0
 
 
-async def _locate_by_text(bot, chat_id, text) -> Optional[int]:
+async def _locate_by_text_unlocked(bot, chat_id, text) -> Optional[int]:
     """پیامِ خودِ ربات را در انتهای همین گروه پیدا می‌کند (وقتی شناسه نداریم)."""
     client = getattr(bot, "client", None)
     if client is None or not text:
@@ -201,12 +179,39 @@ async def _locate_by_text(bot, chat_id, text) -> Optional[int]:
                     continue
                 found = getattr(message, "id", None)
                 if isinstance(found, int) and found > 0:
+                    _resolved[_resolved_key(chat_id, text)] = found
+                    while len(_resolved) > MAX_ROWS:
+                        _resolved.pop(next(iter(_resolved)))
                     return found
     if last_error is not None:
         _log(bot, f"history lookup failed chat_id={chat_id} "
                   f"error={type(last_error).__name__}: "
                   f"{str(last_error)[:120]}", error=True)
     return None
+
+
+async def _locate_by_text(bot, chat_id, text) -> Optional[int]:
+    # Legacy text-only rows can number in the hundreds after a restart. Keep
+    # at most one history scan active, and bound admission + network time.
+    lock = getattr(bot, "_profile_cleanup_lookup_lock", None)
+    if lock is None:
+        lock = bot._profile_cleanup_lookup_lock = asyncio.Lock()
+    async with lock:
+        from modules.outgoing_sender import DISPATCH_ACTIVE_VAR, _SEND_PRIORITY
+        from modules.rpc_governor import _INTERACTIVE_ADMIN
+        dispatch = DISPATCH_ACTIVE_VAR.set(False)
+        priority = _SEND_PRIORITY.set(2)
+        interactive = _INTERACTIVE_ADMIN.set(False)
+        try:
+            async with asyncio.timeout(HISTORY_TIMEOUT_SECONDS):
+                return await _locate_by_text_unlocked(bot, chat_id, text)
+        except TimeoutError:
+            _log(bot, "history lookup deadline reached", error=True)
+            return None
+        finally:
+            _INTERACTIVE_ADMIN.reset(interactive)
+            _SEND_PRIORITY.reset(priority)
+            DISPATCH_ACTIVE_VAR.reset(dispatch)
 
 
 async def _delete_now(bot, chat_id, message_id=None, text=None) -> bool:
@@ -246,30 +251,6 @@ def _resolved_key(chat_id, text) -> tuple:
     return (str(chat_id), str(text or "").strip())
 
 
-async def _resolve_id(bot, chat_id, text, message_id=None) -> Optional[int]:
-    """شناسهٔ پیام را (اگر نداریم) همان اول پیدا و در ردیف ذخیره می‌کند."""
-    if message_id:
-        return int(message_id)
-    for delay in (0.0, 1.0, 3.0):
-        if delay:
-            await asyncio.sleep(delay)
-        found = await _locate_by_text(bot, chat_id, text)
-        if found:
-            _resolved[_resolved_key(chat_id, text)] = int(found)
-            try:
-                rows = _load()
-                for row in rows:
-                    if (str(row.get("chat_id")) == str(chat_id)
-                            and _same_text(row.get("text"), text)):
-                        row["message_id"] = int(found)
-                _save(rows)
-            except Exception:
-                pass
-            _log(bot, f"id resolved chat_id={chat_id} id={found}")
-            return found
-    return None
-
-
 async def _delete_after(bot, chat_id, message_id=None, delay: float = 0.0,
                         text=None) -> None:
     if delay > 0:
@@ -282,7 +263,7 @@ async def _delete_after(bot, chat_id, message_id=None, delay: float = 0.0,
                       f"id={target_id or '(by text)'} attempt={attempt}")
             return
         if target_id is None:
-            target_id = await _resolve_id(bot, chat_id, text)
+            target_id = _resolved.get(_resolved_key(chat_id, text))
         if attempt < RETRIES:
             await asyncio.sleep(RETRY_DELAY)
     # ردیف را نگه می‌داریم تا جاروی دوره‌ای (``sweep_loop``) دوباره تلاش کند؛
@@ -305,6 +286,35 @@ SWEEP_GRACE = 25.0
 _sweeper_task = None
 
 
+MAX_ACTIVE_CLEANUPS = 4
+
+
+def _pending_tasks(bot):
+    tasks = getattr(bot, "_profile_cleanup_tasks", None)
+    if tasks is None:
+        tasks = bot._profile_cleanup_tasks = {}
+    for key, task in list(tasks.items()):
+        if task.done():
+            tasks.pop(key, None)
+    return tasks
+
+
+def _start_cleanup(bot, chat_id, message_id, delay, text):
+    tasks = _pending_tasks(bot)
+    key = (str(chat_id), str(message_id)) if message_id else _resolved_key(chat_id, text)
+    if key in tasks:
+        return tasks[key]
+    if len(tasks) >= MAX_ACTIVE_CLEANUPS:
+        return None  # durable row remains; sequential sweeper will process it
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    task = loop.create_task(_delete_after(bot, chat_id, message_id, delay, text))
+    tasks[key] = task
+    return task
+
+
 async def sweep(bot) -> int:
     """ردیف‌های سررسیده‌ای که پاک نشده‌اند را دوباره حذف می‌کند."""
     rows = _load()
@@ -312,6 +322,7 @@ async def sweep(bot) -> int:
         return 0
     now = time.time()
     deleted = 0
+    attempted = 0
     for row in list(rows):
         try:
             due = float(row.get("due") or 0)
@@ -331,9 +342,22 @@ async def sweep(bot) -> int:
         if not message_id and not text:
             _forget(chat_id, None, None)
             continue
+        key = ((str(chat_id), str(message_id)) if message_id
+               else _resolved_key(chat_id, text))
+        if key in _pending_tasks(bot):
+            continue
+        if attempted >= MAX_ACTIVE_CLEANUPS:
+            break
+        attempted += 1
         if await _delete_now(bot, chat_id, message_id, text):
             _forget(chat_id, message_id, text)
             deleted += 1
+        else:
+            current = _load()
+            if row in current:
+                current.remove(row)
+                current.append(row)
+                _save(current)
     return deleted
 
 
@@ -372,10 +396,9 @@ def schedule(bot, chat_id, sent, *, ttl: Optional[float] = None,
              text: Optional[str] = None) -> Optional["asyncio.Task"]:
     """پیامِ هشدار را برای حذف پس از ``ttl`` (پیش‌فرض ۶۰ ثانیه) ثبت می‌کند.
 
-    اگر شناسهٔ پیام از نتیجهٔ ارسال درنیاید (بعضی لفافه‌های ارسال
-    ``Message`` برنمی‌گردانند) همان لحظه در پس‌زمینه با ``text`` پیدا و
-    ذخیره می‌شود — نه ۶۰ ثانیه بعد، که کارت در گروه‌های شلوغ از پنجرهٔ
-    تاریخچه بیرون می‌افتد.
+    فراخوان باید نتیجهٔ واقعی ارسال را بدهد، نه نتیجهٔ پذیرش در صف.
+    ردیف‌های قدیمیِ بدون شناسه با جست‌وجوی محدود در زمان حذف بازیابی می‌شوند؛
+    برای هر پیام، جست‌وجوی موازیِ جداگانه ایجاد نمی‌شود.
 
     بدون await؛ یک تسکِ سبک برمی‌گرداند (برای تست) یا ``None``.
     """
@@ -402,12 +425,7 @@ def schedule(bot, chat_id, sent, *, ttl: Optional[float] = None,
         loop = asyncio.get_running_loop()
     except RuntimeError:                      # خارج از لوپ (تست/استارتاپ)
         return None
-    if not message_id and text and delay >= 5:
-        # شناسه را همین حالا (در پس‌زمینه) قطعی کن تا موقعِ حذف، کارت از
-        # پنجرهٔ تاریخچه بیرون نیفتاده باشد.
-        loop.create_task(_resolve_id(bot, chat_id, text, message_id))
-    return loop.create_task(
-        _delete_after(bot, chat_id, message_id, delay, text))
+    return _start_cleanup(bot, chat_id, message_id, delay, text)
 
 
 def recover(bot, logger=None) -> int:
@@ -436,9 +454,10 @@ def recover(bot, logger=None) -> int:
         due = float(row.get("due") or 0)
         if due + STALE_SECONDS < now:
             continue
-        loop.create_task(_delete_after(bot, chat_id, message_id,
-                                       max(0.0, due - now), row.get("text")))
-        started += 1
+        task = _start_cleanup(bot, chat_id, message_id,
+                              max(0.0, due - now), row.get("text"))
+        if task is not None:
+            started += 1
     _log(bot, f"scheduled after restart count={started} total={len(rows)}")
     return started
 
