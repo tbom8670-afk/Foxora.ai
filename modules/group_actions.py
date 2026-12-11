@@ -789,11 +789,15 @@ class GroupActions:
         await self.client(EditTitleRequest(chat, title))
 
     async def change_photo(self, chat_id, file_path):
-        chat = await self.client.get_input_entity(chat_id)
+        peer = await self._group_peer(chat_id)
         uploaded = await self.client.upload_file(file_path)
-
-        from splusthon.tl.types import InputChatUploadedPhoto
-
-        await self.client(
-            EditPhotoRequest(chat, InputChatUploadedPhoto(file=uploaded))
-        )
+        photo = types.InputChatUploadedPhoto(file=uploaded)
+        if hasattr(peer, "channel_id") and hasattr(peer, "access_hash"):
+            channel = types.InputChannel(peer.channel_id, peer.access_hash)
+            request = functions.channels.EditPhotoRequest(channel=channel, photo=photo)
+        elif hasattr(peer, "chat_id"):
+            request = functions.messages.EditChatPhotoRequest(chat_id=peer.chat_id, photo=photo)
+        else:
+            raise ValueError("این گفتگو تغییر عکس گروه را پشتیبانی نمی‌کند")
+        await self.client(request)
+        return True

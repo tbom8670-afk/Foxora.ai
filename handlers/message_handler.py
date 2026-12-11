@@ -4968,6 +4968,18 @@ async def handle_new_message(bot, event):
                     f"chat_id={chat_id} error={warning_drop_error!r}"
                 )
 
+        # Owner panel must see captionless photos and original bio text before
+        # media-only returns, background guards or other text workflows.
+        if not getattr(event, "is_private", False):
+            panel_actor = (getattr(event, "sender_id", None)
+                           or getattr(getattr(event, "sender", None), "id", None))
+            if (group_panel.is_command(message_text)
+                    or group_panel.is_awaiting(chat_id, panel_actor)):
+                if await group_panel.handle(
+                        bot, event, chat_id, panel_actor, message_text,
+                        logger=bot.logger):
+                    return
+
         # 🖼 Public group backgrounds and global-owner photo registration.
         # Route before generic text/media handlers; no other command changes.
         if not getattr(event, "is_private", False):
@@ -6390,15 +6402,6 @@ async def handle_new_message(bot, event):
                 if not personal_name_blocked and await personal_bot_name.handle(
                         event, chat_id, user_id, message_text):
                     return
-
-        # ⚙️ پنل گروه و پاسخ‌های مرحله‌ای آن، پیش از مسیر دستورات عمومی.
-        # مالکیت در هر پیام دوباره از groups.json بررسی می‌شود.
-        if (group_panel.is_command(clean_text)
-                or group_panel.is_awaiting(chat_id, user_id)):
-            if await group_panel.handle(
-                    bot, event, chat_id, user_id, message_text,
-                    logger=bot.logger):
-                return
 
         # 👑 مسیر مستقل ادمینِ واقعیِ همین گروه، پیش از تطبیقِ پیشوندیِ
         # «لغو ادمین» قدیمی (که فقط admins.json ربات را تغییر می‌دهد).

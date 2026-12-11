@@ -122,6 +122,8 @@ def detach_from_dispatch():
         _SEND_PRIORITY.set(None)
         _SEND_CHANNEL.set("main")
         GAME_CONTEXT_VAR.set(False)
+        from modules.rpc_governor import clear_interactive_admin
+        clear_interactive_admin()
     except Exception:
         return False
     return True
@@ -971,6 +973,19 @@ def _wrap_call_with_gate(client, logger, governor=None):
                 # کنسلی که watchdogِ ما روی تسکِ درونی گذاشته برای
                 # GetDifference «تایم‌اوت» است، نه خاموشی؛ حلقهٔ updateِ
                 # کتابخانه CancelledError را می‌بلعد و بی‌صدا می‌میرد.
+                if (permit is not None and permit.holder is not None
+                        and permit.holder.watchdog_expired):
+                    # Consume only our watchdog cancellation, not a concurrent
+                    # shutdown. A timed-out RPC must not kill its queue worker.
+                    task = asyncio.current_task()
+                    uncancel = getattr(task, "uncancel", None)
+                    if callable(uncancel) and uncancel():
+                        raise
+                    call_error = True
+                    error = asyncio.TimeoutError(
+                        f"{name} exceeded governor execution deadline")
+                    raise _translate_update_loop_error(
+                        name, error, request, logger) from None
                 translated = _translate_update_loop_cancel(name, logger)
                 if translated is not None:
                     call_error = True

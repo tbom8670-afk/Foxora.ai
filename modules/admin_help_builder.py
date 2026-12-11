@@ -643,6 +643,11 @@ def build_section_messages(section_no, max_quotes=MAX_QUOTES_PER_MESSAGE,
     body = [(text, entities)
             for section, text, entities in _rows_with_sections()
             if section == section_no]
+    if section_no == 4:
+        body.append(_row(
+            "⚙: برای باز کردن پنل مدیریت گروه از جمله تغییر اختیارات نام و بیوگرافی بنویسید",
+            ["پنل گروه"], bold_cmds=True, quote=True,
+        ))
     if section_no == 7:
         body.extend([
             _row("برای انتقال مالکیت ربات به فرد دیگه بنویسید",

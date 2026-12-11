@@ -261,6 +261,8 @@ class RpcPolicy:
         return {
             "send": self.send_timeout_s,
             "notice": self.send_timeout_s,
+            "urgent_send": self.send_timeout_s,
+            "poll": self.read_timeout_s,
             "critical": self.moderation_timeout_s,
             "delete": self.moderation_timeout_s,
             "heavy": self.read_timeout_s,

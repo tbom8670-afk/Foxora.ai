@@ -2,6 +2,7 @@
 """Text-driven group panel for the registered owner of the current group."""
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import tempfile
@@ -14,6 +15,9 @@ from modules.group_storage import update_group_title
 
 FLOW_TTL = 300.0
 _FLOWS = {}
+_BUSY = set()
+ACTION_TIMEOUT = 45.0
+PHOTO_TIMEOUT = 120.0
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 
@@ -62,12 +66,13 @@ def _has_image_media(event):
     message = _message(event)
     if message is None:
         return False
-    if getattr(message, "photo", None) is not None:
+    if getattr(message, "photo", None) is not None or getattr(event, "photo", None) is not None:
         return True
     media = getattr(message, "media", None)
     if media is not None and "photo" in type(media).__name__.lower():
         return True
-    document = getattr(message, "document", None)
+    document = (getattr(message, "document", None)
+                or getattr(media, "document", None))
     return str(getattr(document, "mime_type", "") or "").lower().startswith("image/")
 
 
@@ -136,7 +141,7 @@ def _permission_input(raw):
     return None
 
 
-async def handle(bot, event, chat_id, user_id, raw_text, *, logger=None):
+async def _handle(bot, event, chat_id, user_id, raw_text, *, logger=None):
     """Handle the panel command and its short, owner-scoped follow-up flow."""
     if chat_id is None or user_id is None or getattr(event, "is_private", False):
         return False
@@ -267,7 +272,7 @@ async def handle(bot, event, chat_id, user_id, raw_text, *, logger=None):
             return True
 
     if flow["phase"] == "about":
-        about = "" if raw == "پاک کردن" else raw
+        about = "" if raw == "پاک کردن" else str(raw_text or "")
         try:
             await bot.group_actions.change_description(chat_id, about)
         except Exception as error:
@@ -333,3 +338,57 @@ async def handle(bot, event, chat_id, user_id, raw_text, *, logger=None):
 
     _FLOWS.pop(key, None)
     return False
+
+
+async def handle(bot, event, chat_id, user_id, raw_text, *, logger=None):
+    """Bound one owner interaction, including downloads and server read-back.
+
+    Only a verified owner enters the interactive RPC context. Busy state is
+    per group/user and is always cleared; unrelated groups remain responsive.
+    No automatic retry of writes: a timeout can mean the server applied it.
+    """
+    if chat_id is None or user_id is None or getattr(event, "is_private", False):
+        return False
+    flow = _get_flow(chat_id, user_id)
+    if not is_command(raw_text) and flow is None:
+        return False
+    if not _owner_ok(chat_id, user_id):
+        return await _handle(bot, event, chat_id, user_id, raw_text, logger=logger)
+    key = _key(chat_id, user_id)
+    if key in _BUSY:
+        await event.reply("⏳ درخواست قبلی پنل هنوز در حال انجام است؛ کمی صبر کنید.")
+        return True
+    _BUSY.add(key)
+
+    async def run():
+        from modules.rpc_governor import interactive_admin
+        with interactive_admin():
+            return await _handle(
+                bot, event, chat_id, user_id, raw_text, logger=logger)
+
+    timeout = PHOTO_TIMEOUT if flow and flow["phase"] == "photo" else ACTION_TIMEOUT
+    try:
+        return await asyncio.wait_for(run(), timeout=timeout)
+    except asyncio.TimeoutError:
+        _FLOWS.pop(key, None)
+        if logger:
+            logger.log_error(f"GROUP PANEL TIMEOUT chat_id={chat_id} timeout_s={timeout}")
+        await asyncio.wait_for(event.reply(
+            "⌛ مهلت عملیات پنل تمام شد. ممکن است تغییر روی سرور انجام شده باشد؛ "
+            "قبل از تکرار وضعیت گروه را بررسی کنید. برای شروع دوباره «پنل گروه» را بفرستید."
+        ), timeout=10.0)
+        return True
+    except asyncio.CancelledError:
+        _FLOWS.pop(key, None)
+        raise
+    except Exception as error:
+        _FLOWS.pop(key, None)
+        if logger:
+            logger.log_error(f"GROUP PANEL FAILED chat_id={chat_id}: {error!r}")
+        await asyncio.wait_for(event.reply(
+            "❌ عملیات پنل کامل نشد؛ وضعیت گروه و دسترسی ربات را بررسی کنید "
+            "و برای شروع دوباره «پنل گروه» را بفرستید."
+        ), timeout=10.0)
+        return True
+    finally:
+        _BUSY.discard(key)
