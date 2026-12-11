@@ -370,35 +370,10 @@ def _log_expiry_gate(bot, chat_id, text, reason="not_active"):
 # دائم نشست را تشخیص می‌دهند تا ربات فقط یک بار — با راهنمای واضح — خارج
 # شود بدون حلقهٔ اتصال مجدد و بدون دست‌زدن به نشست ربات‌های دیگر.
 # ============================================================
-_PERMANENT_AUTH_NAMES = frozenset({
-    "AuthKeyUnregisteredError", "AuthKeyInvalidError",
-    "AuthKeyNotFound", "AuthKeyPermEmptyError",
-    "UserDeactivatedError", "UserDeactivatedBanError",
-    "SessionRevokedError", "UnauthorizedError",
-})
-_PERMANENT_AUTH_PATTERNS = (
-    "not registered in the system",
-    "auth_key_unregistered",
-    "authkeyunregistered",
+from modules.soroush_health import (
+    FatalAuthError, IdentityUnavailable, ReceiveStatus, connect_identified,
+    is_permanent_auth_error, safe_error, self_id, install_dispatch_observer,
 )
-
-
-class FatalAuthError(RuntimeError):
-    """نشست سروش دائماً نامعتبر است؛ توقف فوری، بدون retry."""
-
-
-def is_permanent_auth_error(error) -> bool:
-    """تشخیص دفاعی بدون وابستگی سخت به splusthon (اسم کلاس + متن خطا)."""
-    if error is None:
-        return False
-    try:
-        for cls in type(error).__mro__:
-            if cls.__name__ in _PERMANENT_AUTH_NAMES:
-                return True
-        text = str(error).lower()
-        return any(pattern in text for pattern in _PERMANENT_AUTH_PATTERNS)
-    except Exception:
-        return False
 
 
 def resolve_session_string(env_get=None, config_get=None, instance=None):
@@ -447,6 +422,7 @@ class SoroushAntiSpamBot:
                 3))
 
         self.client = None
+        self.receive_status = ReceiveStatus()
         # One fair connection-wide application RPC budget. It is created by
         # outgoing_sender.install after .env has loaded and reused on rebuild.
         self.rpc_governor = None
@@ -865,6 +841,9 @@ class SoroushAntiSpamBot:
         # (SOROUSH_SESSION_STRING_<INSTANCE>) و بعد متغیر عمومی چک می‌شود.
         # هیچ‌وقت سشن یک instance به دیگری منتقل یا overwrite نمی‌شود.
         session_str = resolve_session_string(config_get=self.config_manager.get)
+        if os.getenv("BOT_INSTANCE", "").lower() == "foxora" and not os.getenv("SOROUSH_SESSION_STRING_FOXORA"):
+            raise IdentityUnavailable(
+                "SOROUSH_SESSION_STRING_FOXORA is missing; refusing another instance's generic session")
         api_id = os.getenv("API_ID") or self.config_manager.get("api_id")
         api_hash = os.getenv("API_HASH") or self.config_manager.get("api_hash")
 
@@ -936,6 +915,7 @@ class SoroushAntiSpamBot:
             self.logger.log_info("MEDIA_UPLOAD_PATCH_LOADED=False (module missing)")
 
         self.spammer_messages = defaultdict(lambda: deque(maxlen=5000))
+        install_dispatch_observer(self.client, self.logger)
         instrument_client(self.client, self.logger, policy=self._rpc_policy())
 
         # 🛡️ لایهٔ پایداری اتصال.
@@ -972,105 +952,111 @@ class SoroushAntiSpamBot:
             self.client, self.logger)
         return self.client
 
-    async def _rebuild_client(self, old_client, reason):
-        """کارخانهٔ ساخت کلاینتِ تازه برای supervisor.
+    async def _connect_verified_client(self, client):
+        self.logger.log_info("SPLUS CONNECTING instance=foxora identity=pending")
+        me = await connect_identified(client)
+        self.bot_account_id = self_id(me)
+        save_persisted_bot_id(self.bot_account_id)
+        self.logger.log_info("SPLUS CONNECTED identity=verified receive=awaiting_message")
+        return me
 
-        یک ``SoroushClient`` کاملاً جدید (سشن تازه، sender تازه) می‌سازد،
-        هندلرهای رویدادِ کلاینتِ کهنه را به آن منتقل می‌کند، وصلهٔ RPC را
-        دوباره نصب می‌کند و وصلش می‌کند. در پایان ``self.client`` و
-        ``admin_actions``/``group_actions`` را به کلاینتِ جدید وصل می‌کند.
-
-        هندلرها (NewMessage, ChatAction, Raw) به‌صورت داینامیک از
-        ``self.client`` استفاده می‌کنند، پس همین که ``self.client`` عوض شود
-        روی کلاینتِ جدید هم درست کار می‌کنند؛ فقط باید در ``_event_builders``
-        کلاینتِ جدید ثبت شوند.
-        """
+    async def _wait_for_current_client(self):
+        # A supervisor rebuild can finish while the old disconnected future
+        # wakes. Never cancel pending RPCs or rebuild the healthy replacement.
+        waiting_client = self.client
         try:
-            self.logger.log_info(
-                "CLIENT REBUILD building fresh client "
-                f"reason={reason!r}"
-            )
+            await waiting_client.run_until_disconnected()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if self.client is not waiting_client:
+                self.logger.log_info("SPLUS OLD CONNECTION RETIRED replacement=active")
+                return False
+            raise
+        if self.client is not waiting_client:
+            self.logger.log_info("SPLUS OLD CONNECTION RETIRED replacement=active")
+            return False
+        raise ConnectionError("SPlusthon connection closed")
+
+    async def _rebuild_client(self, old_client, reason):
+        """Publish only an identified replacement with all event handlers.
+
+        Old account/group state is never rewritten, and errors never reset the
+        session. On failure, close only the unpublished candidate connection.
+        """
+        new_client = None
+        previous = {name: getattr(self, name, None) for name in (
+            "admin_actions", "group_actions", "outgoing_sender")}
+
+        async def discard_candidate():
+            if new_client is None:
+                return
+            if self.client is new_client:
+                self.client = old_client
+                for name, component in previous.items():
+                    setattr(self, name, component)
+                for name in ("message_delete_queue", "notice_cleanup", "outgoing_sender"):
+                    component = getattr(self, name, None)
+                    if component is not None:
+                        component.client = old_client
+                monitor = getattr(self, "performance_monitor", None)
+                if monitor is not None:
+                    monitor.update_client(old_client)
+            try:
+                await asyncio.wait_for(new_client.disconnect(), timeout=5.0)
+            except Exception:
+                pass
+
+        try:
+            self.logger.log_info("CLIENT REBUILD building candidate identity=pending")
             new_client = self._make_client()
             install_self_admin_shield(new_client, bot=self, logger=self.logger)
-
-            # انتقال هندلرها از کلاینت کهنه به کلاینت جدید
-            old_builders = getattr(old_client, "_event_builders", None)
-            if old_builders is not None:
-                new_client._event_builders = list(old_builders)
-
+            builders = list(getattr(old_client, "_event_builders", ()) or ())
+            # Do not dispatch callbacks through self.client while it still
+            # points at the disconnected old client during authentication.
+            new_client._event_builders = []
+            install_dispatch_observer(new_client, self.logger)
             instrument_client(new_client, self.logger, policy=self._rpc_policy())
-
-            # Deadline per request (same policy), not a scattered 60.0.
-            # (Stale-frame filter and the periodic-reset fix are class-level.)
             connection_guard.install_rpc_timeout(
-                new_client,
-                on_timeout=self.connection_supervisor.note_rpc_timeout,
-                logger=self.logger,
-                policy=self._rpc_policy(),
-            )
+                new_client, on_timeout=self.connection_supervisor.note_rpc_timeout,
+                logger=self.logger, policy=self._rpc_policy())
+            await self._connect_verified_client(new_client)
 
-            await new_client.connect()
-            try:
-                me = await new_client.get_me()
-                resolved_me_id = getattr(me, "id", None)
-                if resolved_me_id:
-                    self.bot_account_id = resolved_me_id
-                    save_persisted_bot_id(resolved_me_id)
-            except Exception as me_error:
-                if is_permanent_auth_error(me_error):
-                    raise
-                self.logger.log_error(
-                    f"CLIENT REBUILD get_me transient failure (keeping bot_account_id={self.bot_account_id}): {me_error!r}"
-                )
-
-            # سوئیچ مرجع‌های ربات به کلاینت جدید
+            # Update the existing sender instead of abandoning its pending
+            # jobs, callbacks and per-chat queues on every reconnect.
             self.client = new_client
-            if getattr(self, "message_delete_queue", None) is not None:
-                self.message_delete_queue.client = new_client
+            for name in ("message_delete_queue", "notice_cleanup"):
+                component = getattr(self, name, None)
+                if component is not None:
+                    component.client = new_client
             if getattr(self, "outgoing_sender", None) is not None:
-                self.outgoing_sender.client = new_client
-                # re-install wrapper for new client
-                install_outgoing_sender(new_client, self, self.logger)
-                from handlers.command_photo_handler import install_client as _install_photo_client
-                _install_photo_client(self)
-                # 🔎 کلاینت تازه = زنجیرهٔ wrapper از نو ساخته می‌شود؛ همین‌جا
-                # تأیید می‌کنیم لایهٔ عکس واقعاً دوباره نصب شده است (وگرنه
-                # بعد از reconnect، عکسِ دستورها بی‌صدا از کار می‌افتد).
-                try:
-                    from handlers.command_photo_handler import (
-                        verify_wrappers as _verify_photo_wrappers,
-                    )
-                    self.logger.log_info(
-                        "COMMAND PHOTO WRAP AFTER RECONNECT "
-                        f"ok={_verify_photo_wrappers(self)}"
-                    )
-                except Exception as _photo_wrap_error:
-                    self.logger.log_error(
-                        "COMMAND PHOTO WRAP AFTER RECONNECT FAILED "
-                        f"{_photo_wrap_error!r}"
-                    )
+                self.outgoing_sender = install_outgoing_sender(
+                    new_client, self, self.logger, reuse_existing=True)
+                from handlers.command_photo_handler import install_client, verify_wrappers
+                install_client(self)
+                self.logger.log_info(
+                    f"COMMAND PHOTO WRAP AFTER RECONNECT ok={verify_wrappers(self)}")
             if getattr(self, "performance_monitor", None) is not None:
                 self.performance_monitor.update_client(new_client)
             self.admin_actions = AdminActions(
                 new_client, self.logger, self.config_manager,
-                peer_cache=self.reply_input_peer_cache,
-                bot_account_id=self.bot_account_id,
-            )
+                peer_cache=self.reply_input_peer_cache, bot_account_id=self.bot_account_id)
             self.admin_actions.notice_cleanup = getattr(self, "notice_cleanup", None)
-            if getattr(self, "notice_cleanup", None) is not None:
-                self.notice_cleanup.client = new_client
             self.group_actions = GroupActions(new_client, self.logger)
-
-            self.logger.log_info("CLIENT REBUILD new client connected")
+            new_client._event_builders = builders
+            self.receive_status = ReceiveStatus()
+            self.logger.log_info(
+                f"SPLUS RECOVERED identity=verified handlers={len(builders)} receive=awaiting_message")
             return new_client
         except asyncio.CancelledError:
+            await discard_candidate()
             raise
         except Exception as error:
-            self.logger.log_error(
-                f"CLIENT REBUILD FAILED: {error!r}"
-            )
+            await discard_candidate()
+            if is_permanent_auth_error(error):
+                raise FatalAuthError(safe_error(error)) from None
+            self.logger.log_error("CLIENT REBUILD FAILED category=" + safe_error(error))
             return None
-
 
 
     async def check_group_word_commands(self, event, text, chat_id, user_id, raw_text=None):
@@ -1259,57 +1245,9 @@ class SoroushAntiSpamBot:
         )
         await self.initialize_client()
 
-        await self.client.connect()
-        _resolved_startup_me = False
-        for _me_attempt, _me_backoff in enumerate((0.0, 0.5, 1.5), start=1):
-            if _me_backoff > 0:
-                await asyncio.sleep(_me_backoff)
-            try:
-                _me_obj = await self.client.get_me()
-                _me_id = getattr(_me_obj, "id", None)
-                if _me_id:
-                    self.bot_account_id = _me_id
-                    save_persisted_bot_id(_me_id)
-                    _resolved_startup_me = True
-                break
-            except Exception as error:
-                # نشست منقضی/نامعتبر (مثل AuthKeyUnregisteredError) خطای دائمی
-                # است: نه rebuild نه retry کمکی می‌کند. فوراً با راهنما خارج شو.
-                if is_permanent_auth_error(error):
-                    raise FatalAuthError(
-                        f"نشست سروش نامعتبر/منقضی است ({error!r})"
-                    ) from error
-                if _me_attempt == 3:
-                    self.bot_account_id = (
-                        getattr(self, "bot_account_id", None)
-                        or getattr(self.client, "_self_id", None)
-                        or load_persisted_bot_id()
-                    )
-                    self.logger.log_error(
-                        f"خطا در دریافت شناسه حساب ربات در استارتاپ (fallback={self.bot_account_id}): {error}"
-                    )
-        if not _resolved_startup_me:
-            async def _deferred_resolve_bot_id():
-                for _delay in (3.0, 10.0, 30.0):
-                    await asyncio.sleep(_delay)
-                    try:
-                        _me_late = await self.client.get_me()
-                        _late_id = getattr(_me_late, "id", None)
-                        if _late_id:
-                            self.bot_account_id = _late_id
-                            save_persisted_bot_id(_late_id)
-                            if getattr(self, "admin_actions", None) is not None:
-                                self.admin_actions.bind_runtime_context(
-                                    bot_account_id=_late_id
-                                )
-                            sanitize_self_records(_late_id, logger=self.logger)
-                            self.logger.log_info(
-                                f"BOT ACCOUNT ID RESOLVED IN BACKGROUND id={_late_id}"
-                            )
-                            return
-                    except Exception:
-                        continue
-            asyncio.create_task(_deferred_resolve_bot_id())
+        # A persisted ID or get_me(None) is not an authentication check.
+        # Do not start a silently nonfunctional dispatcher with no self cache.
+        await self._connect_verified_client(self.client)
         if self.bot_account_id:
             sanitize_self_records(self.bot_account_id, logger=self.logger)
         install_self_admin_shield(self.client, bot=self, logger=self.logger)
@@ -3334,6 +3272,10 @@ class SoroushAntiSpamBot:
             """
             try:
                 _last_event_at[0] = time.monotonic()
+                status = getattr(self, "receive_status", None)
+                if status is not None and status.note():
+                    self.logger.log_info(
+                        f"SPLUS MESSAGE RECEIVED count={status.received} handler=entered")
             except Exception:
                 pass
             # Entry gate: the same group message may arrive twice (NewMessage
@@ -3785,21 +3727,24 @@ class SoroushAntiSpamBot:
                 # واقعاً سالم باشد: WebSocket وصل، یک RPC آزمایشی موفق، و
                 # Receive Loop فعال.
                 supervisor = getattr(self, "connection_supervisor", None)
-                if supervisor is not None and await supervisor.verify():
-                    print("✅ ربات فعال شد و منتظر پیام است")
-                elif supervisor is None:
-                    print("✅ ربات فعال شد و منتظر پیام است")
-                await self.client.run_until_disconnected()
-                raise ConnectionError("SPlusthon connection closed")
+                if supervisor is not None:
+                    fatal = getattr(supervisor, "fatal_error", None)
+                    if fatal is not None:
+                        raise FatalAuthError(safe_error(fatal))
+                    if not await supervisor.verify():
+                        raise ConnectionError("connection/update health verification failed")
+                print("✅ اتصال و هویت تأیید شد؛ دریافت پیام هنوز باید مشاهده شود")
+                if await self._wait_for_current_client() is False:
+                    continue
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 # نشست نامعتبر/منقضی خطای دائمی است: rebuild/print
                 # تکراری فایده ندارد. یک بار و قطعی خارج شو.
-                if is_permanent_auth_error(error):
-                    raise FatalAuthError(
-                        f"نشست سروش در حلقهٔ اتصال از کار افتاد ({error!r})"
-                    ) from error
+                supervisor = getattr(self, "connection_supervisor", None)
+                fatal = getattr(supervisor, "fatal_error", None) if supervisor is not None else None
+                if is_permanent_auth_error(error) or fatal is not None:
+                    raise FatalAuthError(safe_error(fatal or error)) from None
                 _sig = (type(error).__name__, str(error)[:120])
                 if _sig == _last_conn_error_sig[0]:
                     _conn_error_repeats[0] += 1
@@ -3847,8 +3792,10 @@ class SoroushAntiSpamBot:
                     except asyncio.CancelledError:
                         raise
                     except Exception as rebuild_error:
+                        if is_permanent_auth_error(rebuild_error):
+                            raise FatalAuthError(safe_error(rebuild_error)) from None
                         self.logger.log_error(
-                            f"SPLUS RECONNECT FAILED: {rebuild_error!r}"
+                            "SPLUS RECONNECT FAILED category=" + safe_error(rebuild_error)
                         )
                     # rebuild False یعنی supervisor همین حالا در حالِ بازسازی
                     # است؛ منتظر می‌مانیم تا self.client به کلاینتِ جدیدِ

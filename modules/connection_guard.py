@@ -1115,6 +1115,7 @@ class ConnectionSupervisor:
         self.rebuilds = 0
         self.last_reason = None
         self._rebuilding = False
+        self.fatal_error = None
         # کارخانهٔ ساخت کلاینتِ کاملاً جدید. اگر تنظیم باشد، rebuild به‌جای
         # connect روی همان کلاینت، یک SoroushClient تازه (سشنِ تازه، sender
         # تازه، receive loop تازه) می‌سازد و client را عوض می‌کند.
@@ -1147,6 +1148,17 @@ class ConnectionSupervisor:
         is_connected = getattr(self.client, "is_connected", None)
         if callable(is_connected) and not is_connected():
             return "client reported not connected"
+
+        from modules.soroush_health import loop_problem, is_permanent_auth_error, FatalAuthError, safe_error
+        update_error = (getattr(self.client, "_updates_error", None)
+                        or getattr(self.client, "_foxora_dispatch_auth_error", None))
+        if is_permanent_auth_error(update_error):
+            raise FatalAuthError(safe_error(update_error))
+        sender = getattr(self.client, "_sender", None)
+        if not getattr(sender, "_reconnecting", False):
+            problem = loop_problem(self.client)
+            if problem:
+                return problem
 
         # مرگِ بی‌صدای حلقه‌ی دریافت: هندلِ `_recv_loop` تمام شده ولی سِندر
         # هنوز خودش را متصل می‌داند و reconnectی در جریان نیست. این یعنی
@@ -1230,13 +1242,18 @@ class ConnectionSupervisor:
         get_me = getattr(self.client, "get_me", None)
         if callable(get_me):
             try:
-                await asyncio.wait_for(get_me(), timeout=15.0)
+                from modules.soroush_health import identify_self
+                checked = getattr(self.client, "_foxora_identity_checked_at", 0.0)
+                if time.monotonic() - checked > 5.0:
+                    await identify_self(self.client, timeout=15.0)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self._log_error(
-                    f"CONNECTION GUARD verify: test RPC failed ({error!r})"
-                )
+                from modules.soroush_health import is_permanent_auth_error, FatalAuthError, safe_error
+                if is_permanent_auth_error(error):
+                    self.fatal_error = error
+                    raise FatalAuthError(safe_error(error)) from None
+                self._log_error("CONNECTION GUARD verify: identity failed category=" + safe_error(error))
                 return False
 
         # ۲) حلقهٔ دریافت زنده است.
@@ -1267,7 +1284,12 @@ class ConnectionSupervisor:
                     )
                     return False
 
-        self._log_info("CONNECTION GUARD verify: OK")
+        from modules.soroush_health import loop_problem
+        problem = loop_problem(self.client)
+        if problem:
+            self._log_error("CONNECTION GUARD verify: " + problem)
+            return False
+        self._log_info("CONNECTION GUARD verify: OK identity=checked updates=running")
         return True
 
     async def rebuild(self, reason):
@@ -1298,7 +1320,7 @@ class ConnectionSupervisor:
             # همیشه کلاینت کهنه را کامل می‌بندیم تا WebSocket/Sender/Receive
             # Loop/Taskهای قدیمی متوقف شوند و Sessionِ خراب دوباره استفاده نشود.
             try:
-                await old_client.disconnect()
+                await asyncio.wait_for(old_client.disconnect(), timeout=15.0)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -1318,7 +1340,7 @@ class ConnectionSupervisor:
             else:
                 # بدون factory (مثلاً در تست): روی همان کلاینت disconnect+connect
                 try:
-                    await old_client.connect()
+                    await asyncio.wait_for(old_client.connect(), timeout=25.0)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
@@ -1354,7 +1376,16 @@ class ConnectionSupervisor:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self._log_error(f"CONNECTION GUARD supervisor error: {error!r}")
+                from modules.soroush_health import is_permanent_auth_error, safe_error
+                if is_permanent_auth_error(error):
+                    self.fatal_error = error
+                    self._log_error("SPLUS AUTH REJECTED category=" + safe_error(error))
+                    try:
+                        await asyncio.wait_for(self.client.disconnect(), timeout=5.0)
+                    except Exception:
+                        pass
+                    return
+                self._log_error("CONNECTION GUARD supervisor error category=" + safe_error(error))
 
     # -- لاگ ---------------------------------------------------------------
     def _log_info(self, message):

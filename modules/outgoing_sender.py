@@ -730,6 +730,8 @@ def install_event_wrapper(event, sender):
             def factory():
                 token = _DISPATCH_ACTIVE.set(False)
                 try:
+                    if hasattr(event, "_client"):
+                        event._client = sender.client
                     return orig(*_args, **_kwargs)
                 finally:
                     _DISPATCH_ACTIVE.reset(token)
@@ -1036,7 +1038,7 @@ def _wrap_call_with_gate(client, logger, governor=None):
     except Exception:
         return False
 
-def install(client, bot, logger=None):
+def install(client, bot, logger=None, *, reuse_existing=False):
     """Install per-chat sending plus one shared bot-level RPC governor."""
     if getattr(client, _SENDER_ATTR, None) is not None:
         return getattr(client, _SENDER_ATTR)
@@ -1066,7 +1068,11 @@ def install(client, bot, logger=None):
                 f"critical_reserve={governor.critical_reserve}"
             )
 
-    sender = OutgoingSender(client, effective_logger)
+    sender = getattr(bot, "outgoing_sender", None) if reuse_existing else None
+    if not isinstance(sender, OutgoingSender):
+        sender = OutgoingSender(client, effective_logger)
+    else:
+        sender.client = client
     try:
         client._outgoing_sender = sender
         bot.outgoing_sender = sender
