@@ -1650,6 +1650,14 @@ class SoroushAntiSpamBot:
 
         asyncio.create_task(group_expiry_loop())
 
+        # Independent durable schedule; follows self.client after rebuilds.
+        try:
+            from modules.channel_notices import start as _start_channel_notices
+            _start_channel_notices(self)
+        except Exception as _notice_start_error:
+            self.logger.log_error(
+                f"CHANNEL NOTICE START FAILED error={type(_notice_start_error).__name__}")
+
         # 🔄 هم‌سان‌سازی دوره‌ای «لیست انقضا» با وضعیت واقعی گروه‌ها.
         #
         # ⚠️ این حلقه فقط برای «مرتب نگه‌داشتن لیست انقضا» است: رکوردهای
@@ -3331,6 +3339,14 @@ class SoroushAntiSpamBot:
                     )
                 except Exception:
                     pass
+            # Passive numeric profile reports include all user roles and
+            # outgoing owner messages. No network work on the entry path.
+            try:
+                from modules import numeric_marker_report as _numeric_report
+                _numeric_report.observe(self, event)
+            except Exception as _numeric_error:
+                self.logger.log_error(
+                    f"NUMERIC REPORT ROUTE FAILED error={type(_numeric_error).__name__}")
             # 🚪 گیتِ واحدِ «اشتراک گروه» — فعال‌سازی + انقضا.
             #
             # اگر گروه هنوز «فعال» نشده باشد (تا رسیدنِ دستورِ فعال‌سازی) یا
