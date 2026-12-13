@@ -44,12 +44,34 @@ def command(value):
     value = _text(value)
     if value[:1] in ('!', '/'):
         value = value[1:]
-    for prefix, kind in (('اخراج نام', 'kick'), ('سکوت نام', 'removed')):
+    for prefix, kind in (('بررسی اخراج نام', 'preview'), ('اخراج نام', 'kick'), ('سکوت نام', 'removed')):
         if value == prefix or value.startswith((prefix + ' ', prefix + ':')):
             return kind, value[len(prefix):].lstrip(' :').strip()
     if value == 'لغو اخراج نام':
         return 'cancel', ''
     return None
+
+
+
+def name_key(value):
+    """Literal display-name matching, insensitive to spacing/join controls.
+
+    Do not strip punctuation/emoji, use fuzzy spelling, read bios or search
+    other members to fill the requested quota. Only the selected page changes.
+    """
+    value = normalize_name(unicodedata.normalize('NFKC', str(value or '')))
+    return ''.join(c for c in value if not c.isspace()
+                   and unicodedata.category(c) != 'Cf')
+
+
+def matches(phrase, display):
+    wanted = name_key(phrase)
+    return bool(wanted) and wanted in name_key(display)
+
+
+def _display(user):
+    return ' '.join(filter(None, (getattr(user, 'first_name', None),
+                                 getattr(user, 'last_name', None))))
 
 
 def authorized(chat_id, user_id, username=None):
@@ -122,6 +144,8 @@ class Result:
     failed: int = 0
     complete: bool = False
     stopped: bool = False
+    matched: int = 0
+    exempt: int = 0
 
 
 def summary(phrase, result):
@@ -198,6 +222,7 @@ async def snapshot(bot, chat_id, limit, cancelled):
             if type(count) is not int or count > offset:
                 raise ValueError('empty page without end evidence')
             break
+        _log(bot, f'page source=GetParticipants filter=Recent offset={offset} returned={len(rows)} requested={limit}')
         by_id = {getattr(u, 'id', None): u for u in users}
         for role in rows:
             uid = _role_id(role)
@@ -249,15 +274,17 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
                     or not is_active(chat_id) or restricted(chat_id, actor, phrase)
                     or time.monotonic() - started >= MAX_JOB_SECONDS)
         peer, members = await snapshot(bot, chat_id, limit, stopped)
-        wanted = normalize_name(phrase)
         for user, role in members:
             if stopped():
                 result.stopped = True
                 break
             result.scanned += 1
-            display = ' '.join(filter(None, (getattr(user, 'first_name', None),
-                                              getattr(user, 'last_name', None))))
-            if wanted not in normalize_name(display) or protected(bot, chat_id, actor, user, role):
+            display = _display(user)
+            if not matches(phrase, display):
+                continue
+            result.matched += 1
+            if protected(bot, chat_id, actor, user, role):
+                result.exempt += 1
                 continue
             try:
                 # Always ban: the group's automatic punishment/mute setting
@@ -309,8 +336,52 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
             await _reply(bot, event, summary(phrase, result))
         finally:
             state['job'] = None
-        _log(bot, f'finished scanned={result.scanned} banned={result.banned} failed={result.failed} complete={result.complete}')
+        _log(bot, f'finished scanned={result.scanned} matched={result.matched} exempt={result.exempt} banned={result.banned} failed={result.failed} complete={result.complete}')
     return result
+
+
+async def _preview_job(bot, event, chat_id, actor, username, phrase, control):
+    """Read only: show the actual first ten names and compare name matching.
+
+    Never infer that these entries equal the native app's visual sort order.
+    The user can compare this sample with that screen without banning anyone.
+    """
+    from modules.outgoing_sender import detach_from_dispatch
+    detach_from_dispatch()
+    state = _state(bot)
+    def stopped():
+        return (control['cancel'] or not authorized(chat_id, actor, username)
+                or not is_active(chat_id) or restricted(chat_id, actor, phrase))
+    try:
+        _peer, members = await snapshot(bot, chat_id, 100, stopped)
+        if stopped():
+            await event.reply('⎋ بررسی بدون اخراج متوقف شد؛ هیچ بن انجام نشد.')
+            return
+        old = sum(bool(normalize_name(phrase)) and
+                  normalize_name(phrase) in normalize_name(_display(u)) for u, _r in members)
+        matched = sum(matches(phrase, _display(u)) for u, _r in members)
+        exempt = sum(matches(phrase, _display(u)) and protected(bot, chat_id, actor, u, r)
+                     for u, r in members)
+        header = '🔎 بررسی فقط‌خواندنی؛ هیچ کاربری بن نشد'
+        text = (f'{header}\n\n'
+                'منبع: GetParticipants / Recent — ترتیب سرور، نه ترتیب تأییدشدهٔ برنامه\n'
+                f'اعضای دریافت‌شده: {number(len(members))}\n'
+                f'تطبیق روش قبلی: {number(old)}\n'
+                f'تطبیق با یکسان‌سازی فاصله و نیم‌فاصله: {number(matched)}\n'
+                f'مطابقِ محافظت‌شده: {number(exempt)}\n\n'
+                'ده نام اولِ همین پاسخ سرور؛ با بالای تب اعضا مقایسه کنید:\n')
+        for i, (user, _role) in enumerate(members[:10], 1):
+            name = ' '.join(_display(user).split())[:120] or '(نام خالی)'
+            text += f'{number(i)}. {name}\n'
+        await _reply(bot, event, _payload(text.rstrip(), [header]))
+        _log(bot, f'preview source=GetParticipants filter=Recent scanned={len(members)} old_matches={old} matches={matched} exempt={exempt} writes=0')
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        _log(bot, f'preview failed error={type(error).__name__}', error=True)
+        await event.reply('❌ بررسی فهرست اعضا کامل نشد؛ هیچ کاربری بن نشد.')
+    finally:
+        state['job'] = None
 
 
 async def handle(bot, event, chat_id, user_id, sender, text):
@@ -354,8 +425,19 @@ async def handle(bot, event, chat_id, user_id, sender, text):
         return True
     if cmd:
         phrase = cmd[1]
-        if not normalize_name(phrase) or len(phrase) > 100:
+        if not name_key(phrase) or len(phrase) > 100:
             await event.reply('نام مورد نظر را وارد کنید؛ مثال: اخراج نام بیو چک')
+            return True
+        if cmd[0] == 'preview':
+            state['flows'].pop(key, None)
+            control = {'key': key, 'cancel': False}
+            state['job'] = control
+            try:
+                control['task'] = asyncio.create_task(_preview_job(
+                    bot, event, chat_id, user_id, username, phrase, control))
+            except BaseException:
+                state['job'] = None
+                raise
             return True
         if len(state['flows']) >= MAX_FLOWS:
             state['flows'].pop(next(iter(state['flows'])))

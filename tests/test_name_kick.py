@@ -484,3 +484,107 @@ def test_restriction_added_after_menu_prevents_numeric_selection(monkeypatch):
         assert not bot.client.calls
         assert nk._state(bot)['job'] is None
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('phrase,display', [
+    ('بیو چک', 'علی بیوچک'),
+    ('بیوچک', 'علی بیو چک'),
+    ('بیو چک', 'بیو‌چک کن ببین'),
+    ('بیو‌چک', 'بیوچک کن ببین'),
+    ('بیو چک', '🥵بیو\u200dچک کن ببین چی گذاشتم'),
+    ('بیو چک', 'بیو\u200fچک'),
+    ('بیو چک', 'بیو\u2060چک'),
+    ('بیو چک', 'بیو\u00a0چک'),
+    ('بیو چک', 'بیو  چك'),
+    ('بیو چک', 'بیو\tچک'),
+])
+def test_name_spacing_and_join_controls_are_equivalent(phrase, display):
+    assert nk.matches(phrase, display)
+
+
+@pytest.mark.parametrize('phrase,display', [
+    ('بیو چک', 'بیو نگاه چک'),
+    ('بیو چک', 'بیو🔥چک'),
+    ('بیو چک', 'بیو.چک'),
+    ('بیو چک', 'نام کاملاً دیگر'),
+    ('', 'بیو چک'),
+    ('\u200d\u200f', 'بیو چک'),
+])
+def test_match_is_not_fuzzy_and_does_not_strip_punctuation(phrase, display):
+    assert not nk.matches(phrase, display)
+
+
+def test_multiple_spacing_variants_in_same_selected_page_are_all_matched():
+    async def run():
+        bot = bot_for([member(10, 'بیوچک'), member(11, 'بیو چک'),
+                       member(12, 'بیو‌چک'), member(13, 'بیو\u200dچک'),
+                       member(14, 'بیو نگاه چک')])
+        _, result = await execute(bot)
+        assert result.scanned == 5 and result.matched == 4
+        assert result.banned == 4 and result.exempt == 0
+        assert len(bot.client.calls) == 1 and bot.client.calls[0].offset == 0
+    asyncio.run(run())
+
+
+def test_read_only_preview_shows_actual_role_order_and_does_not_ban():
+    async def run():
+        members = [member(20, 'بیوچک'), member(10, 'بیو چک'), member(30, 'سوم')]
+        bot = bot_for(members)
+        event = Event()
+        assert await nk.handle(bot, event, CHAT, OWNER, NS(username=None), 'بررسی اخراج نام بیو چک')
+        task = nk._state(bot)['job']['task']
+        await task
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+        assert len(bot.client.calls) == 1 and bot.client.calls[0].limit == 100
+        assert bot.client.calls[0].offset == 0
+        text = event.sent[-1][0]
+        assert 'هیچ کاربری بن نشد' in text
+        assert 'تطبیق روش قبلی: 𝟭' in text
+        assert 'نیم‌فاصله: 𝟮' in text
+        assert text.index('𝟭. بیوچک') < text.index('𝟮. بیو چک') < text.index('𝟯. سوم')
+        assert 'ترتیب تأییدشدهٔ برنامه' in text
+        assert nk._state(bot)['job'] is None
+    asyncio.run(run())
+
+
+def test_preview_has_same_registered_permission_gate():
+    async def run():
+        bot = bot_for([member(10)])
+        event = Event()
+        await nk.handle(bot, event, CHAT, 5, NS(username=None), 'بررسی اخراج نام بیو چک')
+        assert event.sent[-1][0] == nk.DENIED
+        assert not bot.client.calls
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_preview_rejects_failed_page_without_mutation():
+    async def run():
+        bot = bot_for([])
+        class Broken(Client):
+            async def __call__(self, request):
+                raise RuntimeError('server error')
+        bot.client = Broken([])
+        event = Event()
+        await nk.handle(bot, event, CHAT, OWNER, NS(username=None), 'بررسی اخراج نام بیو چک')
+        await nk._state(bot)['job']['task']
+        assert 'کامل نشد' in event.sent[-1][0]
+        assert 'هیچ کاربری بن نشد' in event.sent[-1][0]
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+        assert nk._state(bot)['job'] is None
+    asyncio.run(run())
+
+
+def test_preview_drops_stale_destructive_menu_for_same_actor():
+    async def run():
+        bot = bot_for([])
+        event = Event()
+        sender = NS(username=None)
+        await nk.handle(bot, event, CHAT, OWNER, sender, 'اخراج نام دیگری')
+        assert nk._state(bot)['flows']
+        await nk.handle(bot, event, CHAT, OWNER, sender, 'بررسی اخراج نام بیو چک')
+        await nk._state(bot)['job']['task']
+        assert not nk._state(bot)['flows']
+        assert not await nk.handle(bot, event, CHAT, OWNER, sender, '1')
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+    asyncio.run(run())
