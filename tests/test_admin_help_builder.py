@@ -316,9 +316,10 @@ def test_n2_and_n3_examples():
     assert "🖍 فیلتر کردن نام های کاربران در گروه با دستور" in ADMIN_HELP_TEXT
     assert "فیلتر اسم ← فیلتر اسم عسل\nلغو اسم ← لغو اسم عسل\nنمایش لیست ← لیست فیلتر اسم" in ADMIN_HELP_TEXT
 
-    # اخراج یا سکوت دست جمعی (n2)
-    assert "📑 برای اخراج یا سکوت دست جمعی نام ها از تمام لیست اعضای گروه" in ADMIN_HELP_TEXT
-    assert "اخراج نام ← اخراج نام بیو چک\nسکوت نام ← سکوت نام بیو چک" in ADMIN_HELP_TEXT
+    # Bounded name bans only; the removed name-mute mode is not advertised.
+    assert "📑 اخراج جمعی بر اساس نام؛ انتخاب اسکن ۱۰۰، ۲۰۰ یا ۳۰۰ عضو اول" in ADMIN_HELP_TEXT
+    assert "اخراج نام ← اخراج نام بیو چک" in ADMIN_HELP_TEXT
+    assert "سکوت نام" not in ADMIN_HELP_TEXT
 
 
 def test_handler_admin_help_integration():

@@ -2,7 +2,7 @@
 ۱. تنظیم انقضا از ۱ روز تا ۴۰ روز و غیرفعال‌سازی آنی
 ۲. لیست سکوت و پاک لیست سکوت
 ۳. لیست اخراج و پاک لیست اخراج
-۴. سکوت نام [عبارت] و اخراج نام [عبارت]
+۴. حذف سکوت نام و اسکن محدود اخراج نام پس از انتخاب
 ۵. مجوزها (مدیر ثبت‌شده، مالک ثبت‌شده، مالک سراسری)
 """
 import asyncio
@@ -316,7 +316,7 @@ def test_permission_denial(tmp_path, monkeypatch):
     asyncio.run(_runner())
 
 
-def test_mute_and_kick_by_name(tmp_path, monkeypatch):
+def test_removed_name_mute_bounded_name_kick_and_existing_lists(tmp_path, monkeypatch):
     async def _runner():
         # راه‌اندازی فایل‌های موقت
         mms_file = tmp_path / "manual_mutes.json"
@@ -345,28 +345,22 @@ def test_mute_and_kick_by_name(tmp_path, monkeypatch):
         admin_user = FakeUser(888111, "علی", "مدیر", username="admin_ali")
         add_admin(chat_id, admin_user.id, admin_user.username)
 
-        target1 = FakeUser(3001, "علی", "رضایی")
-        target2 = FakeUser(3002, "علیرضا", "حسینی")
+        target1 = FakeUser(3001, "علی بیو چک", "رضایی")
+        target2 = FakeUser(3002, "رضا بیو چک", "حسینی")
         other = FakeUser(3003, "حسن", "جعلی")
 
         participants = [owner, admin_user, target1, target2, other]
         bot = FakeBot(participants)
 
-        # ۱. اجرای سکوت نام علی
+        # The removed name-mute route is now inert; normal mute/list features
+        # remain independently covered below using explicit seed records.
         event_mute = FakeEvent(chat_id, owner, "سکوت نام علی")
         await handle_new_message(bot, event_mute)
-
-        # نتیجه سکوت: تعداد ۲ نفر باید سکوت شده باشند
-        assert any("تعداد 2 کاربر با نام «علی» سکوت شدند." in r for r in event_mute.replies)
-        # بررسی اینکه هدف‌ها در manual_mute_storage هستند
-        muted_users = mms.get_muted_users(chat_id)
-        muted_ids = {u["user_id"] for u in muted_users}
-        assert "3001" in muted_ids
-        assert "3002" in muted_ids
-        # ادمین و مالک نباید باشند
-        assert str(admin_user.id) not in muted_ids
-        assert str(owner.id) not in muted_ids
-        assert "3003" not in muted_ids
+        assert any("حذف شده" in r for r in event_mute.replies)
+        assert bot.admin_actions.muted == []
+        assert mms.get_muted_users(chat_id) == []
+        for target in (target1, target2):
+            mms.add_manual_mute(chat_id, target.id, display_name=target.first_name)
 
         # ۲. اجرای «لیست سکوت»
         event_list_mute = FakeEvent(chat_id, owner, "لیست سکوت")
@@ -379,10 +373,29 @@ def test_mute_and_kick_by_name(tmp_path, monkeypatch):
         assert any("پاکسازی انجام شد تعداد = (" in r and "۲ نفر ) ✓" in r for r in event_clear_mute.replies)
         assert mms.get_muted_users(chat_id) == []
 
-        # ۴. اجرای اخراج نام علی
-        event_kick = FakeEvent(chat_id, owner, "اخراج نام علی")
+        # Explicit raw paging stub, not an unbounded get_participants call.
+        from types import SimpleNamespace
+        from splusthon.tl import types
+        from modules import name_kick
+        class PagedClient(FakeClient):
+            async def get_input_entity(self, peer):
+                return types.InputPeerChannel(chat_id, 42)
+            async def __call__(self, request):
+                assert type(request).__name__ == "GetParticipantsRequest"
+                assert request.limit == 100 and request.offset == 0
+                return SimpleNamespace(count=len(participants), users=participants,
+                    participants=[types.ChannelParticipant(u.id, None) for u in participants])
+        bot.client = PagedClient(participants)
+        bot.admin_actions.force_ban_user = bot.admin_actions.ban_user
+        event_kick = FakeEvent(chat_id, owner, "اخراج نام بیو چک")
         await handle_new_message(bot, event_kick)
-        assert any("تعداد 2 کاربر با نام «علی» اخراج شدند." in r for r in event_kick.replies)
+        assert any("اسکن 𝟭𝟬𝟬" in r for r in event_kick.replies)
+        assert bot.admin_actions.banned == []  # Selection is mandatory.
+        selection = FakeEvent(chat_id, owner, "1")
+        await handle_new_message(bot, selection)
+        result = await name_kick._state(bot)["job"]["task"]
+        assert result.scanned == len(participants) and result.banned == 2
+        assert {uid for _chat, uid in bot.admin_actions.banned} == {3001, 3002}
 
         # ۵. اجرای «لیست اخراج»
         event_list_kick = FakeEvent(chat_id, owner, "لیست اخراج")
