@@ -588,3 +588,95 @@ def test_preview_drops_stale_destructive_menu_for_same_actor():
         assert not await nk.handle(bot, event, CHAT, OWNER, sender, '1')
         bot.admin_actions.force_ban_user.assert_not_awaited()
     asyncio.run(run())
+
+
+def restricted_role(uid, *, left=False, cannot_view=False):
+    return types.ChannelParticipantBanned(
+        peer=types.PeerUser(uid), kicked_by=77, date=None,
+        banned_rights=types.ChatBannedRights(until_date=None,
+                                           send_messages=True,
+                                           view_messages=cannot_view),
+        left=left)
+
+
+def test_present_muted_member_is_not_exempt_just_because_role_says_banned():
+    user = member(10)
+    role = restricted_role(10)
+    bot = bot_for([user], [role])
+    assert nk.protection_reason(bot, CHAT, OWNER, user, role) is None
+    assert not nk.protected(bot, CHAT, OWNER, user, role)
+
+
+@pytest.mark.parametrize('left,cannot_view', [(True, False), (False, True), (True, True), (None, False)])
+def test_departed_banned_or_unverified_member_stays_protected(left, cannot_view):
+    user = member(10)
+    role = restricted_role(10, left=left, cannot_view=cannot_view)
+    bot = bot_for([user], [role])
+    assert nk.protected(bot, CHAT, OWNER, user, role)
+
+
+@pytest.mark.parametrize('uid,reason', [(1, 'command_actor'), (2, 'registered_admin'),
+                                       (3, 'vip'), (900, 'global_owner'), (999, 'bot_self')])
+def test_present_restricted_role_never_bypasses_local_protections(uid, reason):
+    user = member(uid)
+    role = restricted_role(uid)
+    assert nk.protection_reason(bot_for([user], [role]), CHAT, OWNER, user, role) == reason
+
+
+def test_restricted_role_id_must_match_the_actual_user():
+    user = member(10)
+    role = restricted_role(11)
+    assert nk.protection_reason(bot_for([user]), CHAT, OWNER, user, role) == 'role_identity_mismatch'
+
+
+def test_eighteen_present_restricted_matches_are_processed_sequentially():
+    async def run():
+        members = [member(i) for i in range(10, 28)]
+        roles = [restricted_role(u.id) for u in members]
+        bot = bot_for(members, roles)
+        _, result = await execute(bot)
+        assert result.scanned == result.matched == result.banned == 18
+        assert result.exempt == result.failed == 0
+        assert bot.admin_actions.force_ban_user.await_count == 18
+        assert len(bot.client.calls) == 1
+    asyncio.run(run())
+
+
+def test_preview_explains_real_exemptions_and_counts_sample_separately():
+    async def run():
+        members = [member(2), member(3), member(10), member(11), member(12), member(13)]
+        roles = [role(u.id) for u in members]
+        roles[2] = types.ChannelParticipantAdmin(10, 1, None, types.ChatAdminRights())
+        roles[3] = types.ChannelParticipantCreator(11, types.ChatAdminRights())
+        roles[4] = restricted_role(12)
+        roles[5] = NS(user_id=13)
+        bot = bot_for(members, roles)
+        event = Event()
+        await nk.handle(bot, event, CHAT, OWNER, NS(username=None), 'بررسی اخراج نام بیو چک')
+        await nk._state(bot)['job']['task']
+        text = event.sent[-1][0]
+        assert 'ادمین ثبت‌شده: 𝟭' in text
+        assert 'VIP: 𝟭' in text
+        assert 'ادمین واقعی گروه: 𝟭' in text
+        assert 'سازنده گروه: 𝟭' in text
+        assert 'نوع نقش ناشناخته: 𝟭' in text
+        assert 'مطابقِ قابل اخراج: 𝟭' in text
+        assert 'ChannelParticipantBanned: 𝟭' in text
+        assert 'تعداد اسکن بالاتر نوشته شده' in text
+        assert 'اعضای دریافت‌شده: 𝟲' in text
+        bot.admin_actions.force_ban_user.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_ordinary_member_subclass_is_not_mistaken_for_protected_role():
+    class Ordinary(types.ChannelParticipant):
+        pass
+    user = member(10)
+    r = Ordinary(10, None)
+    assert nk.protection_reason(bot_for([user], [r]), CHAT, OWNER, user, r) is None
+
+
+def test_zero_bans_header_does_not_claim_members_were_banned():
+    text, _entities = nk.summary('بیو چک', nk.Result(100, 0, 0, True))
+    assert text.startswith('ℹ️ اسکن تمام شد؛ کاربری اخراج نشد')
+    assert 'کاربران اخراج شدند' not in text

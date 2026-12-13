@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 
 from splusthon.tl import functions, types
@@ -151,6 +152,8 @@ class Result:
 def summary(phrase, result):
     header = ('✅ انجام شد اسکن تمام و کاربران اخراج شدند' if result.complete
               else '⚠️ اسکن کامل نشد؛ نتیجهٔ انجام‌شده تا این لحظه')
+    if result.complete and result.banned == 0:
+        header = 'ℹ️ اسکن تمام شد؛ کاربری اخراج نشد'
     if result.complete and result.failed:
         header = '⚠️ اسکن تمام شد؛ برخی اخراج‌ها ناموفق بودند'
     if result.stopped:
@@ -248,16 +251,76 @@ async def snapshot(bot, chat_id, limit, cancelled):
     return peer, selected
 
 
-def protected(bot, chat_id, actor, user, role):
+def protection_reason(bot, chat_id, actor, user, role):
+    """Return an exemption reason, or None for a positively identified member.
+
+    ChannelParticipantBanned is also the TL role of a *muted/restricted but
+    still present* member. It is not by itself evidence of admin privilege,
+    departure or a completed ban. Never relax unknown/left/native-admin roles.
+    """
     uid = getattr(user, 'id', None)
-    if (str(uid) == str(actor) or is_self_target(user, bot=bot)
-            or is_global_owner(uid) or str(uid) == str(get_group_owner(chat_id))
-            or is_admin(chat_id, uid, getattr(user, 'username', None))
-            or is_vip(chat_id, uid)):
-        return True
-    # Unknown/absent roles never authorize a destructive action. Native
-    # admins, creators, self and departed/banned records are all protected.
-    return type(role) is not types.ChannelParticipant
+    if type(uid) is not int or uid <= 0:
+        return 'invalid_user'
+    if str(uid) == str(actor):
+        return 'command_actor'
+    if is_self_target(user, bot=bot):
+        return 'bot_self'
+    if is_global_owner(uid):
+        return 'global_owner'
+    if str(uid) == str(get_group_owner(chat_id)):
+        return 'registered_owner'
+    if is_admin(chat_id, uid, getattr(user, 'username', None)):
+        return 'registered_admin'
+    if is_vip(chat_id, uid):
+        return 'vip'
+    if _role_id(role) != uid:
+        return 'role_identity_mismatch'
+    if isinstance(role, types.ChannelParticipantCreator):
+        return 'native_creator'
+    if isinstance(role, types.ChannelParticipantAdmin):
+        return 'native_admin'
+    if isinstance(role, types.ChannelParticipant):
+        return None
+    if isinstance(role, types.ChannelParticipantBanned):
+        rights = getattr(role, 'banned_rights', None)
+        if (getattr(role, 'left', None) is True
+                or getattr(rights, 'view_messages', None) is True):
+            return 'left_or_already_banned'
+        # from_reader explicitly decodes the left bit into bool. Missing or
+        # malformed metadata is UNKNOWN, not a license for a destructive RPC.
+        if (getattr(role, 'left', None) is False
+                and isinstance(rights, types.ChatBannedRights)
+                and getattr(rights, 'view_messages', None) in (None, False)):
+            return None
+        return 'unverified_restriction'
+    if isinstance(role, types.ChannelParticipantSelf):
+        return 'self_role'
+    if isinstance(role, types.ChannelParticipantLeft):
+        return 'departed_member'
+    return 'unknown_role'
+
+
+def protected(bot, chat_id, actor, user, role):
+    return protection_reason(bot, chat_id, actor, user, role) is not None
+
+
+_REASON_TEXT = {
+    'invalid_user': 'شناسه نامعتبر',
+    'command_actor': 'صادرکننده فرمان',
+    'bot_self': 'خود ربات',
+    'global_owner': 'مالک سراسری',
+    'registered_owner': 'مالک ثبت‌شده',
+    'registered_admin': 'ادمین ثبت‌شده',
+    'vip': 'VIP',
+    'role_identity_mismatch': 'عدم تطابق شناسه و نقش',
+    'native_creator': 'سازنده گروه',
+    'native_admin': 'ادمین واقعی گروه',
+    'left_or_already_banned': 'خارج‌شده یا ازقبل بن‌شده',
+    'unverified_restriction': 'اطلاعات محدودیت نامعتبر یا ناقص',
+    'self_role': 'نقش Self غیرقابل‌تأیید',
+    'departed_member': 'عضو خارج‌شده',
+    'unknown_role': 'نوع نقش ناشناخته',
+}
 
 
 async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
@@ -266,6 +329,7 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
     result = Result()
     state = _state(bot)
     started = time.monotonic()
+    exemption_reasons = Counter()
     try:
         if known_bot_id(bot=bot) is None:
             raise ValueError('verified bot identity unavailable')
@@ -283,8 +347,10 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
             if not matches(phrase, display):
                 continue
             result.matched += 1
-            if protected(bot, chat_id, actor, user, role):
+            reason = protection_reason(bot, chat_id, actor, user, role)
+            if reason is not None:
                 result.exempt += 1
+                exemption_reasons[reason] += 1
                 continue
             try:
                 # Always ban: the group's automatic punishment/mute setting
@@ -336,6 +402,7 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
             await _reply(bot, event, summary(phrase, result))
         finally:
             state['job'] = None
+        _log(bot, f'exemption_reasons={dict(exemption_reasons)}')
         _log(bot, f'finished scanned={result.scanned} matched={result.matched} exempt={result.exempt} banned={result.banned} failed={result.failed} complete={result.complete}')
     return result
 
@@ -360,20 +427,38 @@ async def _preview_job(bot, event, chat_id, actor, username, phrase, control):
         old = sum(bool(normalize_name(phrase)) and
                   normalize_name(phrase) in normalize_name(_display(u)) for u, _r in members)
         matched = sum(matches(phrase, _display(u)) for u, _r in members)
-        exempt = sum(matches(phrase, _display(u)) and protected(bot, chat_id, actor, u, r)
-                     for u, r in members)
+        reasons = Counter()
+        role_types = Counter()
+        for user, role in members:
+            if matches(phrase, _display(user)):
+                role_types[type(role).__name__] += 1
+                reason = protection_reason(bot, chat_id, actor, user, role)
+                if reason is not None:
+                    reasons[reason] += 1
+        exempt = sum(reasons.values())
         header = '🔎 بررسی فقط‌خواندنی؛ هیچ کاربری بن نشد'
         text = (f'{header}\n\n'
                 'منبع: GetParticipants / Recent — ترتیب سرور، نه ترتیب تأییدشدهٔ برنامه\n'
                 f'اعضای دریافت‌شده: {number(len(members))}\n'
                 f'تطبیق روش قبلی: {number(old)}\n'
                 f'تطبیق با یکسان‌سازی فاصله و نیم‌فاصله: {number(matched)}\n'
-                f'مطابقِ محافظت‌شده: {number(exempt)}\n\n'
-                'ده نام اولِ همین پاسخ سرور؛ با بالای تب اعضا مقایسه کنید:\n')
+                f'مطابقِ محافظت‌شده: {number(exempt)}\n'
+                f'مطابقِ قابل اخراج: {number(matched - exempt)}\n\n')
+        if reasons:
+            text += 'علت کنارگذاشتن نام‌های مطابق:\n'
+            for reason, count in sorted(reasons.items()):
+                text += f'{_REASON_TEXT[reason]}: {number(count)}\n'
+            text += '\n'
+        text += 'نوع نقش نام‌های مطابق در پاسخ سرور:\n'
+        for role_type, count in sorted(role_types.items()):
+            text += f'{role_type}: {number(count)}\n'
+        text += ('\nاین فقط نمونهٔ ده نام اول است؛ تعداد اسکن بالاتر نوشته شده.\n'
+                 'با بالای تب اعضا مقایسه کنید:\n')
         for i, (user, _role) in enumerate(members[:10], 1):
             name = ' '.join(_display(user).split())[:120] or '(نام خالی)'
             text += f'{number(i)}. {name}\n'
         await _reply(bot, event, _payload(text.rstrip(), [header]))
+        _log(bot, f'preview_exemptions={dict(reasons)} roles={dict(role_types)}')
         _log(bot, f'preview source=GetParticipants filter=Recent scanned={len(members)} old_matches={old} matches={matched} exempt={exempt} writes=0')
     except asyncio.CancelledError:
         raise
