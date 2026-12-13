@@ -55,19 +55,34 @@ def command(value):
 
 
 def name_key(value):
-    """Literal display-name matching, insensitive to spacing/join controls.
+    """Fold decorative Unicode without guessing different real letters.
 
-    Do not strip punctuation/emoji, use fuzzy spelling, read bios or search
-    other members to fill the requested quota. Only the selected page changes.
+    Compatibility letter styles, combining strike/underline/diacritics,
+    tatweel, separators, punctuation and emoji do not change the letter key.
+    Keep every actual letter/digit in order: no fuzzy matching, homoglyph
+    guessing, deleting intervening words, or compressing repeated real letters.
     """
+    from modules.profile_guard.matcher import normalize as fold_unicode
+    value = fold_unicode(value)
+    value = unicodedata.normalize('NFKD', value).casefold()
+    return ''.join(c for c in value if c.isalnum()
+                   and not unicodedata.category(c).startswith('M'))
+
+
+def _literal_name_key(value):
+    # Preserve symbol-only targets instead of reducing them to an empty key
+    # (which would otherwise match everybody). This is literal, not visual OCR.
     value = normalize_name(unicodedata.normalize('NFKC', str(value or '')))
-    return ''.join(c for c in value if not c.isspace()
-                   and unicodedata.category(c) != 'Cf')
+    return ''.join(c for c in value.casefold() if not c.isspace()
+                   and not unicodedata.category(c).startswith(('M', 'C')))
 
 
 def matches(phrase, display):
     wanted = name_key(phrase)
-    return bool(wanted) and wanted in name_key(display)
+    if wanted:
+        return wanted in name_key(display)
+    wanted = _literal_name_key(phrase)
+    return bool(wanted) and wanted in _literal_name_key(display)
 
 
 def _display(user):
@@ -441,7 +456,7 @@ async def _preview_job(bot, event, chat_id, actor, username, phrase, control):
                 'منبع: GetParticipants / Recent — ترتیب سرور، نه ترتیب تأییدشدهٔ برنامه\n'
                 f'اعضای دریافت‌شده: {number(len(members))}\n'
                 f'تطبیق روش قبلی: {number(old)}\n'
-                f'تطبیق با یکسان‌سازی فاصله و نیم‌فاصله: {number(matched)}\n'
+                f'تطبیق با حذف تزئینات، فاصله و نیم‌فاصله: {number(matched)}\n'
                 f'مطابقِ محافظت‌شده: {number(exempt)}\n'
                 f'مطابقِ قابل اخراج: {number(matched - exempt)}\n\n')
         if reasons:
@@ -510,7 +525,7 @@ async def handle(bot, event, chat_id, user_id, sender, text):
         return True
     if cmd:
         phrase = cmd[1]
-        if not name_key(phrase) or len(phrase) > 100:
+        if not (name_key(phrase) or _literal_name_key(phrase)) or len(phrase) > 100:
             await event.reply('نام مورد نظر را وارد کنید؛ مثال: اخراج نام بیو چک')
             return True
         if cmd[0] == 'preview':

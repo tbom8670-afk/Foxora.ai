@@ -504,13 +504,11 @@ def test_name_spacing_and_join_controls_are_equivalent(phrase, display):
 
 @pytest.mark.parametrize('phrase,display', [
     ('بیو چک', 'بیو نگاه چک'),
-    ('بیو چک', 'بیو🔥چک'),
-    ('بیو چک', 'بیو.چک'),
     ('بیو چک', 'نام کاملاً دیگر'),
     ('', 'بیو چک'),
     ('\u200d\u200f', 'بیو چک'),
 ])
-def test_match_is_not_fuzzy_and_does_not_strip_punctuation(phrase, display):
+def test_match_does_not_remove_actual_letters_or_match_empty(phrase, display):
     assert not nk.matches(phrase, display)
 
 
@@ -680,3 +678,69 @@ def test_zero_bans_header_does_not_claim_members_were_banned():
     text, _entities = nk.summary('بیو چک', nk.Result(100, 0, 0, True))
     assert text.startswith('ℹ️ اسکن تمام شد؛ کاربری اخراج نشد')
     assert 'کاربران اخراج شدند' not in text
+
+
+@pytest.mark.parametrize('phrase,display', [
+    ('بیو چک', 'بـیـو چـک'),
+    ('بـیـو چـک', 'بیوچک'),
+    ('بیو چک', 'ب̶ی̶و̶ چ̶ک̶'),
+    ('بیو چک', 'ب̷ی̷و̷ چ̷ک̷'),
+    ('بیو چک', 'ب̲ی̲و̲ چ̲ک̲'),
+    ('بیو چک', 'بِیُو چَکْ'),
+    ('بیو چک', 'ب.ی.و / چ.ک'),
+    ('بیو چک', 'بیو🔥چک'),
+    ('بیو چک', 'بیو.چک'),
+    ('بیو چک', 'ب💧ی🎀و ـ چ❤️ک'),
+    ('بیو چک', 'ب_ی_و_چ_ک'),
+    ('بیو چک', 'ﺑﻴﻮ ﭼﮏ'),
+    ('علی', 'عـل̶ی̶'),
+    ('Ali', '𝓐𝓵𝓲'),
+    ('Ali', 'ＡＬＩ'),
+    ('Ali', 'Ⓐⓛⓘ'),
+    ('Cafe', 'Café'),
+    ('123', '۱ـ۲ـ۳'),
+    ('۱۲۳', '𝟭.𝟮.𝟯'),
+    ('بیو چک', 'علی «بـیـو🔥چـک»'),
+])
+def test_decorative_unicode_does_not_hide_target_name(phrase, display):
+    assert nk.matches(phrase, display)
+
+
+@pytest.mark.parametrize('phrase,display', [
+    ('بیو چک', 'بیو نگاه چک'),
+    ('بیو چک', 'بیو123چک'),
+    ('بیو چک', 'بیییو چک'),
+    ('علی', 'عالی'),
+    ('Ali', 'Аli'),  # Cyrillic A is not guessed as a Latin A.
+    ('بیو چک', 'هر نام دیگر'),
+    ('', 'بـیـو چک'),
+    ('\u200d\u200f', 'بـیـو چک'),
+])
+def test_decorative_folding_preserves_real_letters_digits_and_spelling(phrase, display):
+    assert not nk.matches(phrase, display)
+
+
+@pytest.mark.parametrize('phrase,display,expected', [
+    ('❤️', 'علی ❤️', True),
+    ('❤️', 'علی 🎀', False),
+    ('🔥', '🔥', True),
+    ('🔥', 'نام بدون نماد', False),
+    ('...', '.', False),
+    ('', '🔥', False),
+])
+def test_symbol_only_phrase_is_literal_not_empty_wildcard(phrase, display, expected):
+    assert nk.matches(phrase, display) is expected
+
+
+def test_muted_decorated_names_are_banned_but_muted_admins_remain_protected():
+    async def run():
+        members = [member(10, 'بـیـو چـک'), member(11, 'ب̶ی̶و̶ چ̶ک̶'),
+                   member(12, 'ب💧ی🎀و چـک'), member(2, 'بـیـو چک')]
+        roles = [restricted_role(u.id) for u in members]
+        bot = bot_for(members, roles)
+        _, result = await execute(bot)
+        assert result.scanned == result.matched == 4
+        assert result.banned == 3 and result.exempt == 1 and result.failed == 0
+        assert {call.args[1] for call in bot.admin_actions.force_ban_user.call_args_list} == {10, 11, 12}
+        assert len(bot.client.calls) == 1
+    asyncio.run(run())
