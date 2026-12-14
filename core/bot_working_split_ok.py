@@ -3347,6 +3347,15 @@ class SoroushAntiSpamBot:
             except Exception as _numeric_error:
                 self.logger.log_error(
                     f"NUMERIC REPORT ROUTE FAILED error={type(_numeric_error).__name__}")
+            # Global-owner command may originate in a DM or group; the
+            # isolated worker rechecks ACTIVE destination groups and authority.
+            try:
+                from modules import owner_global_kick as _owner_global_kick
+                if await _owner_global_kick.handle(self, event):
+                    return
+            except Exception as _owner_kick_error:
+                self.logger.log_error(
+                    f"OWNER GLOBAL KICK ROUTE FAILED error={type(_owner_kick_error).__name__}")
             # 🚪 گیتِ واحدِ «اشتراک گروه» — فعال‌سازی + انقضا.
             #
             # اگر گروه هنوز «فعال» نشده باشد (تا رسیدنِ دستورِ فعال‌سازی) یا
