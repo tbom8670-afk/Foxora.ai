@@ -4307,11 +4307,10 @@ def _has_group_management_permission(bot, chat_id, user_id, username):
     # می‌رفت و همان گروه با شکلِ int و str دو کلیدِ جدا می‌ساخت.
     cache_key = (normalize_group_id(chat_id), user_id, normalized_username)
     now = _asyncio.get_running_loop().time()
-    cached = ADMIN_PERMISSION_CACHE.get(cache_key)
-    if cached and cached[0] > now:
-        return cached[1]
-    if cached:
-        ADMIN_PERMISSION_CACHE.pop(cache_key, None)
+    # Local role stores already cache file contents by mtime. Re-read the
+    # decision on every command: a TTL snapshot must never delay a grant,
+    # revocation or ownership change. Keep snapshots below for diagnostics
+    # and existing bounded runtime cleanup, not as an authorization source.
 
     group_owner_id = get_group_owner(chat_id)
     if is_global_owner(user_id):

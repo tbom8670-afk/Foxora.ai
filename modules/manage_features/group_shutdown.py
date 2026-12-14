@@ -77,7 +77,9 @@ QUEUE = PerGroupQueue(
     max_pending_per_key=8,
     max_pending_total=256,
     max_keys=256,
-    task_timeout=60.0,
+    # Peer/read/lock each have a 25s deadline; notification can take 35s.
+    # The outer watchdog must not cancel normal, bounded inner RPC handling.
+    task_timeout=120.0,
 )
 
 
@@ -929,6 +931,71 @@ def _collect_due_and_next_wake(now_ts: float) -> Tuple[List[Tuple[str, int]], Op
     return due, earliest_next
 
 
+def _consume_queue_result(future) -> None:
+    # The central scheduler intentionally does not wait for group workers.
+    # Failure recovery happens in error_callback; retrieve exceptions as well
+    # so they cannot become unobserved "Future exception was never retrieved".
+    if not future.cancelled():
+        future.exception()
+
+
+async def _queue_execution_failed(bot, gkey, schedule_id, error, logger=None):
+    """Persist outer worker failures that bypass the inner RPC exception path.
+
+    In particular wait_for cancels the inner coroutine before reporting an
+    outer queue timeout. Never leave that schedule permanently EXECUTING.
+    A late callback must not revive a cancelled/replaced/completed schedule.
+    """
+    log = logger or getattr(bot, "logger", None)
+    err_text = f"{type(error).__name__}: {error}"
+    with _STATE_LOCK:
+        with runtime_db.transaction(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM group_shutdown_schedules WHERE group_id = ?",
+                (gkey,),
+            ).fetchone()
+            if (row is None or int(row["schedule_id"]) != int(schedule_id)
+                    or row["status"] != STATUS_EXECUTING):
+                return
+            rec = _row_to_dict(row)
+            attempts = rec["attempts"] + 1
+            wait_s = flood_seconds(error)
+            transient = not _is_permanent_lock_error(error) and (
+                wait_s is not None or is_transient(error)
+                or isinstance(error, asyncio.TimeoutError))
+            retry = transient and attempts < MAX_EXEC_RETRIES
+            delay = float(wait_s) if wait_s is not None and wait_s > 0 else min(15.0, 2.0 ** attempts)
+            status = STATUS_RETRY_PENDING if retry else STATUS_FAILED
+            next_ts = now_timestamp() + delay if retry else None
+            conn.execute(
+                """UPDATE group_shutdown_schedules
+                   SET status=?, attempts=?, next_attempt_ts=?, last_error=?, lock_status=?
+                   WHERE group_id=? AND schedule_id=? AND status=?""",
+                (status, attempts, next_ts, err_text,
+                 rec["lock_status"] if retry else LOCK_FAILED,
+                 gkey, int(schedule_id), STATUS_EXECUTING),
+            )
+            row = conn.execute(
+                "SELECT * FROM group_shutdown_schedules WHERE group_id=?", (gkey,),
+            ).fetchone()
+        if retry:
+            _ACTIVE_SCHEDULES[gkey] = _row_to_dict(row)
+        else:
+            _ACTIVE_SCHEDULES.pop(gkey, None)
+    _wake_scheduler()
+    if log and hasattr(log, "log_error"):
+        log.log_error(
+            f"[GROUP_SHUTDOWN] QUEUE EXECUTION FAILED group={gkey} "
+            f"schedule_id={schedule_id} attempts={attempts}/{MAX_EXEC_RETRIES} "
+            f"status={status} error={err_text}")
+    if not retry:
+        template = texts.group_shutdown_optional_template(
+            "api_error", chat_id=rec["raw_chat_id"], error=err_text)
+        if template:
+            text, entities = template if isinstance(template, tuple) else (str(template), [])
+            await _send_group_notification(bot, rec["raw_chat_id"], None, text, entities, log)
+
+
 async def run_due_once(bot=None, logger=None) -> int:
     """بررسی فوری تمام سررسیدها و ارسال به صف اختصاصی گروه‌ها (مفید برای بازیابی و تست)."""
     active_bot = bot if bot is not None else _BOUND_BOT
@@ -950,7 +1017,10 @@ async def run_due_once(bot=None, logger=None) -> int:
                 ),
                 dedupe_key=f"shutdown:{sid}",
                 logger=active_log,
+                error_callback=lambda error, gk=gkey, s=sid: _queue_execution_failed(
+                    active_bot, gk, s, error, active_log),
             )
+            fut.add_done_callback(_consume_queue_result)
             futures.append(fut)
             dispatched += 1
         except QueueFull as q_exc:
@@ -990,14 +1060,17 @@ async def _central_scheduler_loop() -> None:
                 due_items, earliest_next = _collect_due_and_next_wake(now_timestamp())
                 for gkey, sid in due_items:
                     try:
-                        await QUEUE.submit(
+                        future = await QUEUE.submit(
                             gkey,
                             lambda gk=gkey, s=sid, b=bot, lg=logger: _execute_group_shutdown(
                                 b, gk, s, logger=lg
                             ),
                             dedupe_key=f"shutdown:{sid}",
                             logger=logger,
+                            error_callback=lambda error, gk=gkey, s=sid, b=bot, lg=logger: _queue_execution_failed(
+                                b, gk, s, error, lg),
                         )
+                        future.add_done_callback(_consume_queue_result)
                     except QueueFull as q_exc:
                         if "duplicate" not in str(q_exc).lower():
                             with _STATE_LOCK:
