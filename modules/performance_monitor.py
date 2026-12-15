@@ -4,7 +4,10 @@ The hot path only updates small in-memory aggregates.  It never logs each slow
 message, writes state, resolves peers, or makes an RPC.  This is deliberate:
 monitoring must not become the source of the latency it observes.
 
-Owner delivery is throttled separately from internal aggregation: at most one
+Owner slowness delivery is disabled by default at the owner's request.
+Internal bounded aggregation remains active; error/crash reports are unrelated.
+Explicit internal opt-in remains available for compatibility/testing.
+When opted in, owner delivery is throttled separately from internal aggregation: at most one
 owner message per cooldown window, and only for paths that are actually severe
 (>=1000ms) or repeatedly slow.
 """
@@ -106,6 +109,7 @@ class SlowProcessMonitor:
         queue_size: Optional[int] = None,
         state_path: Optional[os.PathLike] = None,
         send_timeout: float = 30.0,
+        owner_notifications: bool = False,
         # Compatibility-only names from the previous monitor API.
         cooldown_seconds: Optional[float] = None,
         global_min_interval_seconds: Optional[float] = None,
@@ -159,6 +163,9 @@ class SlowProcessMonitor:
         )
         self.client = client
         self.logger = logger
+        # No environment/legacy threshold setting can re-enable these DMs.
+        # Production constructors omit this argument and remain silent.
+        self.owner_notifications = owner_notifications is True
         self.send_timeout = max(1.0, float(send_timeout))
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=selected_queue_size)
         self._alert_task: Optional[asyncio.Task] = None
@@ -184,7 +191,7 @@ class SlowProcessMonitor:
             method(message)
 
     def start(self) -> bool:
-        if self._closed:
+        if self._closed or not self.owner_notifications:
             return False
         if self._alert_task is None or self._alert_task.done():
             self._alert_task = asyncio.create_task(
@@ -241,7 +248,7 @@ class SlowProcessMonitor:
             return False
         if self._quiet_until and time.monotonic() < self._quiet_until:
             return False
-        if self._alert_task is None or self._alert_task.done():
+        if self.owner_notifications and (self._alert_task is None or self._alert_task.done()):
             try:
                 self.start()
             except RuntimeError:
@@ -278,6 +285,8 @@ class SlowProcessMonitor:
             aggregate.update(event)
         self.trim_batch()
 
+        if not self.owner_notifications:
+            return False
         real_now = time.time()
         now = real_now if now_epoch is None else float(now_epoch)
         if elapsed < self.alert_threshold_ms:
@@ -315,6 +324,8 @@ class SlowProcessMonitor:
         )
 
     async def _send(self, text: str, context: str) -> bool:
+        if not self.owner_notifications:
+            return False
         if self._rpc_pressure() >= self.rpc_pressure_limit:
             return False
         try:
@@ -402,6 +413,8 @@ class SlowProcessMonitor:
         return dropped
 
     async def flush_batch(self) -> bool:
+        if not self.owner_notifications:
+            return False
         if not self._batch or self._rpc_pressure() >= self.rpc_pressure_limit:
             return False
         snapshot = self._owner_snapshot()

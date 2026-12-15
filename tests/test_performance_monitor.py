@@ -53,7 +53,7 @@ class MonitorTests(unittest.TestCase):
     def test_routine_event_is_silent_and_only_aggregated(self):
         async def scenario():
             logger, client = Logger(), Client(self.owner_id)
-            monitor = SlowProcessMonitor(client, logger, batch_interval_seconds=3600)
+            monitor = SlowProcessMonitor(client, logger, owner_notifications=True, batch_interval_seconds=3600)
             self.assertFalse(monitor.record(total_ms=400, chat_id=1, message_id=2, handler="normal"))
             self.assertEqual(logger.infos, [])
             self.assertEqual(client.sent, [])
@@ -68,7 +68,7 @@ class MonitorTests(unittest.TestCase):
     def test_severe_event_alerts_once_per_30_seconds(self):
         async def scenario():
             logger, client = Logger(), Client(self.owner_id)
-            monitor = SlowProcessMonitor(client, logger, alert_interval_seconds=30, batch_interval_seconds=3600)
+            monitor = SlowProcessMonitor(client, logger, owner_notifications=True, alert_interval_seconds=30, batch_interval_seconds=3600)
             self.assertTrue(monitor.record(total_ms=1001, chat_id=1, message_id=2, handler="slow", now_epoch=100))
             self.assertFalse(monitor.record(total_ms=2000, chat_id=1, message_id=3, handler="slow", now_epoch=120))
             await monitor.queue.join()
@@ -82,7 +82,7 @@ class MonitorTests(unittest.TestCase):
     def test_batch_aggregates_all_same_paths_without_terminal_log_noise(self):
         async def scenario():
             logger, client = Logger(), Client(self.owner_id)
-            monitor = SlowProcessMonitor(client, logger, batch_interval_seconds=3600)
+            monitor = SlowProcessMonitor(client, logger, owner_notifications=True, batch_interval_seconds=3600)
             for ms in (200, 600, 900):
                 monitor.record(total_ms=ms, chat_id=5, message_id=ms, handler="pipeline")
             await monitor.flush_batch()
@@ -99,7 +99,7 @@ class MonitorTests(unittest.TestCase):
         async def scenario():
             logger, client = Logger(), Client(self.owner_id)
             client._sender = type("Sender", (), {"_pending_state": list(range(8))})()
-            monitor = SlowProcessMonitor(client, logger, rpc_pressure_limit=8, batch_interval_seconds=3600)
+            monitor = SlowProcessMonitor(client, logger, owner_notifications=True, rpc_pressure_limit=8, batch_interval_seconds=3600)
             self.assertTrue(monitor.record(total_ms=1200, chat_id=1, message_id=2, handler="blocked"))
             await monitor.queue.join()
             self.assertFalse(await monitor.flush_batch())
@@ -140,7 +140,7 @@ class MonitorTests(unittest.TestCase):
     def test_receive_under_500ms_is_not_reported_until_it_repeats(self):
         async def scenario():
             logger, client = Logger(), Client(self.owner_id)
-            monitor = SlowProcessMonitor(client, logger, batch_interval_seconds=3600)
+            monitor = SlowProcessMonitor(client, logger, owner_notifications=True, batch_interval_seconds=3600)
             self.assertFalse(monitor.record(
                 total_ms=400,
                 chat_id=11,
@@ -171,6 +171,7 @@ class MonitorTests(unittest.TestCase):
             monitor = SlowProcessMonitor(
                 client,
                 logger,
+                owner_notifications=True,
                 alert_interval_seconds=0,
                 batch_interval_seconds=3600,
                 cooldown_seconds=15 * 60,
@@ -203,6 +204,7 @@ class MonitorTests(unittest.TestCase):
             monitor = SlowProcessMonitor(
                 client,
                 logger,
+                owner_notifications=True,
                 alert_interval_seconds=0,
                 batch_interval_seconds=3600,
                 cooldown_seconds=15 * 60,
@@ -256,6 +258,7 @@ class MonitorTests(unittest.TestCase):
             monitor = SlowProcessMonitor(
                 client,
                 logger,
+                owner_notifications=True,
                 batch_interval_seconds=3600,
                 cooldown_seconds=15 * 60,
             )
