@@ -28,7 +28,7 @@ import asyncio
 import time
 from collections import OrderedDict
 
-from modules.full_purge import texts
+from modules.full_purge import texts, diagnostics
 
 # ---------------------------------------------------------------------------
 # ثابت‌های اجرایی
@@ -37,6 +37,7 @@ BATCH_SIZE = 100            # سقفِ شناسه در یک RPC حذف (سرور
 PAGE_SIZE = 100             # ظرفیتِ هر درخواست خواندنِ تاریخچه
 READ_PARALLEL = 2           # خواندنِ چند صفحه هم‌زمان (فقط بعد از صفحهٔ اول)
 DELETE_PARALLEL = 4         # چند RPC حذف هم‌زمان برای همین گروه
+IO_RPC_TIMEOUT = 75.0      # allow the SDK's built-in <=60s flood wait
 RPC_TIMEOUT = 10.0          # سقفِ انتظار هر RPC
 MAX_RETRY = 3               # تلاشِ مجدد برای خطاهای موقت
 FLOOD_MAX_WAIT = 60.0       # FloodWaitهای کوتاه را صبر می‌کنیم، بلندتر را نه
@@ -129,32 +130,33 @@ def _message_id(message):
 
 
 def _peer(bot, chat_id):
-    """همان ``InputPeer`` کش‌شدهٔ گروه؛ بدونِ آن شناسهٔ خام (مثل بقیهٔ حذف‌ها)."""
-    cache = getattr(bot, "reply_input_peer_cache", None)
-    if cache:
-        try:
-            peer = cache.get(chat_id)
-        except Exception:
-            peer = None
-        if peer is not None:
+    """Use canonical group keys, never resolve a positive group ID as a user."""
+    from modules.manage_features.peers import group_peer
+    from modules.group_id import normalize_group_id
+    from splusthon.tl import types
+    peer = group_peer(bot, chat_id)
+    if isinstance(peer, int):
+        return peer  # canonical negative group fallback supplied by group_peer
+    if isinstance(peer, (types.InputPeerChannel, types.InputChannel)):
+        if str(peer.channel_id) == normalize_group_id(chat_id):
+            return (peer if isinstance(peer, types.InputPeerChannel) else
+                    types.InputPeerChannel(peer.channel_id, peer.access_hash))
+    elif isinstance(peer, types.InputPeerChat):
+        if peer.chat_id == abs(int(chat_id)):
             return peer
-        wanted = str(chat_id)
-        try:
-            for cached_id, cached_peer in list(cache.items()):
-                if cached_peer is not None and str(cached_id) == wanted:
-                    return cached_peer
-        except Exception:
-            pass
-    return chat_id
+    raise ValueError("purge_group_peer_identity_mismatch")
 
 
 async def _rpc(coro, *, label, chat_id, logger):
     """اجرای یک RPC با timeout؛ خطا را برمی‌گرداند به‌جای پرتاب."""
     try:
-        return await asyncio.wait_for(coro, timeout=RPC_TIMEOUT), None
+        return await asyncio.wait_for(
+            coro, timeout=IO_RPC_TIMEOUT if label in {"get_messages", "delete_messages"}
+            else RPC_TIMEOUT), None
     except asyncio.CancelledError:
         raise
     except Exception as error:
+        diagnostics.record(label, error)
         if logger is not None:
             try:
                 logger.log_error(
@@ -166,7 +168,7 @@ async def _rpc(coro, *, label, chat_id, logger):
         return None, error
 
 
-async def fetch_page(bot, chat_id, *, max_id=0, page_size=PAGE_SIZE, logger=None):
+async def _fetch_page_once(bot, chat_id, *, max_id=0, page_size=PAGE_SIZE, logger=None):
     """یک صفحهٔ تاریخچه از جدید به قدیم (``id < max_id``).
 
     خروجی ``(ids, error)``؛ ``ids`` بدونِ تکرار و نزولی است. ``min_id`` برای
@@ -180,8 +182,8 @@ async def fetch_page(bot, chat_id, *, max_id=0, page_size=PAGE_SIZE, logger=None
         bot.client.get_messages(peer, **kwargs),
         label="get_messages", chat_id=chat_id, logger=logger,
     )
-    if result is None:
-        return [], error
+    if result is None or result is False:
+        return [], error or RuntimeError("history_missing_response")
     rows = result if isinstance(result, (list, tuple)) else [result]
     ids = []
     for message in rows:
@@ -191,7 +193,26 @@ async def fetch_page(bot, chat_id, *, max_id=0, page_size=PAGE_SIZE, logger=None
         if message_id and message_id > 0 and message_id not in ids:
             ids.append(message_id)
     ids.sort(reverse=True)
+    if rows and not ids:
+        return [], ValueError("history_invalid_response")
+    if max_id and any(value >= max_id for value in ids):
+        return [], ValueError("history_cursor_not_advancing")
     return ids, None
+
+
+async def fetch_page(bot, chat_id, *, max_id=0, page_size=PAGE_SIZE, logger=None):
+    # Retry the SAME cursor; never mistake a transient failure for end-of-history.
+    for attempt in range(MAX_RETRY):
+        ids, error = await _fetch_page_once(
+            bot, chat_id, max_id=max_id, page_size=page_size, logger=logger)
+        if error is None or not _is_transient(error) or attempt + 1 == MAX_RETRY:
+            return ids, error
+        wait = flood_seconds(error)
+        if wait is not None and wait > FLOOD_MAX_WAIT:
+            return ids, error
+        await asyncio.sleep(wait + 0.5 if wait is not None
+                            else min(2.0, 0.25 * (2 ** attempt)))
+    return [], RuntimeError("history_retry_exhausted")
 
 
 async def _delete_once(bot, chat_id, ids, logger=None):
@@ -201,7 +222,12 @@ async def _delete_once(bot, chat_id, ids, logger=None):
         bot.client.delete_messages(peer, list(ids)),
         label="delete_messages", chat_id=chat_id, logger=logger,
     )
-    return result is not None and error is None, error
+    valid = bool(result)
+    if isinstance(result, (list, tuple)):
+        valid = bool(result) and all(bool(item) for item in result)
+    if not valid and error is None:
+        diagnostics.record('delete_messages', RuntimeError('missing_ack'))
+    return valid and error is None, error
 
 
 async def _delete_with_retry(bot, chat_id, ids, *, logger=None):
@@ -282,23 +308,19 @@ async def delete_batch(bot, chat_id, ids, *, logger=None, _depth=0):
     return deleted_a + deleted_b, failed_a + failed_b
 
 
-async def count_remaining(bot, chat_id, *, logger=None, max_pages=5):
-    """پس از پایان: آیا پیامِ قابل‌حذفی مانده؟ (تأییدِ واقعی، نه ادعا)
-
-    فقط برای گزارش است: اگر پیامِ جان‌مانده‌ای پیدا شود، شمارش و علتش
-    برمی‌گردد تا کاربر بداند (و دوباره دستور بزند).
-    """
+async def count_remaining(bot, chat_id, *, logger=None, max_pages=MAX_PAGES):
+    """Verification must reach history end; read failure is never an empty result."""
     remaining = []
     max_id = 0
     for _ in range(max_pages):
         ids, error = await fetch_page(bot, chat_id, max_id=max_id, logger=logger)
-        if error is not None or not ids:
-            break
+        if error is not None:
+            raise error
+        if not ids:
+            return remaining
         remaining.extend(ids)
         max_id = min(ids)
-        if len(remaining) > 500:
-            break
-    return remaining
+    raise RuntimeError("history_page_guard_reached")
 
 
 class StatusEditor:
@@ -326,7 +348,7 @@ class StatusEditor:
     async def maybe_update(self, *, deleted, duration, state="running",
                            remaining=None, total=None, lock_released=False,
                            force=False):
-        if not self.available:
+        if self.message is None or (not force and not self.available):
             return False
         now = time.monotonic()
         if not force:
@@ -341,11 +363,13 @@ class StatusEditor:
             return False
         entities = texts.status_entities(text)
         try:
-            await asyncio.wait_for(
+            sent = await asyncio.wait_for(
                 self.bot.client.edit_message(
                     self.message, text, formatting_entities=entities),
                 timeout=RPC_TIMEOUT,
             )
+            if sent is None or sent is False:
+                raise RuntimeError('status_missing_ack')
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -386,6 +410,8 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
     خروجی: ``deleted / scanned / pages / failed / unreachable / remaining /
     cancelled / reason / elapsed / lock_released``.
     """
+    if is_running(chat_id):
+        return {"deleted": 0, "reason": "already_running"}
     started = clock()
     state = {"running": True, "started_at": started, "deleted": 0}
     _register(chat_id, state)
@@ -400,14 +426,23 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
     pending = []
     undeliverable = set()
     remaining = []
+    verified = False
+    verifying = False
 
     async def publish(force=False, state_name="running", **extra):
         if status is None:
             return
-        await status.maybe_update(
-            deleted=deleted, duration=clock() - started, state=state_name,
-            force=force, **extra,
-        )
+        try:
+            await status.maybe_update(
+                deleted=deleted, duration=clock() - started, state=state_name,
+                force=force, **extra,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            diagnostics.record('status', error)
+            # A presentation error must not abort deletion or leak the active slot.
+            pass
 
     async def sweep(max_id_start):
         """یک پیمایشِ کامل از جدید به قدیم. خروجی: ``(pages, max_id, error)``."""
@@ -418,12 +453,13 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
                 bot, chat_id, max_id=max_id, logger=logger)
             if error is not None:
                 return pages, max_id, error
-            ids = [value for value in ids if value not in protected]
             if not ids:
                 return pages, max_id, None
-            pages += 1
-            scanned += len(ids)
+            # Advance on RAW history, even if the entire page is our own status.
             max_id = min(ids)
+            pages += 1
+            ids = [value for value in ids if value not in protected]
+            scanned += len(ids)
 
             batches = [ids[index:index + BATCH_SIZE]
                        for index in range(0, len(ids), BATCH_SIZE)]
@@ -440,18 +476,22 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
                             continue
                         pending.append(value)
 
-            await asyncio.gather(*[_worker(batch) for batch in batches],
-                                 return_exceptions=True)
+            results = await asyncio.gather(*[_worker(batch) for batch in batches],
+                                           return_exceptions=True)
+            for batch, outcome in zip(batches, results):
+                if isinstance(outcome, asyncio.CancelledError):
+                    raise outcome
+                if isinstance(outcome, BaseException):
+                    diagnostics.record('delete_messages', outcome)
+                    pending.extend(batch)
             state["deleted"] = deleted
             await publish(total=scanned, remaining=len(pending))
-        return pages, max_id, None
+        return pages, max_id, RuntimeError("history_page_guard_reached")
 
     try:
         if on_lock is not None:
             locked = bool(await on_lock())
-        if status is not None:
-            await status.maybe_update(deleted=0, duration=0.0,
-                                      state="locked", force=True)
+        await publish(force=True, state_name="locked")
         await publish(force=True)
 
         # ---- موجِ اول: از جدیدترین پیام تا قدیمی‌ترین ----
@@ -475,8 +515,12 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
                                if value not in protected)
             await publish(total=scanned, remaining=len(pending))
 
+        undeliverable = set(pending)
         # ---- تأییدِ واقعی: چیزی مانده؟ ----
+        if error is not None and reason is None:
+            reason = f"read_error:{error.__class__.__name__}"
         if verify and not cancelled:
+            verifying = True
             for _round in range(VERIFY_ROUNDS):
                 remaining = await count_remaining(bot, chat_id, logger=logger)
                 remaining = [value for value in remaining
@@ -494,6 +538,8 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
             remaining = await count_remaining(bot, chat_id, logger=logger)
             remaining = [value for value in remaining if value not in protected]
             undeliverable = set(remaining)
+            verified = True
+            verifying = False
 
         if error is not None and reason is None:
             reason = f"read_error:{error.__class__.__name__}"
@@ -501,7 +547,9 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
         cancelled = True
         reason = "cancelled"
     except Exception as error:                       # noqa: BLE001
-        reason = f"error:{error.__class__.__name__}"
+        diagnostics.record('job', error)
+        prefix = 'verification_error' if verifying else 'error'
+        reason = reason or f"{prefix}:{error.__class__.__name__}"
         if logger is not None:
             try:
                 logger.log_error(
@@ -511,30 +559,29 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
     finally:
         elapsed = clock() - started
         released = False
-        if locked and on_unlock is not None:
-            try:
-                released = bool(await on_unlock())
-            except Exception as unlock_error:        # noqa: BLE001
-                if logger is not None:
-                    try:
-                        logger.log_error(
-                            "FULL PURGE UNLOCK FAILED "
-                            f"chat_id={chat_id} error={unlock_error!r}")
-                    except Exception:
-                        pass
-        if status is not None:
+        try:
+            if locked and on_unlock is not None:
+                try:
+                    released = bool(await on_unlock())
+                    if not released and reason is None:
+                        reason = "unlock_failed"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    diagnostics.record('unlock', error)
+                    if reason is None:
+                        reason = "unlock_failed"
             if cancelled or reason:
                 final_state = "failed"
             elif undeliverable:
                 final_state = "partial"
             else:
                 final_state = "done"
-            await status.maybe_update(
-                deleted=deleted, duration=elapsed, state=final_state,
-                remaining=len(undeliverable), lock_released=released,
-                force=True)
-        state["running"] = False
-        _unregister(chat_id)
+            await publish(force=True, state_name=final_state,
+                          remaining=len(undeliverable), lock_released=released)
+        finally:
+            state["running"] = False
+            _unregister(chat_id)
         if logger is not None:
             try:
                 logger.log_info(
@@ -554,6 +601,7 @@ async def run(bot, chat_id, *, status: StatusEditor | None = None,
         "unreachable": len(undeliverable),
         "remaining": len(undeliverable),
         "remaining_ids": sorted(undeliverable)[:20],
+        "verified": verified,
         "cancelled": cancelled,
         "reason": reason,
         "elapsed": elapsed,

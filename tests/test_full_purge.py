@@ -434,7 +434,7 @@ def test_08_status_message():
           result2)
     check("خطای ویرایش لاگ شد و حلقه نشد",
           sum("STATUS EDIT FAILED" in row for row in bot2.logger.errors)
-          <= core.MAX_STATUS_FAILURES,
+          <= core.MAX_STATUS_FAILURES + 1,  # one final forced edit remains allowed
           bot2.logger.errors[:3])
 
 
