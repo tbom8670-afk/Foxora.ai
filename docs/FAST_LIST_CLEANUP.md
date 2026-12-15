@@ -1,9 +1,48 @@
-# Sequential real mute release, live status and owner diagnostics
+# Sequential mute release, 404 peer recovery, live status and diagnostics
 
 Commands and original permission/two-factor gates remain unchanged. This
 revision changes **mute-list cleanup**; ban cleanup keeps its previous
 three-request batches and scoped storage semantics. No core, session,
 credentials, owner settings, API privileges or RPC-governor edits.
+
+## Observed numeric-lookup 404 and the recovery path
+
+The phone's automatic owner report now confirms 368/368 failures at
+`resolve_user: NotFoundError / 404 / NOT_FOUND`, before any unmute request.
+The installed SPlusthon numeric `PeerUser` resolver uses cached peers first,
+then `GetUsersRequest(InputUser(uid, access_hash=0))` on a miss. A 404 there
+must not be treated as proof that the group member has disappeared. The prior
+cleanup implementation had no alternate identity source after this failure.
+
+`mute_peer_recovery.Resolver` keeps the normal successful typed-user path.
+Only on the observed 404 does it lazily load **the current channel's restricted
+participants**, using `GetParticipantsRequest(ChannelParticipantsBanned(''))`.
+This is NOT a Recent/all-members scan. It matches participant user IDs with
+full server User entities, then keeps only IDs already present in the stored
+mute-list snapshot. It requires genuine usable access hashes via normal
+`utils.get_input_peer(..., check_hash=True)` and matching user identity. No
+zero-hash guesses, renamed-username guesses or arbitrary new moderation targets.
+
+Finish the filtered snapshot before mutating any of its users, so successful
+releases cannot shift later pagination offsets. Read at most 200 rows/page,
+60 pages, six seconds/page and eighteen seconds for the entire recovery.
+The current target gets an extra eighteen seconds of outer deadline while
+one-time recovery remains possible; ordinary AdminActions deadlines remain.
+Already completed/protected IDs are removed from the resolver's wanted set.
+
+After the first numeric 404, use the recovered peers or cache-only memory/
+session APIs for later targets. Do not repeat the failing GetUsers lookup for
+every stored ID. Recovery is attempted at most once per job, never on generic
+ValueError, auth failure, permissions failure or FloodWait. A recovery FloodWait
+stops the job; malformed/incomplete/repeating pages, unusable or min User
+entities, missing row/entity matches and wrong peer types fail closed. Discard
+partial snapshots after failure/timeout. Missing users stay in the local list.
+
+A failed recovery adds a distinct private diagnostic stage:
+`بازیابی شناسه از فهرست محدودشدگان همین گروه`. A successful recovery is not
+counted as an unsuccessful release and does not produce a false error report.
+All live formatting, one-by-one execution, background lifetime, private-owner
+routing and actual-acknowledgement storage safeguards remain unchanged.
 
 ## Execution
 
@@ -21,7 +60,8 @@ There is **one release worker**, as explicitly requested: take an ID from the
 stored manual-mute list, resolve just that user, immediately submit its real
 unmute operation, and move straight to the next ID once it finishes. There
 is no artificial per-user sleep, only a cooperative zero-duration yield.
-No GetParticipants/GetParticipant scan or all-user preflight. Active counter
+No all-members/GetParticipant scan or all-user preflight. The one-time
+restricted-only recovery described above is used only after numeric 404. Active counter
 is at most one, not an invented high sample number. Status I/O cannot delay
 release work. Atomic local writes remain batched per three successful
 completions, plus a final partial flush, for storage efficiency.
@@ -109,8 +149,9 @@ whose logs are unavailable.
 
 ## Source backups and tests
 
-Pre-edit source-only backup/base hashes in each repository:
-`backups/runtime/before-owner-mute-diagnostics/` (Git-ignored). Source edits are
+Latest pre-edit source-only backup/base hashes in each repository:
+`backups/runtime/before-mute-404-peer-recovery/` (Git-ignored). Previous
+`before-owner-mute-diagnostics/` backups remain. Source edits are
 independently applied; divergent cores remain untouched. No user/runtime data,
 .env or sessions are deleted or replaced.
 
@@ -125,7 +166,16 @@ independently applied; divergent cores remain untouched. No user/runtime data,
   changed to requested sequential semantics; ban expectations remain unchanged.
   Router tests explicitly await the registered background task before checking
   final mute state. These three dedicated files total **61** cases.
-- Expanded 18-file regression selection: **456 passed per repository**, one
+- 21 new `test_mute_peer_recovery.py` cases exercise the installed fork's
+  real UserMethods resolver, actual TL request resolution and byte serialization
+  with a no-network backend. The 368-user cold-cache/404 reproduction requires
+  one failing GetUsers call, two restricted-only pages, then 368 sequential
+  EditBanned requests with genuine server-provided matching hashes. It also
+  covers cross-group/non-target isolation, RPC failures, missing server users,
+  one-shot recovery failure diagnostics, FloodWait, min/missing/wrong-type
+  entities, malformed/repeating pages, time/page bounds and no auth retry.
+  All four dedicated cleanup test files now total **82** cases.
+- Expanded 19-file regression selection: **477 passed per repository**, one
   known unrelated shutdown test deselected. Includes normal list routing,
   message limits, two-factor gate/router, self shield, owner global kick,
   shutdown/admin regressions, name kick, outgoing RPC lifecycle, per-chat
@@ -135,7 +185,8 @@ independently applied; divergent cores remain untouched. No user/runtime data,
   test-double unawaited-coroutine warnings are unrelated and not hidden.
 
 No live account/phone deployment, production timing or server-state audit has
-been performed. The screenshot's prior 346 failed attempts cannot be assigned
-an exact cause without real error data; this patch adds automatic diagnostics
-and fixes the independently reproducible dispatcher-lifetime problem.
+been performed. The later automatic report identifies numeric peer resolution
+as the failure stage for all 368 users; the installed fork's cold-cache route
+and its correction are reproduced offline. The filtered recovery API's actual
+availability and user entities on the phone still require production execution.
 Pull and restart each bot after verified publication.

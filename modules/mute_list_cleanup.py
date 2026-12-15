@@ -14,6 +14,7 @@ from splusthon.tl import types
 
 from modules import list_cleanup as common, manual_mute_storage as storage
 from modules import mute_cleanup_diagnostics as diagnostics
+from modules.mute_peer_recovery import Resolver
 
 WORKERS = 1
 SAVE_BATCH = 3
@@ -137,21 +138,6 @@ class LiveStatus:
         await self.publish()
 
 
-async def resolve_user(client, uid):
-    """Resolve just this user, once; no group-ID fallback or full User lookup.
-
-    Passing a typed PeerUser uses SPlusthon's memory/session cache first and
-    prevents an ID collision from selecting a channel. Cache misses may need
-    one normal user lookup; we never invent an access hash or scan members.
-    """
-    peer = await client.get_input_entity(types.PeerUser(uid))
-    if not isinstance(peer, (types.InputPeerUser, types.InputUser)):
-        raise ValueError('release target is not an input user')
-    if peer.user_id != uid:
-        raise ValueError('release target identity mismatch')
-    return peer
-
-
 async def run(bot, event, chat_id, sender, resolved_chat=None):
     summary = diagnostics.Summary()
     items = storage.get_muted_users(chat_id)
@@ -182,6 +168,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
     stop = False
     peer = resolved_chat
     cancelled = False
+    resolver = None
 
     def flush():
         if not pending:
@@ -205,7 +192,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
         try:
             user = None
             if hasattr(bot.client, 'get_input_entity'):
-                user = await resolve_user(bot.client, uid)
+                user = await resolver.resolve(uid)
             stage = 'unmute_rpc'
             result = await bot.admin_actions.unmute_user(
                 chat_id, uid, user=user, chat=peer, strict_ack=True)
@@ -230,7 +217,8 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
             counts.active += 1
             try:
                 try:
-                    outcome = await asyncio.wait_for(release(uid), common.ACTION_TIMEOUT)
+                    outcome = await asyncio.wait_for(
+                        release(uid), common.ACTION_TIMEOUT + (resolver.extra_timeout if resolver else 0))
                 except asyncio.TimeoutError:
                     summary.add('target_timeout')
                     outcome = 'fail'
@@ -252,6 +240,8 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
                 summary.add('commit', exc)
                 bot.logger.log_error(f'MUTE CLEANUP COMMIT FAILED {chat_id}/{uid}: {exc!r}')
             finally:
+                if resolver is not None:
+                    resolver.completed(uid)
                 counts.active -= 1
             # Fast completions cannot starve status or normal moderation.
             await asyncio.sleep(0)
@@ -269,6 +259,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
                 from modules.manage_features.peers import group_peer
                 peer = await asyncio.wait_for(bot.client.get_input_entity(
                     peer if peer is not None else group_peer(bot, chat_id)), 12)
+            resolver = Resolver(bot.client, peer, set(queue), summary.add)
             workers = asyncio.gather(*(worker() for _ in range(min(WORKERS, len(queue)))))
             try:
                 await asyncio.shield(workers)

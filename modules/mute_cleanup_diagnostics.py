@@ -31,6 +31,7 @@ def record(stage, error=None):
 
 LABELS = {
     'resolve_user': 'شناسایی کاربر', 'resolve_chat': 'شناسایی گروه',
+    'recover_restricted': 'بازیابی شناسه از فهرست محدودشدگان همین گروه',
     'unmute_rpc': 'رد درخواست رفع سکوت', 'unmute_false': 'پاسخ ناموفق بدون جزئیات',
     'rpc_empty_ack': 'پاسخ خالی سرور', 'rpc_false_ack': 'پاسخ منفی سرور',
     'circuit_open': 'توقف موقت درخواست به‌علت خطاهای قبلی',
