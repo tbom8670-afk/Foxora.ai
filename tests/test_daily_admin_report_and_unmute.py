@@ -266,6 +266,9 @@ def test_list_and_clear_formatting(tmp_path, monkeypatch):
         # تست پاک لیست سکوت
         event_clear_mute = FakeEvent(chat_id, owner, "پاک لیست سکوت")
         await handle_new_message(bot, event_clear_mute)
+        job = getattr(bot, '_mute_cleanup_task', None)
+        if job is not None:
+            await job
         assert any("● تعداد سکوت شده ها : 𝟯" in r for r in event_clear_mute.replies)
         assert len(bot.admin_actions.unmuted) == 3
         assert mms.get_muted_users(chat_id) == []

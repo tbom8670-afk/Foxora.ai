@@ -1,122 +1,141 @@
-# Current-group list cleanup and live mute status
+# Sequential real mute release, live status and owner diagnostics
 
-Commands and router permission/two-factor gates are unchanged. The latest
-change affects **mute-list clearing only**; ban-list clearing retains its
-previous bounded batch implementation. No core, RPC governor, session,
-credential, owner or group-settings changes are needed.
+Commands and original permission/two-factor gates remain unchanged. This
+revision changes **mute-list cleanup**; ban cleanup keeps its previous
+three-request batches and scoped storage semantics. No core, session,
+credentials, owner settings, API privileges or RPC-governor edits.
 
-## Mute status layout
+## Execution
 
-One initial message, then edits to that exact message. Native Bold over the
-text, a native Blockquote over the header, and a separate Blockquote over the
-terminal footer. No Markdown markers, blank lines or divider rules. All
-entity offsets/lengths are UTF-16 code units (including mathematical digits
-and emoji).
+The normal router now passes `background=True` to `list_cleanup.start` for
+mute clearing, after authorization/two-factor. The shared per-bot guard is
+claimed synchronously before task creation. A strong reference is retained
+on `bot._mute_cleanup_task`; completion/cancellation releases only that job's
+own claim. A stale callback cannot unlock a newer job. The normal dispatcher
+returns without awaiting hundreds of users, so its default 90-second handler
+deadline cannot cancel the cleanup job. Direct internal callers can still
+await completion using the default `background=False` (offline tests and
+embedders); that is not the production router mode.
+
+There is **one release worker**, as explicitly requested: take an ID from the
+stored manual-mute list, resolve just that user, immediately submit its real
+unmute operation, and move straight to the next ID once it finishes. There
+is no artificial per-user sleep, only a cooperative zero-duration yield.
+No GetParticipants/GetParticipant scan or all-user preflight. Active counter
+is at most one, not an invented high sample number. Status I/O cannot delay
+release work. Atomic local writes remain batched per three successful
+completions, plus a final partial flush, for storage efficiency.
+
+Reuse the already-resolved group peer. Resolve the current user with typed
+`PeerUser(uid)` via SPlusthon memory/session cache first, then its ordinary
+lookup on a cache miss. Require a matching InputPeerUser/InputUser; never
+guess access hashes, resolve unknown user IDs as groups or fetch the full
+member list. User resolution is necessary when that peer is absent from
+cache, not a second member scan. One timed request covers this target; the
+existing AdminActions action deadline, circuit breaker and transport/governor
+limits stay intact. Server refusals cannot be forced to succeed.
+
+Only an affirmative AdminActions result with a nonempty/nonfalse API
+acknowledgement counts as a release. Remove only acknowledged IDs in the
+current group; retain failed/protected IDs and concurrently added other IDs.
+Full existing runtime/spam-punishment lifecycle cleanup is retained. Self
+and message-limit-mute protection remain. No claim of atomicity against an
+unrelated command re-muting the exact same user concurrently.
+
+FloodWait stops further dequeueing without retrying or bypassing rate limits.
+Actual task cancellation settles at most the one current timed operation,
+flushes acknowledgements and edits a stopped footer. No automatic resume
+on restart; abrupt process death between acknowledgement and commit can
+still leave stale local records. Original ban-clearing safeguards are kept,
+including preserving other groups' ban lists and manual/message-limit mutes.
+
+## One editable status
+
+Native Bold; header/footer each use a separate native Blockquote. All entity
+coordinates use UTF-16 code units. Exactly five adjacent running lines:
 
 ```text
-● تعداد سکوت شده ها : 𝟱𝟬𝟬
-☴ آزاد شده: 𝟮𝟬𝟬
-☴ بـررسی‌شده: 𝟵/𝟱𝟬𝟬
-☴ در حـال آزاد شدن : 𝟭𝟳𝟬
-☴ تـعداد در صف آزاد شدن : 𝟭𝟬𝟬
+● تعداد سکوت شده ها : 𝟯𝟲𝟴
+☴ آزاد شده: 𝟬
+☴ بـررسی‌شده: 𝟬/𝟯𝟲𝟴
+☴ در حـال آزاد شدن : 𝟬
+☴ تـعداد در صف آزاد شدن : 𝟯𝟲𝟴
 ```
 
-The above values are typography examples only, NOT a plausible live state.
-In real operation, active operations never exceed three. `بررسی‌شده` is the
-number of completed attempts/local invalid-or-duplicate entries, not a
-separate scan. The denominator is the initial stored-list length. Queued
-means not yet started; active includes resolving that target and awaiting
-its release. Counters are never invented to imitate the sample values.
+Edit that same returned message, coalesced every 1.5 seconds while running
+and once finally; no blank lines, dividers or Markdown markers. Await the
+initial send in its own task with `DISPATCH_ACTIVE_VAR=False`, so production
+wrappers return a real editable reference rather than enqueueing/returning
+None. Restore the context afterward. Configured photo overlay behavior is
+retained. Slow/failed status I/O cannot hold up unmute work. No replacement
+message spam if edits fail; status FloodWait disables further status edits.
 
-On successful completion append exactly one adjacent final quoted line:
-`پاکسازی انجام شد✅`. Protected entries are retained and reported separately.
-Failures, cancellation, storage errors and FloodWait use an honest warning
-footer, not the success footer. Unattempted IDs remain queued in a stopped
-status, rather than being mislabeled checked/failed.
+Checked counts finished attempts, including locally invalid/duplicate records;
+queued counts unattempted users. Failed/stopped work is not labeled released.
+Append `پاکسازی انجام شد✅` in a final adjacent quoted line on success;
+otherwise append the appropriate honest failure/cancellation warning. Retained
+protected entries are listed separately.
 
-Edits are coalesced to at most one every 1.5 seconds while running, plus the
-final edit (which can occur sooner). Unchanged text is not edited. Status
-network I/O has an eight-second timeout and runs independently of releases;
-slow or failed status I/O cannot hold up the first/next user. Send the initial
-status with `DISPATCH_ACTIVE_VAR=False` in the status task only, so production
-outgoing wrappers return the actual sent message rather than enqueueing and
-returning None. This retains transport/governor protections and restores the
-context afterward; it does not bypass command authorization. If a command
-photo is configured, existing overlay behavior is retained and edits target
-that returned message/caption. No replacement-message spam on edit failures.
+## One private diagnostic report per unsuccessful job
 
-## Mute throughput and safety
+`mute_cleanup_diagnostics.FAILURE_SINK` is a task-local ContextVar active only
+around that cleanup's current target. AdminActions records self protection,
+circuit-open refusal, absent/false acknowledgement, RPC exceptions and its
+inner action timeout before returning False. The worker records resolution,
+outer timeout, invalid-record, persistence and cancellation failures. Ordinary
+moderation calls outside this context do not gain report side effects.
 
-- Start directly from `manual_mute_storage.get_muted_users(chat_id)`. There
-  is no GetParticipants/GetParticipant scan, removed-members pagination,
-  username preflight, or all-users verification pass.
-- Three continuously fed workers, not barriered batches: as soon as any
-  worker finishes its user, it starts the next queued ID. A slow first user
-  cannot hold up every third user in the list. No task per list entry.
-- Reuse an already-resolved group input peer without another resolver call.
-- Resolve only the current user, using typed `PeerUser(uid)` so SPlusthon
-  checks its memory/session cache first. On cache miss, one normal user
-  resolution may be necessary. Require a matching InputPeerUser/InputUser;
-  reject self/non-user/mismatched peers. Never invent access hashes, mistake
-  a user for a group, or retry an unknown user as a negative group ID/full
-  User lookup. Immediately unmute that user after resolution.
-- The per-user deadline covers resolution and release. Existing action
-  timeout, circuit breaker, RPC governor and rate limits remain unchanged.
-- Require affirmative AdminActions and nonempty/nonfalse RPC acknowledgement.
-  This is acknowledgement-based, not a post-release participant audit; real
-  server state misreporting cannot be excluded without live investigation.
-- Self and message-limit-muted users are not released. Clear the complete
-  existing runtime punishment lifecycle for confirmed releases. Remove only
-  successful IDs from the current group's manual list; failed/protected IDs
-  and concurrently added other IDs remain. This is not a general transaction
-  against unrelated commands concurrently re-muting the very same user.
-- Atomic storage/count persistence per three successful completions, then a
-  final partial flush. Stop dequeuing on FloodWait. No automatic retries,
-  account switching, process restart or rate-limit bypass.
-- Cancellation stops further dequeues, lets only the at-most-three in-flight
-  timed requests settle, commits their confirmations, edits a stopped footer
-  and propagates cancellation. No orphan workers/status tasks. Abrupt process
-  death between server acknowledgement and persistence can still leave stale
-  local records; no automatic resume is claimed.
+At job end, aggregate counts and failure causes into **one send attempt** to
+the **current configured global owner only**. Status-send/edit failure also
+qualifies for a diagnostic, even when releases succeeded. Success/only-protected
+jobs do not produce an error DM. No per-user report spam.
 
-## Ban behavior retained
+Resolve the recipient with the existing `resolve_private_owner_peer`, validate
+a matching private-user identity, and recheck global ownership after resolution
+before sending. No hard-coded owner/group-owner/username fallback. Send with
+plain parse mode. If private delivery is forbidden, the owner is unavailable,
+resolution fails or transport fails, write a safe local delivery-failure class;
+never post diagnostic contents publicly or retry endlessly. DM delivery itself
+cannot be guaranteed when the server forbids it.
 
-Three-operation batches; scoped removal of successful IDs, never
-`remove_banned_everywhere`. Failed, malformed and protected entries remain.
-Ban clearing retains manual/message-limit mutes. Existing plain start/progress/
-result replies for bans are intentionally unchanged by the mute-only request.
-The shared per-bot guard still prevents overlapping mute/ban list cleanups.
+The bounded report contains group ID, counters, human-readable failure stages,
+sanitized exception class names, numeric RPC codes and a finite allowlist of
+RPC error identifiers. It does **not** include raw exception bodies, tracebacks,
+request reprs, access hashes, user lists, message content, tokens, .env or
+session data. At most twelve displayed distinct causes and 3400 characters.
+This reveals the actual code path/failure class without asking the user for
+terminal screenshots, but does not invent an explanation for older failures
+whose logs are unavailable.
 
-## Backup and offline validation
+## Source backups and tests
 
-Source-only pre-edit backup/base hashes for both repositories:
-`backups/runtime/before-live-mute-cleanup/` (ignored by Git). Earlier patch
-backups remain. No secrets, sessions or runtime user-data backups are made.
-Cores remain independently divergent and untouched in this revision.
+Pre-edit source-only backup/base hashes in each repository:
+`backups/runtime/before-owner-mute-diagnostics/` (Git-ignored). Source edits are
+independently applied; divergent cores remain untouched. No user/runtime data,
+.env or sessions are deleted or replaced.
 
-- `tests/test_live_mute_cleanup.py`: 21 new cases for exact screenshot-style
-  text/entities/UTF-16, truthful terminal states, same-message live edits,
-  slow-send independence, continuous scheduling despite a held user,
-  production dispatch wrapper/context restoration, resolved-chat reuse,
-  typed-user validation, single failed lookup without fallback/scanning,
-  protected targets, real AdminActions requests, edit failure, FloodWait and
-  cancellation.
-- `tests/test_list_cleanup.py`: 23 existing cases retained and adapted for
-  live mute output and truthful checked/queued semantics. Covers boundedness,
-  acknowledgement failures, persistence, cross-group isolation, concurrent
-  new other IDs, cancellation and shared guard. These two files total **44**.
-- Expanded 17-file regression selection: **439 passed per repository**, one
-  known pre-existing shutdown test excluded. Coverage includes list router,
-  message limits, two-factor gate/router, self shield, global owner kick,
+- 17 new `test_mute_cleanup_diagnostics.py` cases: real GroupDispatcher deadline
+  reproduction with continuing background work, sequential order, synchronous
+  duplicate guard, stale callbacks, cancellation-before-start, one aggregate
+  report, real AdminActions refusal/timeout details, raw-secret exclusion,
+  boundedness, current-owner-only private delivery, owner changes, wrong/group
+  peers, DM failure without public fallback, and no error report for success.
+- 44 retained/adapted cleanup cases in `test_list_cleanup.py` and
+  `test_live_mute_cleanup.py`. Prior concurrent-mute expectations are explicitly
+  changed to requested sequential semantics; ban expectations remain unchanged.
+  Router tests explicitly await the registered background task before checking
+  final mute state. These three dedicated files total **61** cases.
+- Expanded 18-file regression selection: **456 passed per repository**, one
+  known unrelated shutdown test deselected. Includes normal list routing,
+  message limits, two-factor gate/router, self shield, owner global kick,
   shutdown/admin regressions, name kick, outgoing RPC lifecycle, per-chat
   concurrency, low-latency queues and numeric reporting. The excluded
-  `test_native_admin_real_role_check_and_revocation` expects a numeric chat
-  where the existing handler supplies a Channel at line 492; unrelated to
-  this change. Two previously observed unawaited-coroutine warnings occur in
-  violator test doubles. No unrelated production fix is included.
+  `test_native_admin_real_role_check_and_revocation` expects numeric chat vs
+  the existing resolved Channel at line 492. Two previously observed violator
+  test-double unawaited-coroutine warnings are unrelated and not hidden.
 
-No live phone/account session, actual server restriction audit or production
-speed measurement has been performed. Network latency, entity cache misses,
-RPC-governor contention and rate limits remain real constraints. No fixed
-speedup or exact screenshot pixel match across client fonts/themes is claimed.
-Pull and restart each bot after verified publication to activate the update.
+No live account/phone deployment, production timing or server-state audit has
+been performed. The screenshot's prior 346 failed attempts cannot be assigned
+an exact cause without real error data; this patch adds automatic diagnostics
+and fixes the independently reproducible dispatcher-lifetime problem.
+Pull and restart each bot after verified publication.

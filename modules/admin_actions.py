@@ -4,6 +4,7 @@
 import asyncio
 import inspect
 import re
+from modules.mute_cleanup_diagnostics import record as _mute_failure
 from modules.group_stats import add_deleted
 from modules.group_id import normalize_group_id
 from modules.cache_manager import (
@@ -218,6 +219,8 @@ class AdminActions:
         try:
             return await asyncio.wait_for(operation, timeout=timeout_seconds)
         except asyncio.TimeoutError:
+            if action == "unmute":
+                _mute_failure("action_timeout", asyncio.TimeoutError())
             self.logger.log_error(
                 f"MODERATION ACTION TIMEOUT action={action} user_id={user_id} "
                 f"timeout_seconds={timeout_seconds}"
@@ -382,8 +385,10 @@ class AdminActions:
         if await self._is_self_target_blocked(
             chat_id, user_id, user=user, action_name="unmute_user"
         ):
+            _mute_failure("self_protected")
             return False
         if not self.circuit_breaker.can_execute(chat_id, "unmute"):
+            _mute_failure("circuit_open")
             return False
         try:
             user_peer = await self._input_entity(
@@ -392,6 +397,7 @@ class AdminActions:
             if await self._is_self_target_blocked(
                 chat_id, user_id, user=user_peer, action_name="unmute_user"
             ):
+                _mute_failure("self_protected")
                 return False
             cached_chat = self._cached_chat_peer(chat_id)
             chat_peer = await self._input_entity(
@@ -446,6 +452,7 @@ class AdminActions:
                     until_date=None
                 )
             if strict_ack and (result is None or result is False):
+                _mute_failure("rpc_empty_ack" if result is None else "rpc_false_ack")
                 return False
             self.circuit_breaker.record_success(chat_id)
 
@@ -453,10 +460,12 @@ class AdminActions:
             return True
 
         except (ChatAdminRequiredError, UserAdminInvalidError) as e:
+            _mute_failure("unmute_rpc", e)
             self._record_permission_failure(chat_id, e)
             self.logger.log_error(f"خطا در unmute {user_id} (عدم دسترسی ادمین): {e}")
             return False
         except Exception as e:
+            _mute_failure("unmute_rpc", e)
             if _is_flood_wait(e):
                 raise
             from modules.cache_manager import is_permission_error

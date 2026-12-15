@@ -1,7 +1,7 @@
-"""One editable mute-cleanup status and a bounded, continuously fed pipeline.
+"""One editable status and sequential, immediate stored-list mute release.
 
-The snapshot is our stored manual-mute list, never a server member scan.
-Status I/O runs independently and cannot hold up the first/next release.
+No member scan or all-user preflight. Status I/O is independent of releases;
+actual failure causes are aggregated once for the current global owner's DM.
 """
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from splusthon import utils
 from splusthon.tl import types
 
 from modules import list_cleanup as common, manual_mute_storage as storage
+from modules import mute_cleanup_diagnostics as diagnostics
 
-WORKERS = 3
+WORKERS = 1
+SAVE_BATCH = 3
 EDIT_INTERVAL = 1.5
 STATUS_TIMEOUT = 8
 MATH_DIGITS = str.maketrans('0123456789', '𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵')
@@ -75,12 +77,13 @@ def render(c):
 
 
 class LiveStatus:
-    def __init__(self, bot, event, counts):
+    def __init__(self, bot, event, counts, summary=None):
         self.bot, self.event, self.counts = bot, event, counts
         self.done = asyncio.Event()
         self.sent = None
         self.last = None
         self.disabled = False
+        self.summary = summary
 
     async def publish(self, *, first=False):
         if self.disabled:
@@ -118,6 +121,8 @@ class LiveStatus:
                 return
             if 'flood' in name or hasattr(exc, 'seconds'):
                 self.disabled = True
+            if self.summary is not None:
+                self.summary.add('status', exc)
             self.bot.logger.log_error(f'MUTE CLEANUP STATUS FAILED: {exc!r}')
 
     async def run(self):
@@ -148,6 +153,7 @@ async def resolve_user(client, uid):
 
 
 async def run(bot, event, chat_id, sender, resolved_chat=None):
+    summary = diagnostics.Summary()
     items = storage.get_muted_users(chat_id)
     counts = Counts(total=len(items))
     queue = deque()
@@ -162,6 +168,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
         except (ValueError, TypeError, AttributeError):
             counts.failed += 1
             counts.checked += 1
+            summary.add('invalid_record')
             continue
         if uid in seen:
             counts.checked += 1
@@ -169,7 +176,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
         seen.add(uid)
         queue.append(uid)
     counts.queued = len(queue)
-    status = LiveStatus(bot, event, counts)
+    status = LiveStatus(bot, event, counts, summary)
     status_task = asyncio.create_task(status.run(), name='mute-cleanup-status')
     pending = []
     stop = False
@@ -188,20 +195,32 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
     async def release(uid):
         if common.is_self_target(uid, bot=bot) or common._limit_muted(chat_id, uid):
             return 'skip'
+        detailed = False
+        stage = 'resolve_user'
+        def capture(where, error=None):
+            nonlocal detailed
+            detailed = True
+            summary.add(where, error)
+        token = diagnostics.FAILURE_SINK.set(capture)
         try:
             user = None
             if hasattr(bot.client, 'get_input_entity'):
                 user = await resolve_user(bot.client, uid)
-            # Unmute immediately after resolving THIS target, never after an
-            # all-user verification pass. The full operation has one deadline.
+            stage = 'unmute_rpc'
             result = await bot.admin_actions.unmute_user(
                 chat_id, uid, user=user, chat=peer, strict_ack=True)
+            if result is not True and not detailed:
+                summary.add('unmute_false')
             return 'ok' if result is True else 'fail'
         except Exception as exc:
+            if not detailed:
+                summary.add(stage, exc)
             bot.logger.log_error(f'MUTE LIST RELEASE FAILED {chat_id}/{uid}: {exc!r}')
             if 'flood' in type(exc).__name__.lower() or hasattr(exc, 'seconds'):
                 return 'flood'
             return 'fail'
+        finally:
+            diagnostics.FAILURE_SINK.reset(token)
 
     async def worker():
         nonlocal stop
@@ -213,13 +232,14 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
                 try:
                     outcome = await asyncio.wait_for(release(uid), common.ACTION_TIMEOUT)
                 except asyncio.TimeoutError:
+                    summary.add('target_timeout')
                     outcome = 'fail'
                 counts.checked += 1
                 if outcome == 'ok':
                     pending.append(uid)
                     counts.released += 1
                     common._release_runtime(bot, chat_id, uid)
-                    if len(pending) >= WORKERS:
+                    if len(pending) >= SAVE_BATCH:
                         flush()
                 elif outcome == 'skip':
                     counts.skipped += 1
@@ -229,6 +249,7 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
                         counts.stopped = stop = True
             except Exception as exc:
                 counts.error = stop = True
+                summary.add('commit', exc)
                 bot.logger.log_error(f'MUTE CLEANUP COMMIT FAILED {chat_id}/{uid}: {exc!r}')
             finally:
                 counts.active -= 1
@@ -253,22 +274,27 @@ async def run(bot, event, chat_id, sender, resolved_chat=None):
                 await asyncio.shield(workers)
             except asyncio.CancelledError:
                 counts.cancelled = stop = cancelled = True
-                # Finish only the in-flight timed requests; no next dequeue.
+                summary.add('cancelled')
+                # Finish only the current timed request; no next dequeue.
                 await workers
     except asyncio.CancelledError:
         counts.cancelled = cancelled = True
+        summary.add('cancelled')
     except Exception as exc:
         counts.error = True
+        summary.add('resolve_chat', exc)
         bot.logger.log_error(f'MUTE CLEANUP FAILED {chat_id}: {exc!r}')
     finally:
         try:
             flush()
         except Exception as exc:
             counts.error = True
+            summary.add('commit', exc)
             bot.logger.log_error(f'MUTE CLEANUP FINAL COMMIT FAILED: {exc!r}')
         counts.terminal = True
         status.done.set()
         await status_task
+        await diagnostics.deliver(bot, chat_id, counts, summary)
     if cancelled:
         raise asyncio.CancelledError
     common.admin_tools.log_action(chat_id, sender, 'پاک لیست سکوت')

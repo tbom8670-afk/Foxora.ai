@@ -1412,6 +1412,9 @@ def test_edge_bot_without_ban_permission_and_api_mute_failure_and_pending_recove
         calls_before = len(client.edit_banned_calls)
         clear_ev = FakeEvent(client=client, sender=manager, text="پاک لیست سکوت")
         await message_handler.handle_new_message(bot, clear_ev)
+        job = getattr(bot, '_mute_cleanup_task', None)
+        if job is not None:
+            await job
         assert len(client.edit_banned_calls) == calls_before
         assert message_limit.is_muted_by_limit(CHAT_ID, normal.id) is True
 

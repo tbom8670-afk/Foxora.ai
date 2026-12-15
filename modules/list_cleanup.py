@@ -1,8 +1,7 @@
-"""Bounded current-group release; no member scan, global erasure or retry.
+"""Scoped list release with a shared per-bot guard.
 
-Awaited by the normal router (including its two-factor gate). Three RPCs at
-most per bot, one cleanup at a time. Commit each small batch before yielding
-for progress so partial results survive later failures/cancellation.
+The router launches sequential mute cleanup as an owned background task;
+ban cleanup retains its bounded three-request batches and awaited result.
 """
 from __future__ import annotations
 
@@ -52,21 +51,45 @@ async def _reply(event, text):
         return None
 
 
-async def start(bot, event, chat_id, user_id, sender, kind, *, resolved_chat=None):
-    """Caller must pass the normal router's permission/two-factor gates."""
+async def start(bot, event, chat_id, user_id, sender, kind, *, resolved_chat=None,
+                background=False):
+    """Router uses background=True for mute jobs after all original gates.
+
+    Direct callers may await completion (default), e.g. offline embedders.
+    Claim the shared guard BEFORE spawning, never in a later event-loop turn.
+    """
     if kind not in {'mute', 'ban'}:
         raise ValueError('unknown cleanup kind')
     if getattr(bot, '_list_cleanup_running', False):
         await _reply(event, '⏳ یک پاکسازی در حال اجراست؛ تا پایان آن صبر کنید.')
         return
     bot._list_cleanup_running = True
-    try:
-        return await _run(bot, event, chat_id, sender, kind, resolved_chat)
-    except Exception as exc:
-        bot.logger.log_error(f'LIST CLEANUP FAILED {chat_id}/{kind}: {exc!r}')
-        await _reply(event, '❌ پاکسازی کامل نشد؛ موارد ناموفق در فهرست باقی مانده‌اند.')
-    finally:
-        bot._list_cleanup_running = False
+    claim = object()
+    bot._list_cleanup_claim = claim
+
+    async def execute():
+        try:
+            return await _run(bot, event, chat_id, sender, kind, resolved_chat)
+        except Exception as exc:
+            bot.logger.log_error(f'LIST CLEANUP FAILED {chat_id}/{kind}: {exc!r}')
+            await _reply(event, '❌ پاکسازی کامل نشد؛ موارد ناموفق در فهرست باقی مانده‌اند.')
+        finally:
+            if getattr(bot, '_list_cleanup_claim', None) is claim:
+                bot._list_cleanup_running = False
+
+    if kind == 'mute' and background:
+        task = asyncio.create_task(execute(), name='mute-list-cleanup')
+        bot._mute_cleanup_task = task
+        def finished(done):
+            if getattr(bot, '_mute_cleanup_task', None) is done:
+                bot._mute_cleanup_task = None
+                if getattr(bot, '_list_cleanup_claim', None) is claim:
+                    bot._list_cleanup_running = False
+            if not done.cancelled():
+                done.exception()  # consume an unexpected task exception
+        task.add_done_callback(finished)
+        return task
+    return await execute()
 
 
 async def _run(bot, event, chat_id, sender, kind, resolved_chat):

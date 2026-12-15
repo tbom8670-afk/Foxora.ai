@@ -7,6 +7,7 @@ import pytest
 from modules import list_cleanup as lc
 from modules import manual_mute_storage as mms, banned_storage as bs
 from modules.admin_actions import AdminActions
+from modules import mute_cleanup_diagnostics as diag
 from splusthon.tl import types
 
 
@@ -25,7 +26,13 @@ def setup(tmp_path, monkeypatch):
     log = NS(log_error=lambda *a: None, log_info=lambda *a: None,
              log_action=lambda *a: None, log_warning=lambda *a: None)
     state = NS(active=0, maximum=0, calls=[], replies=[], runtime=[], saves=0,
-               resolutions=0, user_resolutions=0, edits=[], fail=set(), none=set(), timeout=set(), flood=set())
+               resolutions=0, user_resolutions=0, edits=[], reports=[], fail=set(), none=set(), timeout=set(), flood=set())
+
+    async def delivery(bot, chat_id, counts, summary):
+        if counts.failed or counts.error or counts.cancelled or counts.stopped or summary.causes:
+            state.reports.append(summary.text(chat_id, counts))
+        return True
+    monkeypatch.setattr(diag, 'deliver', delivery)
 
     async def action(chat_id, uid, **kwargs):
         state.calls.append((chat_id, uid, kwargs))
@@ -87,7 +94,7 @@ def test_bounded_parallel_single_peer_and_batched_saves(setup, kind):
     seed(kind, range(1, 31))
     result = asyncio.run(lc.start(bot, event, 1, 77, None, kind))
     assert result == dict(released=30, failed=0, skipped=0)
-    assert s.maximum == 3 and s.active == 0
+    assert s.maximum == (1 if kind == 'mute' else 3) and s.active == 0
     assert s.resolutions == 1 and s.saves == 10
     assert len(s.runtime) == 30
     assert all(kw == {'persist': False} for _, _, kw in s.runtime)
@@ -148,9 +155,9 @@ def test_flood_stops_without_retry_or_discard(setup, kind):
     bot, event, s = setup
     seed(kind, range(1, 10)); s.flood = {1}
     result = asyncio.run(lc.start(bot, event, 1, 77, None, kind))
-    assert result == dict(released=2, failed=(1 if kind == 'mute' else 7), skipped=0)
-    assert [uid for _, uid, _ in s.calls] == [1, 2, 3]
-    assert remaining(kind) == {1, 4, 5, 6, 7, 8, 9}
+    assert result == dict(released=(0 if kind == 'mute' else 2), failed=(1 if kind == 'mute' else 7), skipped=0)
+    assert [uid for _, uid, _ in s.calls] == ([1] if kind == 'mute' else [1, 2, 3])
+    assert remaining(kind) == (set(range(1, 10)) if kind == 'mute' else {1, 4, 5, 6, 7, 8, 9})
 
 
 def test_duplicate_lock_and_send_failure_do_not_break_cleanup(setup):
@@ -235,8 +242,8 @@ def test_cancel_commits_inflight_batch_and_unlocks(setup, kind):
         with pytest.raises(asyncio.CancelledError):
             await job
     asyncio.run(run())
-    assert remaining(kind) == {4, 5, 6, 7, 8, 9}
-    assert len(s.calls) == 3 and s.active == 0
+    assert remaining(kind) == (set(range(2, 10)) if kind == 'mute' else {4, 5, 6, 7, 8, 9})
+    assert len(s.calls) == (1 if kind == 'mute' else 3) and s.active == 0
     assert not bot._list_cleanup_running
 
 

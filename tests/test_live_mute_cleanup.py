@@ -60,7 +60,7 @@ def test_single_message_live_edits_while_work_is_running(setup, monkeypatch):
     result = asyncio.run(lc.start(bot, event, 1, 77, None, 'mute'))
     assert result['released'] == 12
     assert len(s.replies) == 1 and len(s.edits) >= 3
-    assert any('☴ در حـال آزاد شدن : 𝟯' in text for text in s.edits[:-1])
+    assert any('☴ در حـال آزاد شدن : 𝟭' in text for text in s.edits[:-1])
     assert any('☴ آزاد شده: 𝟯' in text for text in s.edits[:-1])
     assert all('\n\n' not in text for text in s.replies + s.edits)
     assert s.edits[-1].endswith('پاکسازی انجام شد✅')
@@ -68,28 +68,13 @@ def test_single_message_live_edits_while_work_is_running(setup, monkeypatch):
     assert '☴ تـعداد در صف آزاد شدن : 𝟬' in s.edits[-1]
 
 
-def test_slow_first_user_does_not_hold_next_users_in_batch(setup):
+def test_sequential_requests_start_next_immediately_after_current(setup):
     bot, event, s = setup
     seed('mute', range(1, 10))
-    async def run():
-        held = asyncio.Event()
-        next_started = asyncio.Event()
-        original = bot.admin_actions.unmute_user
-        async def action(chat_id, uid, **kwargs):
-            if uid == 1:
-                await held.wait()
-            if uid == 4:
-                next_started.set()
-            return await original(chat_id, uid, **kwargs)
-        bot.admin_actions.unmute_user = action
-        job = asyncio.create_task(lc.start(bot, event, 1, 77, None, 'mute'))
-        try:
-            await asyncio.wait_for(next_started.wait(), .3)
-            assert not held.is_set() and not job.done()
-        finally:
-            held.set()
-            await job
-    asyncio.run(run())
+    result = asyncio.run(lc.start(bot, event, 1, 77, None, 'mute'))
+    assert result['released'] == 9
+    assert s.maximum == 1
+    assert [uid for _, uid, _ in s.calls] == list(range(1, 10))
     assert remaining('mute') == set()
 
 
@@ -240,12 +225,12 @@ def test_flood_stops_with_honest_queued_and_checked_counts(setup, monkeypatch):
     bot, event, s = setup
     seed('mute', range(1, 10)); s.flood = {1}
     result = asyncio.run(lc.start(bot, event, 1, 77, None, 'mute'))
-    assert result == dict(released=2, failed=1, skipped=0)
+    assert result == dict(released=0, failed=1, skipped=0)
     text = s.edits[-1]
-    assert '☴ بـررسی‌شده: 𝟯/𝟵' in text
-    assert '☴ تـعداد در صف آزاد شدن : 𝟲' in text
+    assert '☴ بـررسی‌شده: 𝟭/𝟵' in text
+    assert '☴ تـعداد در صف آزاد شدن : 𝟴' in text
     assert 'پاکسازی انجام شد✅' not in text
-    assert len(s.calls) == 3 and not bot._list_cleanup_running
+    assert len(s.calls) == 1 and not bot._list_cleanup_running
 
 
 def test_cancel_finishes_only_inflight_and_edits_stopped_footer(setup):
@@ -260,5 +245,5 @@ def test_cancel_finishes_only_inflight_and_edits_stopped_footer(setup):
             await job
     asyncio.run(run())
     assert s.edits[-1].endswith('پاکسازی متوقف شد⚠️')
-    assert remaining('mute') == {4, 5, 6, 7, 8, 9}
+    assert remaining('mute') == set(range(2, 10))
     assert s.active == 0 and not bot._list_cleanup_running
