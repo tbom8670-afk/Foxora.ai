@@ -25,7 +25,7 @@ def setup(tmp_path, monkeypatch):
     log = NS(log_error=lambda *a: None, log_info=lambda *a: None,
              log_action=lambda *a: None, log_warning=lambda *a: None)
     state = NS(active=0, maximum=0, calls=[], replies=[], runtime=[], saves=0,
-               resolutions=0, fail=set(), none=set(), timeout=set(), flood=set())
+               resolutions=0, user_resolutions=0, edits=[], fail=set(), none=set(), timeout=set(), flood=set())
 
     async def action(chat_id, uid, **kwargs):
         state.calls.append((chat_id, uid, kwargs))
@@ -44,16 +44,24 @@ def setup(tmp_path, monkeypatch):
             state.active -= 1
 
     async def entity(peer):
+        if isinstance(peer, types.PeerUser):
+            state.user_resolutions += 1
+            return types.InputPeerUser(peer.user_id, 42)
         state.resolutions += 1
         return types.InputPeerChannel(1, 42)
 
-    async def reply(text):
+    async def reply(text, **kwargs):
         state.replies.append(text)
+        return NS(id=55)
+
+    async def edit(sent, text, **kwargs):
+        assert sent.id == 55
+        state.edits.append(text)
 
     def save():
         state.saves += 1
 
-    bot = NS(client=NS(get_input_entity=entity),
+    bot = NS(client=NS(get_input_entity=entity, edit_message=edit),
              admin_actions=NS(unmute_user=action, unban_user=action),
              logger=log, tracker=NS(save=save),
              clear_released_user_state=lambda chat, uid, **kw: state.runtime.append((chat, uid, kw)))
@@ -84,7 +92,13 @@ def test_bounded_parallel_single_peer_and_batched_saves(setup, kind):
     assert len(s.runtime) == 30
     assert all(kw == {'persist': False} for _, _, kw in s.runtime)
     assert remaining(kind) == set()
-    assert 'شروع' in s.replies[0] and '۳۰ نفر' in s.replies[-1]
+    if kind == 'mute':
+        assert len(s.replies) == 1
+        assert '● تعداد سکوت شده ها : 𝟯𝟬' in s.replies[0]
+        assert '☴ آزاد شده: 𝟯𝟬' in s.edits[-1]
+        assert s.edits[-1].endswith('پاکسازی انجام شد✅')
+    else:
+        assert 'شروع' in s.replies[0] and '۳۰ نفر' in s.replies[-1]
     assert not bot._list_cleanup_running
     assert all(c[2].get('strict_ack') is True for c in s.calls) if kind == 'mute' else all(c[2]['update_storage'] is False for c in s.calls)
 
@@ -134,7 +148,7 @@ def test_flood_stops_without_retry_or_discard(setup, kind):
     bot, event, s = setup
     seed(kind, range(1, 10)); s.flood = {1}
     result = asyncio.run(lc.start(bot, event, 1, 77, None, kind))
-    assert result == dict(released=2, failed=7, skipped=0)
+    assert result == dict(released=2, failed=(1 if kind == 'mute' else 7), skipped=0)
     assert [uid for _, uid, _ in s.calls] == [1, 2, 3]
     assert remaining(kind) == {1, 4, 5, 6, 7, 8, 9}
 

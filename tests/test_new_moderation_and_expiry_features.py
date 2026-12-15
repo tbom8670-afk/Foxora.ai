@@ -370,7 +370,8 @@ def test_removed_name_mute_bounded_name_kick_and_existing_lists(tmp_path, monkey
         # ۳. اجرای «پاک لیست سکوت»
         event_clear_mute = FakeEvent(chat_id, owner, "پاک لیست سکوت")
         await handle_new_message(bot, event_clear_mute)
-        assert any("پاکسازی انجام شد تعداد = (" in r and "۲ نفر ) ✓" in r for r in event_clear_mute.replies)
+        assert any("● تعداد سکوت شده ها : 𝟮" in r for r in event_clear_mute.replies)
+        assert len(bot.admin_actions.unmuted) == 2
         assert mms.get_muted_users(chat_id) == []
 
         # Explicit raw paging stub, not an unbounded get_participants call.

@@ -70,6 +70,9 @@ async def start(bot, event, chat_id, user_id, sender, kind, *, resolved_chat=Non
 
 
 async def _run(bot, event, chat_id, sender, kind, resolved_chat):
+    if kind == 'mute':
+        from modules.mute_list_cleanup import run
+        return await run(bot, event, chat_id, sender, resolved_chat)
     items = (manual_mute_storage.get_muted_users(chat_id) if kind == 'mute'
              else banned_storage.get_banned_list(chat_id))
     if not items:
