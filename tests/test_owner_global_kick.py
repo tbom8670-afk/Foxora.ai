@@ -81,6 +81,7 @@ class Event:
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(kick, 'DB_PATH', tmp_path / 'kick.sqlite3')
     monkeypatch.setattr(kick, 'GROUP_DELAY', 0)
+    monkeypatch.setattr(kick, 'deliver_failure', AsyncMock(return_value=False))
     authority = NS(uid=OWNER)
     monkeypatch.setattr(kick, 'is_global_owner', lambda uid: str(uid) == str(authority.uid))
     monkeypatch.setattr(kick, 'known_bot_id', lambda **kwargs: BOT)

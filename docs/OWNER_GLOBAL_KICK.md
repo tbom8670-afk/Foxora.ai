@@ -33,6 +33,48 @@ or creator is attempted only through the ordinary ban API, which may refuse.
 That refusal is counted as failure, not success. No existing exemptions for
 other commands or automatic moderation are changed.
 
+## Runtime corrections after the 13-group failure screenshot
+
+The screenshot establishes successful initial target resolution and 13 failed/
+unknown group outcomes. It does not expose which read/write failed; no exact
+production cause is inferred without diagnostic data.
+
+- Group resolution now has a job-local, bounded dialog-metadata recovery for
+  missing/404 numeric channel peers. Read only up to 2,000 dialogs for twenty
+  seconds, retain genuine full Channel peers matching the initial active group
+  IDs, and never guess access hashes, join chats, treat user IDs as channel IDs,
+  or perform a member-list scan. A mismatch in an explicitly resolved channel
+  remains a hard error. Dialog recovery is at most once, not once per group.
+- A `GetParticipantRequest` 404 is not proof that the target is absent. For
+  this **explicit global-owner permanent-ban command only**, a 404 permits the
+  ordinary permanent-ban request with the already-validated target and channel
+  identities, after rechecking owner/self/eligibility. This may establish a ban
+  even when membership is unknown, consistent with the requested permanent ban
+  across active groups. A separate summary row states how many such membership
+  reads were unavailable. Explicit UserNotParticipant remains absent; malformed
+  or mismatched participant metadata, generic errors, permissions/auth failures
+  and timeouts are NOT converted into this fallback.
+- Reuse the already validated target InputPeerUser in force_ban_user, while
+  retaining the resolved User for name/username metadata. Do not resolve the
+  same full User again for every group.
+- Only this command opts into force_ban_user(strict_ack=True). Absent/false
+  ban acknowledgements do not count as successful or create local ban records.
+  Existing callers of ban_user/force_ban_user retain their default semantics.
+- A task-local diagnostics sink captures circuit refusals, ban exceptions,
+  inner deadlines and empty/false acknowledgements before they become False.
+  Read failures record their actual stage as well. Send one bounded, sanitized
+  diagnostic to the current global owner's validated private peer on failure;
+  never post it to the source/destination groups. It contains stages, counts,
+  failed-group IDs, exception classes and numeric/allowlisted RPC codes, not raw
+  exception bodies, tokens, access hashes or session data. Owner changes/wrong
+  peers and private-send failures cannot redirect the report publicly.
+- Source replies await actual transport outside dispatch's enqueue-and-return-
+  None context; transport governors, rights and replay protections remain.
+
+Platform-native admin/creator restrictions are not bypassed and no admin is
+silently demoted. A real server refusal still fails and is reported accurately.
+No auto-retry of a possibly applied destructive call, no automatic resume.
+
 ## Identity and membership safety
 
 Resolve the target once, bind it to a positive user ID and a matching concrete
@@ -47,8 +89,9 @@ For each selected group, resolve and validate the channel's exact identity,
 then issue one narrow `channels.GetParticipantRequest` for the target. There is
 no `GetParticipantsRequest`, member-list download or full-group scan. Proven
 members, including presently muted/restricted members, can be attempted.
-Departed/non-members are skipped; existing view-message bans are counted
-separately. Unknown/mismatched participant metadata is fail-closed.
+Explicitly departed/non-members are skipped; existing view-message bans are
+counted separately. Unknown/mismatched participant metadata is fail-closed.
+Only a 404 from this read has the explicit-owner fallback described above.
 
 A legacy basic chat that cannot support this narrow channel lookup is reported
 as an error; the feature does not silently replace the lookup with an unbounded
@@ -57,7 +100,8 @@ network health still constrain what can be done.
 
 The action uses `AdminActions.force_ban_user`, not `ban_user`, so a group's
 "mute instead of ban" setting cannot turn this explicit command into a mute.
-The existing action sends a permanent view-message ban (`until_date=None`,
+The action, with strict acknowledgement and a pre-resolved target peer for this
+command, sends a permanent view-message ban (`until_date=None`,
 `view_messages=False`) and records successful bans in the existing group ban
 storage. No separate future-global-ban policy is installed, and no future group
 is automatically banned by this command. Existing per-group permanent bans
@@ -116,3 +160,33 @@ No session, `.env`, owner identity, group settings or existing database is
 replaced or reset. No new dependency or live login is needed. Source changes
 and offline tests do not prove a live ban on a phone. Stop the old process,
 pull the correct repository and restart with the usual command before testing.
+
+## Additional offline runtime regression
+
+`tests/test_owner_global_kick_runtime.py`: **20 new cases** using the installed
+fork's actual UserMethods group resolution, ChatMethods.edit_permissions, TL
+request resolution and byte serialization against a no-network backend. Cases
+cover 13 cold-cache groups, membership-404 fallback, empty/false acknowledgements,
+native permission refusal and detailed diagnostics, owner revocation/group
+changes before write, mismatched participant data, min/wrong/absent dialog
+entities, bounded recovery, current-owner-only DM delivery, send failure/no
+public fallback, secret-body exclusion, non-404 read errors and one-time full
+target resolution. Existing **66** owner-kick tests remain, totaling **86**.
+
+Expanded regression selection: **511 passed per repository**, with the one
+known pre-existing `test_native_admin_real_role_check_and_revocation` excluded
+(Channel-vs-numeric chat assertion). The two prior violator test-double coroutine
+warnings remain. Selected coverage includes all mute cleanup/404 recovery,
+owner diagnostics, message limits, two-factor, self shield, shutdown/admin,
+name kick, transport/concurrency, numeric reporting and disabled slow-report
+notifications. Those performance DMs remain disabled.
+
+Source-only pre-edit backups/base hashes in both repositories:
+`backups/runtime/before-global-kick-runtime-fix/` (Git-ignored). The divergent
+cores, owner records, .env, sessions, databases and group settings are not edited.
+The source-message replay database remains intact: send a **new** `کیک` message
+after updating; a previously claimed message is intentionally not replayed.
+
+No live session/phone execution or server-state audit has been performed. The
+runtime simulations demonstrate the corrected paths, not proof that the phone's
+13 groups have already been banned. Pull and restart both bots after publication.

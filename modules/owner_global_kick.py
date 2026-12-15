@@ -18,6 +18,8 @@ from splusthon.tl import functions, types
 from modules import group_expiry, group_storage
 from modules.group_id import CHANNEL_ID_OFFSET, normalize_group_id
 from modules.manage_features.peers import group_peer
+from modules.owner_kick_support import GroupPeers, Failures, deliver_failure, not_found
+from modules.mute_cleanup_diagnostics import FAILURE_SINK
 from modules.owner_check import is_global_owner
 from modules.runtime_paths import runtime_db_file
 from modules.self_admin_shield import is_self_target, known_bot_id
@@ -106,7 +108,12 @@ async def reply(bot, event, actor, text):
     if not is_global_owner(actor):
         return
     try:
-        await asyncio.wait_for(event.reply(text, parse_mode=None), timeout=15)
+        from modules.outgoing_sender import DISPATCH_ACTIVE_VAR
+        token = DISPATCH_ACTIVE_VAR.set(False)
+        try:
+            await asyncio.wait_for(event.reply(text, parse_mode=None), timeout=15)
+        finally:
+            DISPATCH_ACTIVE_VAR.reset(token)
     except Exception as error:
         log(bot, f'reply failed error={type(error).__name__}')
         # No arbitrary peer fallback: only the current owner's validated DM.
@@ -140,8 +147,8 @@ async def resolve_target(bot, token):
     return user, peer
 
 
-async def membership(bot, group_id, user_peer, uid):
-    peer = group_peer(bot, group_id)
+async def membership(bot, group_id, user_peer, uid, *, resolved_peer=None):
+    peer = resolved_peer if resolved_peer is not None else group_peer(bot, group_id)
     if not isinstance(peer, types.InputPeerChannel):
         peer = await asyncio.wait_for(bot.client.get_input_entity(peer), READ_TIMEOUT)
     if not isinstance(peer, types.InputPeerChannel):
@@ -180,6 +187,8 @@ def summary(uid, result):
             f'به‌علت تغییر وضعیت گروه رد شد: {result["skipped"]}\n'
             f'خطا یا نتیجهٔ نامشخص: {result["failed"]}\n'
             f'بررسی‌نشده: {result["remaining"]}'
+            + (f'\nبررسی عضویت در دسترس نبود؛ بن با هویت معتبر درخواست شد: {result["membership_unavailable"]}'
+               if result.get('membership_unavailable') else '')
             + ('\n⚠️ اجرا متوقف شد؛ همهٔ گروه‌ها انجام نشده‌اند.' if result['stopped'] else ''))
 
 
@@ -238,6 +247,7 @@ class Service:
     async def run(self, event, actor, token, source_chat, mid):
         result = dict(total=0, banned=0, already=0, absent=0, skipped=0, failed=0, remaining=0, stopped=False)
         uid = None
+        failures = Failures()
         try:
             if not is_global_owner(actor):
                 result['stopped'] = True
@@ -259,16 +269,35 @@ class Service:
                 return
             groups = active_groups()
             result['total'] = result['remaining'] = len(groups)
+            group_peers = GroupPeers(self.bot, groups)
             await reply(self.bot, event, actor, f'⏳ کیک کاربر {uid} در {len(groups)} گروه فعال شروع شد.')
             for group_id in groups:
                 if not is_global_owner(actor) or is_global_owner(uid) or is_self_target(uid, bot=self.bot):
                     result['stopped'] = True
                     break
+                stage = 'resolve_group'
+                detailed = False
+                def capture(where, error=None):
+                    nonlocal detailed
+                    detailed = True
+                    failures.add(group_id, where, error)
                 try:
                     if not eligible(group_id):
                         result['skipped'] += 1
                         continue
-                    peer, state = await membership(self.bot, group_id, user_peer, uid)
+                    peer = await group_peers.resolve(group_id)
+                    stage = 'membership'
+                    try:
+                        peer, state = await membership(self.bot, group_id, user_peer, uid, resolved_peer=peer)
+                    except Exception as read_error:
+                        if not not_found(read_error):
+                            raise
+                        # A 404 from this read is NOT proof of absence. The
+                        # current global owner explicitly requested this exact
+                        # user's permanent ban across these active groups.
+                        # Both identities are validated; let the ban API decide.
+                        state = 'lookup_unavailable'
+                        result['membership_unavailable'] = result.get('membership_unavailable', 0) + 1
                     if state in ('absent', 'already'):
                         result[state] += 1
                         continue
@@ -283,9 +312,17 @@ class Service:
                     actions = getattr(self.bot, 'admin_actions', None)
                     if actions is None:
                         raise ValueError('admin action service unavailable')
-                    ok = await asyncio.wait_for(actions.force_ban_user(
-                        -(CHANNEL_ID_OFFSET + int(group_id)), uid,
-                        reason='کیک سراسری به دستور مالک ربات', user=user, chat=peer), BAN_TIMEOUT)
+                    stage = 'ban_rpc'
+                    sink = FAILURE_SINK.set(capture)
+                    try:
+                        ok = await asyncio.wait_for(actions.force_ban_user(
+                            -(CHANNEL_ID_OFFSET + int(group_id)), uid,
+                            reason='کیک سراسری به دستور مالک ربات', user=user, chat=peer,
+                            strict_ack=True, resolved_user_peer=user_peer), BAN_TIMEOUT)
+                    finally:
+                        FAILURE_SINK.reset(sink)
+                    if ok is not True and not detailed:
+                        failures.add(group_id, 'ban_false')
                     result['banned' if ok is True else 'failed'] += 1
                 except asyncio.CancelledError:
                     raise
@@ -294,7 +331,9 @@ class Service:
                         result['absent'] += 1
                     else:
                         result['failed'] += 1
-                        log(self.bot, f'group={group_id} target={uid} error={type(error).__name__}')
+                        if not detailed:
+                            failures.add(group_id, stage, error)
+                        log(self.bot, f'group={group_id} target={uid} stage={stage} error={type(error).__name__}')
                     if 'flood' in type(error).__name__.lower() or isinstance(error, asyncio.TimeoutError):
                         # No automatic retry after an ambiguous destructive send.
                         result['stopped'] = True
@@ -310,9 +349,11 @@ class Service:
             raise
         except Exception as error:
             result['stopped'] = True
+            failures.add(None, 'job', error)
             log(self.bot, f'job failed error={type(error).__name__}')
             await reply(self.bot, event, actor, '❌ اجرا کامل نشد؛ هویت کاربر، دسترسی یا ارتباط قابل تأیید نبود.\n' + summary(uid, result))
         finally:
+            await deliver_failure(self.bot, actor, uid, result, failures)
             try:
                 await asyncio.to_thread(finish, actor, source_chat, mid, uid, result)
             except Exception as error:

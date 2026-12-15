@@ -221,6 +221,8 @@ class AdminActions:
         except asyncio.TimeoutError:
             if action == "unmute":
                 _mute_failure("action_timeout", asyncio.TimeoutError())
+            elif action == "ban":
+                _mute_failure("ban_timeout", asyncio.TimeoutError())
             self.logger.log_error(
                 f"MODERATION ACTION TIMEOUT action={action} user_id={user_id} "
                 f"timeout_seconds={timeout_seconds}"
@@ -510,7 +512,7 @@ class AdminActions:
 
     async def force_ban_user(self, chat_id, user_id,
                              reason="حذف دائمی به دلیل اسپم", *, user=None,
-                             chat=None) -> bool:
+                             chat=None, strict_ack=False, resolved_user_peer=None) -> bool:
         """بنِ مستقیم و قطعی — حتی اگر حالت مجازات گروه روی «سکوت» باشد.
 
         برخلاف ``ban_user``، تنظیمِ «تغییر مجازات» را نادیده می‌گیرد. فقط
@@ -526,14 +528,16 @@ class AdminActions:
             "ban", user_id, 45,
             self._ban_user_rpc(
                 chat_id, user_id, reason, user=user, chat=chat,
+                strict_ack=strict_ack, resolved_user_peer=resolved_user_peer,
             )
         )
 
     async def _ban_user_rpc(self, chat_id, user_id,
                             reason="حذف دائمی به دلیل اسپم", *, user=None,
-                            chat=None) -> bool:
+                            chat=None, strict_ack=False, resolved_user_peer=None) -> bool:
         """بن دائمی و ثبت پایدار کاربر برای جلوگیری از بازگشت."""
         if not self.circuit_breaker.can_execute(chat_id, "ban"):
+            _mute_failure("ban_circuit")
             return False
         try:
             # Startup already resolved the bot identity. Repeating get_me for
@@ -552,9 +556,16 @@ class AdminActions:
                 return False
 
             source_user = user
-            user_peer = await self._input_entity(
-                source_user if source_user is not None else user_id
-            )
+            if resolved_user_peer is not None:
+                from splusthon.tl import types as _peer_types
+                if (not isinstance(resolved_user_peer, _peer_types.InputPeerUser)
+                        or resolved_user_peer.user_id != user_id):
+                    raise ValueError("resolved ban target mismatch")
+                user_peer = resolved_user_peer
+            else:
+                user_peer = await self._input_entity(
+                    source_user if source_user is not None else user_id
+                )
             cached_chat = self._cached_chat_peer(chat_id)
             chat_peer = await self._input_entity(
                 chat if chat is not None else (
@@ -564,12 +575,15 @@ class AdminActions:
 
             # A permanent ban remains one EditBannedRequest. Passing resolved
             # peers prevents edit_permissions from re-resolving short IDs.
-            await self._edit_permissions(
+            result = await self._edit_permissions(
                 chat_peer,
                 user_peer,
                 until_date=None,
                 view_messages=False,
             )
+            if strict_ack and (result is None or result is False):
+                _mute_failure("ban_empty_ack" if result is None else "ban_false")
+                return False
             self.circuit_breaker.record_success(chat_id)
 
             try:
@@ -604,10 +618,12 @@ class AdminActions:
             return True
 
         except (ChatAdminRequiredError, UserAdminInvalidError) as e:
+            _mute_failure("ban_rpc", e)
             self._record_permission_failure(chat_id, e)
             self.logger.log_error(f"خطا در بن دائمی {user_id} (عدم دسترسی ادمین): {e}")
             return False
         except Exception as e:
+            _mute_failure("ban_rpc", e)
             if _is_flood_wait(e):
                 raise
             from modules.cache_manager import is_permission_error

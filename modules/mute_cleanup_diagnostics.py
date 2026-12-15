@@ -30,6 +30,10 @@ def record(stage, error=None):
 
 
 LABELS = {
+    'resolve_group': 'شناسایی گروه کیک', 'membership': 'بررسی عضویت کیک',
+    'ban_rpc': 'رد درخواست بن دائمی', 'ban_false': 'پاسخ منفی بن دائمی',
+    'ban_empty_ack': 'پاسخ خالی بن دائمی', 'ban_circuit': 'توقف موقت مسیر بن',
+    'ban_timeout': 'پایان مهلت بن دائمی',
     'resolve_user': 'شناسایی کاربر', 'resolve_chat': 'شناسایی گروه',
     'recover_restricted': 'بازیابی شناسه از فهرست محدودشدگان همین گروه',
     'unmute_rpc': 'رد درخواست رفع سکوت', 'unmute_false': 'پاسخ ناموفق بدون جزئیات',
