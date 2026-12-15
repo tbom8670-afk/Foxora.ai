@@ -154,3 +154,20 @@ def clear_manual_mutes(group_id):
     data.pop(g, None)
     _save(data)
     return count
+
+
+def remove_manual_mute_ids(group_id, user_ids):
+    """Remove only server-released IDs in one atomic group-scoped write."""
+    ids = {str(uid) for uid in user_ids}
+    if not ids:
+        return 0
+    key = normalize_group_id(group_id)
+    data = _load()
+    items = data.get(key, [])
+    remaining = [item for item in items if str(
+        item.get("user_id") if isinstance(item, dict) else item) not in ids]
+    removed = len(items) - len(remaining)
+    if removed:
+        data[key] = remaining
+        _save(data)
+    return removed

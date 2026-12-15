@@ -545,7 +545,7 @@ class SoroushAntiSpamBot:
     def clear_spam_lock(self, key):
         getattr(self, "spam_lock", {}).pop(self._spam_state_key(key), None)
 
-    def clear_released_user_state(self, chat_id, user_id):
+    def clear_released_user_state(self, chat_id, user_id, *, persist=True):
         """Erase every prior punishment/delete cache for a released user.
 
         A release is a fresh moderation lifecycle.  In particular, this must
@@ -580,7 +580,8 @@ class SoroushAntiSpamBot:
                     self.tracker.spam_counts.pop(group_key, None)
             if tracker_changed:
                 self.tracker.mark_dirty()
-        self.tracker.save()
+        if persist:
+            self.tracker.save()
 
         for mapping_name in ("banned_users", "muted_users"):
             mapping = getattr(self.tracker, mapping_name, {})

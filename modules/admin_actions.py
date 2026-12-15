@@ -369,16 +369,16 @@ class AdminActions:
             return False
 
     async def unmute_user(self, chat_id, user_id, *, user=None,
-                          chat=None) -> bool:
+                          chat=None, strict_ack=False) -> bool:
         return await self._run_moderation_with_timeout(
             "unmute", user_id, 15,
             self._unmute_user_rpc(
-                chat_id, user_id, user=user, chat=chat,
+                chat_id, user_id, user=user, chat=chat, strict_ack=strict_ack,
             )
         )
 
     async def _unmute_user_rpc(self, chat_id, user_id, *, user=None,
-                               chat=None) -> bool:
+                               chat=None, strict_ack=False) -> bool:
         if await self._is_self_target_blocked(
             chat_id, user_id, user=user, action_name="unmute_user"
         ):
@@ -411,7 +411,7 @@ class AdminActions:
                 or getattr(chat_peer, "channel_id", None) is not None
             )
             if is_channel and functions is not None and types is not None:
-                await self.client(
+                result = await self.client(
                     functions.channels.EditBannedRequest(
                         channel=chat_peer,
                         participant=user_peer,
@@ -433,7 +433,7 @@ class AdminActions:
                     )
                 )
             else:
-                await self._edit_permissions(
+                result = await self._edit_permissions(
                     chat_peer,
                     user_peer,
                     send_messages=True,
@@ -445,6 +445,8 @@ class AdminActions:
                     send_polls=True,
                     until_date=None
                 )
+            if strict_ack and (result is None or result is False):
+                return False
             self.circuit_breaker.record_success(chat_id)
 
             self.logger.log_action("UNMUTE", user_id, chat_id)
@@ -778,12 +780,16 @@ class AdminActions:
         return False
 
 
-    async def unban_user(self, chat_id, user_id, username=None):
+    async def unban_user(self, chat_id, user_id, username=None, *,
+                         user=None, chat=None, update_storage=True, keep_muted=False):
         return await self._run_moderation_with_timeout(
-            "unban", user_id, 20, self._unban_user_rpc(chat_id, user_id, username)
+            "unban", user_id, 20, self._unban_user_rpc(
+                chat_id, user_id, username, user=user, chat=chat,
+                update_storage=update_storage, keep_muted=keep_muted)
         )
 
-    async def _unban_user_rpc(self, chat_id, user_id, username=None):
+    async def _unban_user_rpc(self, chat_id, user_id, username=None, *,
+                              user=None, chat=None, update_storage=True, keep_muted=False):
         if await self._is_self_target_blocked(
             chat_id, user_id, action_name="unban_user"
         ):
@@ -797,26 +803,30 @@ class AdminActions:
             )
             from splusthon.tl import functions, types
 
-            user = await self.client.get_entity(user_id)
+            if user is None:
+                user = (await self.client.get_entity(user_id) if update_storage
+                        else await self._input_entity(user_id))
             if await self._is_self_target_blocked(
                 chat_id, user_id, user=user, action_name="unban_user"
             ):
                 return False
-            entity = await self.client.get_input_entity(chat_id)
-            user_entity = await self.client.get_input_entity(user)
+            entity = (await self._input_entity(chat) if chat is not None
+                      else await self.client.get_input_entity(chat_id))
+            user_entity = await self._input_entity(user)
             if await self._is_self_target_blocked(
                 chat_id, user_id, user=user_entity, action_name="unban_user"
             ):
                 return False
 
-            await self.client(
+            result = await self.client(
                 functions.channels.EditBannedRequest(
                     channel=entity,
                     participant=user_entity,
                     banned_rights=types.ChatBannedRights(
                         until_date=None,
                         view_messages=False,
-                        send_messages=False,
+                        send_messages=bool(keep_muted),
+                        send_plain=bool(keep_muted),
                         send_media=False,
                         send_stickers=False,
                         send_gifs=False,
@@ -830,7 +840,13 @@ class AdminActions:
                     )
                 )
             )
+            if not update_storage and (result is None or result is False):
+                return False
             self.circuit_breaker.record_success(chat_id)
+            # Bulk list cleanup commits only successful IDs in the source
+            # group, once per batch. Never erase other groups' ban records.
+            if not update_storage:
+                return True
 
             display_name = " ".join(
                 part for part in (

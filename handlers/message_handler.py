@@ -11764,47 +11764,10 @@ async def handle_new_message(bot, event):
             if not _has_group_management_permission(bot, chat_id, user_id, sender_username):
                 await event.reply(ADMIN_PERMISSION_DENIED_TEXT)
                 return
-            try:
-                from modules import manual_mute_storage
-                muted_list = manual_mute_storage.get_muted_users(chat_id)
-                if not muted_list:
-                    await event.reply("پاکسازی انجام شد تعداد = ( ۰ نفر ) ✓")
-                    return
-                unmuted_count = 0
-                for item in muted_list:
-                    uid = item.get("user_id")
-                    if not uid:
-                        continue
-                    try:
-                        target_id = int(uid)
-                    except (TypeError, ValueError):
-                        continue
-                    if is_self_target(target_id, bot=bot):
-                        manual_mute_storage.remove_manual_mute(chat_id, target_id)
-                        continue
-                    if _is_muted_by_message_limit(chat_id, target_id):
-                        continue
-                    try:
-                        await bot.admin_actions.unmute_user(
-                            chat_id, target_id, chat=resolved_permission_chat
-                        )
-                        unmuted_count += 1
-                        if hasattr(bot, "clear_released_user_state"):
-                            bot.clear_released_user_state(chat_id, target_id)
-                        bot.clear_spam_lock((chat_id, target_id))
-                        target_key = f"{chat_id}:{target_id}"
-                        bot.punished_users.discard(target_key)
-                        bot.tracker.muted_users.pop(target_key, None)
-                        bot.tracker.reset_count(chat_id, target_id)
-                    except Exception as err:
-                        bot.logger.log_error(f"UNMUTE ERROR IN CLEAR LIST {uid}: {err}")
-                manual_mute_storage.clear_manual_mutes(chat_id)
-                admin_tools.log_action(chat_id, sender, "پاک لیست سکوت")
-                persian_count = str(unmuted_count).translate(_PERSIAN_DIGITS)
-                await event.reply(f"پاکسازی انجام شد تعداد = ( {persian_count} نفر ) ✓")
-            except Exception as e:
-                bot.logger.log_error(f"ERROR CLEAR MUTE LIST: {e}")
-                await event.reply(f"❌ خطا در پاک کردن لیست سکوت:\n{e}")
+            from modules import list_cleanup
+            await list_cleanup.start(
+                bot, event, chat_id, user_id, sender, "mute",
+                resolved_chat=resolved_permission_chat)
             return
 
         # ===== لیست اخراج =====
@@ -11851,43 +11814,10 @@ async def handle_new_message(bot, event):
             if not _has_group_management_permission(bot, chat_id, user_id, sender_username):
                 await event.reply(ADMIN_PERMISSION_DENIED_TEXT)
                 return
-            try:
-                from modules import banned_storage
-                banned_list = banned_storage.get_banned_list(chat_id)
-                if not banned_list:
-                    await event.reply("پاکسازی انجام شد تعداد = ( ۰ نفر ) ✓")
-                    return
-                unbanned_count = 0
-                for item in banned_list:
-                    uid = item.get("user_id")
-                    uname = item.get("username")
-                    if not uid:
-                        continue
-                    try:
-                        target_id = int(uid)
-                    except (TypeError, ValueError):
-                        target_id = uid
-                    try:
-                        await bot.admin_actions.unban_user(
-                            chat_id, target_id, username=uname
-                        )
-                        unbanned_count += 1
-                        if hasattr(bot, "clear_released_user_state"):
-                            bot.clear_released_user_state(chat_id, target_id)
-                        bot.clear_spam_lock((chat_id, target_id))
-                        target_key = f"{chat_id}:{target_id}"
-                        bot.punished_users.discard(target_key)
-                        bot.tracker.banned_users.pop(target_key, None)
-                        bot.tracker.reset_count(chat_id, target_id)
-                    except Exception as err:
-                        bot.logger.log_error(f"UNBAN ERROR IN CLEAR LIST {uid}: {err}")
-                banned_storage.clear_group_banned(chat_id)
-                admin_tools.log_action(chat_id, sender, "پاک لیست اخراج")
-                persian_count = str(unbanned_count).translate(_PERSIAN_DIGITS)
-                await event.reply(f"پاکسازی انجام شد تعداد = ( {persian_count} نفر ) ✓")
-            except Exception as e:
-                bot.logger.log_error(f"ERROR CLEAR KICK LIST: {e}")
-                await event.reply(f"❌ خطا در پاک کردن لیست اخراج:\n{e}")
+            from modules import list_cleanup
+            await list_cleanup.start(
+                bot, event, chat_id, user_id, sender, "ban",
+                resolved_chat=resolved_permission_chat)
             return
 
         # ===== گزارش فعالیت ادمین =====
