@@ -4863,6 +4863,7 @@ async def handle_new_message(bot, event):
     profiler = MessagePerformance()
     response_token = begin_response_measurement()
     command_photo_token = None
+    _bio_handler_finished = None
     chat_id = getattr(event, "chat_id", None)
     try:
         # SPAM DEBUG INCOMING — اولین خط handler قبل از هر فیلتر
@@ -5329,6 +5330,11 @@ async def handle_new_message(bot, event):
                 except Exception:
                     pass
 
+        _bio_handler_finished = _asyncio.Event()
+        try:
+            event._bio_live_finished = _bio_handler_finished
+        except Exception:
+            pass
         # ===== 🦊 گیت «ضد کانال و بیوگرافی» =====
         # مستقل از ضد-اسپم و ضد-تبلیغ: کانالِ متصل به پروفایل (از طریق
         # GetFullUserRequest → personal_channel_id) و جمله‌های بیوگرافی را
@@ -5759,6 +5765,345 @@ async def handle_new_message(bot, event):
             getattr(bot, "native_admin_state_cleared", set()).discard(
                 (normalize_group_id(chat_id), str(user_id))
             )
+
+        from modules import live_profile_checks as _live_profiles
+        async def _apply_detected_violation(
+                reason, moderation_trigger, *, _deferred_bio=False,
+                chat_id=chat_id, user_id=user_id, sender=sender, message_text=message_text,
+                username=(getattr(sender, 'username', None) or getattr(sender, 'first_name', None)
+                          or str(user_id)),
+                chat_title=getattr(event_chat, 'title', 'Unknown'),
+                resolved_permission_chat=resolved_permission_chat,
+                is_edited_message=is_edited_message,
+                is_group_moderator=registered_admin_bypass, is_vip_user=is_vip_user,
+                native_admin_warn_only=native_admin_warn_only,
+                auto_punish_protected=(registered_admin_bypass or native_admin_warn_only or is_vip_user)):
+            if not _live_profiles.claim(bot, chat_id, user_id, getattr(event.message, 'id', None)):
+                return
+            bot.logger.log_info(
+                "SPAM DETECTED "
+                f"user={user_id} chat_id={chat_id} reason={reason!r}"
+            )
+            bot.logger.log_info(
+                "SPAM DETECT TIME "
+                f"user={user_id} chat_id={chat_id} message_id={getattr(event.message, 'id', None)}"
+            )
+            profiler.mark("AUTO_MODERATION")
+            # Ordinary chat makes no native-role RPC. On the first *actual*
+            # violation, however, resolve the sender's role before warning or
+            # punishing. Its cached result protects a native admin's later
+            # warnings from the light/large-spam ban path as well, even if the
+            # admin has never sent a management command to this bot.
+            if (not event.is_private and not native_admin_warn_only
+                    and not (is_group_moderator or is_vip_user) and user_id):
+                # تصمیم نهایی همین‌جا با نقش تازه گرفته می‌شود (بدون کش)
+                # تا ادمینِ تازه‌ارتقایافته اخطار نگیرد و ادمینِ عزل‌شده
+                # هم معاف نماند.
+                role = await _is_native_group_admin(
+                    bot, chat_id, user_id, sender, resolved_permission_chat,
+                    fresh=True, unknown_on_failure=native_admin_exemption.enabled(),
+                )
+                if role is None:
+                    return  # Never punish when current role could not be verified.
+                native_admin_warn_only = role
+                if native_admin_warn_only:
+                    auto_punish_protected = True
+                    if native_admin_exemption.enabled():
+                        # 🛡️ معافیت سراسری ادمین بومی: نه اخطار ثبت می‌شود،
+                        # نه پیام حذف و نه هیچ مجازاتی؛ پیام سر جایش می‌ماند.
+                        _clear_native_admin_moderation_state(
+                            bot, chat_id, user_id, force=True)
+                        bot.logger.log_info(
+                            "NATIVE ADMIN EXEMPT "
+                            f"chat_id={chat_id} user_id={user_id} "
+                            f"reason={reason!r} violation ignored"
+                        )
+                        return
+            if _deferred_bio:
+                if (not _live_profiles.allowed(bot, chat_id, user_id, sender)
+                        or not bio_link_storage.is_enabled(chat_id)
+                        or bio_link_service.needs_refresh_before_punish(chat_id, user_id)):
+                    return
+            # Another worker may have completed the warning threshold while
+            # this event awaited a role/profile RPC. Do not count or announce
+            # a second warning after the five-minute period has started.
+            if native_admin_warning_lock.is_active(bot, chat_id, user_id):
+                if native_admin_warning_lock.drop_if_active(bot, event):
+                    return
+                if native_admin_warning_lock.is_active(bot, chat_id, user_id):
+                    return  # An older queued message predates the threshold.
+            # 🧹 اگر این پیامِ ویرایش‌شده پاسخِ قبلیِ ربات را دارد (مثلاً
+            # «سلام 👋») هم‌زمان با خودِ پیام پاکش کن تا گروه شلوغ/ربات‌گونه نشود.
+            _cleanup_bot_reply_for_edited_message(
+                bot, event, chat_id, is_edited_message
+            )
+            rejoin_state = getattr(bot, "rejoin_spam_state", {}).get(
+                (chat_id, user_id), {}
+            )
+            if rejoin_state.get("previously_banned"):
+                bot.logger.log_info(
+                    "SPLUS REJOIN STATE DEBUG\n"
+                    f"user_id={user_id}\n"
+                    f"chat_id={chat_id}\n"
+                    "previously_banned=True\n"
+                    f"previous_violations={rejoin_state.get('previous_violations', 0)}\n"
+                    "new_spam_detected=True\n"
+                    f"ban_triggered={f'{chat_id}:{user_id}' not in bot.punished_users}"
+                )
+
+            # اسپم تکراری شدید: ذخیره + حذف + بن مستقیم
+            try:
+                from modules.user_map import save_user
+                save_user(chat_id, username, user_id)
+
+                # فقط متن‌های خیلی بلند و تکراری را اسپم شدید حساب کن
+                normalized = message_text.strip()
+                repeat_spam = (
+                    len(normalized) > 300
+                    and len(set(normalized.split())) < 20
+                )
+
+                if repeat_spam and not auto_punish_protected:
+                    bot.logger.log_deleted_message(
+                        user_id=user_id,
+                        username=username,
+                        group_id=chat_id,
+                        group_title=chat_title,
+                        original_text=message_text,
+                        reason="اسپم تکراری شدید",
+                        message_id=event.message.id
+                    )
+
+                    repeated_ids = message_tracker.spam_snapshot(
+                        chat_id, user_id, getattr(event.message, "id", None)
+                    )
+                    bot.logger.log_info(
+                        "SPAM HISTORY SNAPSHOT "
+                        f"chat_id={chat_id} user_id={user_id} "
+                        f"count={len(repeated_ids)} ids={repeated_ids!r}"
+                    )
+
+                    if hasattr(bot.admin_actions, "ban_user"):
+                        punish_key = _punishment_key(chat_id, user_id)
+                        _log_ban_execution(bot, chat_id, user_id, "اسپم تکراری شدید")
+                        if punish_key not in bot.punished_users:
+                            bot.punished_users.add(punish_key)
+                            async def repeat_ban_succeeded(_result):
+                                # Merge this direct-ban path into the same
+                                # incident as threshold/lock cleanup work.
+                                _confirm_spam_ban_cleanup(
+                                    bot, event, chat_id, user_id,
+                                    set(repeated_ids),
+                                )
+
+                            async def repeat_ban_failed(_error):
+                                bot.punished_users.discard(punish_key)
+
+                            bot.moderation_queue.enqueue(
+                                chat_id,
+                                "ban",
+                                user_id=user_id,
+                                timeout_seconds=20,
+                                operation=lambda: bot.admin_actions.ban_user(
+                                    chat_id, user_id, reason="اسپم مکرر شدید",
+                                    user=sender,
+                                ),
+                                on_success=repeat_ban_succeeded,
+                                on_failure=repeat_ban_failed,
+                            )
+
+                    return
+            except Exception as e:
+                print("repeat spam check error:", e)
+
+            # افزایش شمارنده
+            from modules.user_map import save_user
+
+            save_user(chat_id, username, user_id)
+
+            previous_warnings = bot.tracker.get_count(chat_id, user_id)
+            _debug_log(bot,
+                "WARNING LOAD DEBUG\n"
+                f"user_id={user_id}\n"
+                f"group_id={chat_id}\n"
+                f"previous_warnings={previous_warnings}"
+            )
+            count = bot.tracker.increment(chat_id, user_id)
+            _debug_log(bot,
+                "WARNING LOAD DEBUG\n"
+                f"user_id={user_id}\n"
+                f"group_id={chat_id}\n"
+                f"previous_warnings={previous_warnings}\n"
+                f"new_warning_count={count}"
+            )
+
+            threshold = warning_threshold.get_threshold(
+                chat_id, bot.config_manager.get("spam_threshold", 3))
+            if native_admin_warn_only and count >= threshold:
+                # Do not use spam_lock: that is a ban/mute incident and the
+                # stale-state reconciler clears it for native admins. Leave
+                # this triggering message for the owner's reply; delete only
+                # later posts for exactly five minutes and announce just once.
+                started = await _begin_native_admin_warning_period(
+                    bot, chat_id, user_id, sender,
+                    trigger_message_id=getattr(event.message, "id", None),
+                )
+                if not started:
+                    # A second handler already claimed the period while this
+                    # one was in flight; its later message is still deleted.
+                    native_admin_warning_lock.drop_if_active(bot, event)
+                return
+            if count >= threshold:
+                bot.set_spam_lock((chat_id, user_id))
+                _debug_log(bot,
+                    f"SPAM FLOW TRACE chat_id={chat_id} user_id={user_id} message_id={getattr(event.message, 'id', None)} stage=LOCK_SET key={(chat_id, user_id)!r} reason=threshold count={count} lock_size={len(getattr(bot, 'spam_lock', set()))}"
+                )
+                bot.logger.log_info(
+                    f"SPAM LOCK SET chat_id={chat_id} user_id={user_id} count={count}"
+                )
+
+            # لاگ
+            # لاگ
+            bot.logger.log_deleted_message(
+                user_id=user_id,
+                username=username,
+                group_id=chat_id,
+                group_title=chat_title,
+                original_text=message_text,
+                reason=reason,
+                message_id=event.message.id
+            )
+
+            # حذف پیام
+            if bot.config_manager.get("delete_spam", True):
+                spam_rows = message_tracker.get_user_recent_messages(
+                    chat_id, user_id
+                )
+                # The current detection is authoritative. Older tracker rows
+                # are included only when they independently satisfy the real
+                # SpamDetector branch, never merely a forbidden/group word.
+                spam_ids = {
+                    row.get("message_id") for row in spam_rows
+                    if isinstance(row.get("message_id"), int)
+                    and row.get("message_id") > 0
+                    and _is_true_auto_spam_text(bot, chat_id, row.get("text"))
+                }
+                current_message_id = getattr(event.message, "id", None)
+                if current_message_id:
+                    spam_ids.add(current_message_id)
+                # Keep IDs ready, but do not start history/delete work until
+                # the immediate punish job below has been queued.
+                pending_spam_cleanup_ids = spam_ids
+            else:
+                pending_spam_cleanup_ids = set()
+
+            # بررسی مجازات
+            if bot.tracker.should_punish(chat_id, user_id, threshold=threshold):
+                punish_key = _punishment_key(chat_id, user_id)
+                _log_ban_execution(bot, chat_id, user_id, "رسیدن به آستانه تخلفات")
+
+                if punish_key not in bot.punished_users:
+                    bot.punished_users.add(punish_key)
+
+                    print(
+                        f"⚠️ کاربر {username}({user_id}) به آستانه {threshold} رسید - اعمال مجازات"
+                    )
+
+                    threshold_action = bot.config_manager.get(
+                        "action_on_threshold", "mute"
+                    )
+                    bot.logger.log_info(
+                        "PUNISH START "
+                        f"user={user_id} chat_id={chat_id} "
+                        f"action={threshold_action}"
+                    )
+                    async def threshold_punish_succeeded(_result):
+                        bot.logger.log_info(
+                            "PUNISH FINISHED "
+                            f"user={user_id} chat_id={chat_id} "
+                            f"action={threshold_action} success=True"
+                        )
+                        permanent = threshold_action in ["ban", "kick"]
+                        # The spam cleanup task sends the single combined
+                        # cleanup notification; do not emit a second notice.
+                        if permanent:
+                            # The generic detector may already have queued one
+                            # or more delete batches. Seal that same incident
+                            # only now, after the ban/kick operation succeeded.
+                            _confirm_spam_ban_cleanup(
+                                bot, event, chat_id, user_id
+                            )
+                        bot.tracker.reset_count(chat_id, user_id)
+                        if not permanent:
+                            bot.punished_users.discard(punish_key)
+
+                    async def threshold_punish_failed(_error):
+                        bot.punished_users.discard(punish_key)
+
+                    bot.logger.log_info(
+                        "PUNISH QUEUED "
+                        f"user={user_id} chat_id={chat_id} "
+                        f"action={threshold_action}"
+                    )
+                    bot.moderation_queue.enqueue(
+                        chat_id,
+                        "punish",
+                        user_id=user_id,
+                        timeout_seconds=20,
+                        operation=lambda: bot.admin_actions.punish_user(
+                            chat_id, user_id, username, announce=False,
+                            user=sender,
+                        ),
+                        on_success=threshold_punish_succeeded,
+                        on_failure=threshold_punish_failed,
+                    )
+
+            # Warning and deletion are non-critical side effects.  Start them
+            # after the urgent punish job is queued, never before it.
+            if count <= 5:
+                _asyncio.create_task(bot.admin_actions.send_warning(
+                    chat_id=chat_id, username=username, user=sender,
+                    reason=reason, count=count, threshold=threshold,
+                    reply_to=event.message.id if is_edited_message else None,
+                    is_edit=is_edited_message,
+                ), name="warn:send")
+            if pending_spam_cleanup_ids:
+                _schedule_auto_spam_cleanup(
+                    bot, event, chat_id, user_id, pending_spam_cleanup_ids,
+                    announce_cleanup=_send_spam_cleanup_notice(moderation_trigger),
+                )
+                bot.logger.log_info(
+                    "SPAM CLEANUP QUEUED "
+                    f"chat_id={chat_id} user_id={user_id} seed_ids={len(pending_spam_cleanup_ids)}"
+                )
+            # پیام سالم - می‌توان برای آنالیز بیشتر لاگ کرد
+            pass
+
+        # Admit bio checks before greeting/command/media early returns. A
+        # continuation only applies to this source message; never replay routing.
+        if (not event.is_private and user_id
+                and not (registered_admin_bypass or is_vip_user or native_admin_exempt)
+                and bio_link_service.check_on_message()
+                and bio_link_storage.is_enabled(chat_id)
+                and _live_profiles.allowed(bot, chat_id, user_id, sender)):
+            bio_link_service.schedule_check(bot, chat_id, sender)
+            async def _complete_bio_link(chat_id=chat_id, user_id=user_id,
+                                         sender=sender, apply=_apply_detected_violation):
+                await _bio_handler_finished.wait()
+                await _live_profiles.wait('profile', bot, chat_id, user_id)
+                if _live_profiles.claimed(bot, chat_id, user_id, getattr(event.message, 'id', None)):
+                    return
+                record = await bio_link_service.wait_for_check(bot, chat_id, sender)
+                if not _live_profiles.allowed(bot, chat_id, user_id, sender):
+                    return
+                if not bio_link_storage.is_enabled(chat_id):
+                    return
+                if not isinstance(record, dict) or record.get('exempt') or not record.get('link'):
+                    return
+                if bot.is_spam_locked((chat_id, user_id)):
+                    return
+                await apply(bio_link.reason_text(record.get('label')), 'bio_link', _deferred_bio=True)
+            _live_profiles.schedule('link', bot, chat_id, user_id, _complete_bio_link)
 
         # ===== 🔒 عضویت اجباری کانال (Force Join) =====
         # معاف: مالک ربات، مالک گروه، ادمین ثبت‌شده، ادمین واقعی گروه و VIP.
@@ -9919,7 +10264,7 @@ async def handle_new_message(bot, event):
         if clean_text in ["لغو کلمات ممنوعه", "فعال کلمات ممنوعه"]:
             try:
                 sender = await event.get_sender()
-                await handle_admin_commands(bot, 
+                await handle_admin_commands(bot,
                     event,
                     clean_text,
                     getattr(sender, "id", 0),
@@ -9935,7 +10280,7 @@ async def handle_new_message(bot, event):
         ):
             try:
                 sender = await event.get_sender()
-                await handle_admin_commands(bot, 
+                await handle_admin_commands(bot,
                     event,
                     clean_text,
                     getattr(sender, "id", 0),
@@ -12105,6 +12450,7 @@ async def handle_new_message(bot, event):
         _bio_check_started = time.perf_counter()
         bio_link_hit = False
         bio_link_reason = None
+        from modules import live_profile_checks as _live_profiles
         if (not event.is_private
                 and not (is_group_moderator or fast_command or _vip_exempt
                          or native_admin_warn_only)
@@ -12143,6 +12489,8 @@ async def handle_new_message(bot, event):
                             bio_link_hit, _bio_label = bio_link_service.link_state(
                                 chat_id, user_id
                             )
+                    if bio_link_hit and _live_profiles.pending('profile', bot, chat_id, user_id):
+                        bio_link_hit = False
                     if bio_link_hit:
                         bio_link_reason = bio_link.reason_text(_bio_label)
                         _debug_log(
@@ -12226,305 +12574,19 @@ async def handle_new_message(bot, event):
         )
         profiler.mark("SPAM_CHECK")
         if is_spam:
-            bot.logger.log_info(
-                "SPAM DETECTED "
-                f"user={user_id} chat_id={chat_id} reason={reason!r}"
-            )
-            bot.logger.log_info(
-                "SPAM DETECT TIME "
-                f"user={user_id} chat_id={chat_id} message_id={getattr(event.message, 'id', None)}"
-            )
-            profiler.mark("AUTO_MODERATION")
-            # Ordinary chat makes no native-role RPC. On the first *actual*
-            # violation, however, resolve the sender's role before warning or
-            # punishing. Its cached result protects a native admin's later
-            # warnings from the light/large-spam ban path as well, even if the
-            # admin has never sent a management command to this bot.
-            if (not event.is_private and not native_admin_warn_only
-                    and not (is_group_moderator or is_vip_user) and user_id):
-                # تصمیم نهایی همین‌جا با نقش تازه گرفته می‌شود (بدون کش)
-                # تا ادمینِ تازه‌ارتقایافته اخطار نگیرد و ادمینِ عزل‌شده
-                # هم معاف نماند.
-                role = await _is_native_group_admin(
-                    bot, chat_id, user_id, sender, resolved_permission_chat,
-                    fresh=True, unknown_on_failure=native_admin_exemption.enabled(),
-                )
-                if role is None:
-                    return  # Never punish when current role could not be verified.
-                native_admin_warn_only = role
-                if native_admin_warn_only:
-                    auto_punish_protected = True
-                    if native_admin_exemption.enabled():
-                        # 🛡️ معافیت سراسری ادمین بومی: نه اخطار ثبت می‌شود،
-                        # نه پیام حذف و نه هیچ مجازاتی؛ پیام سر جایش می‌ماند.
-                        _clear_native_admin_moderation_state(
-                            bot, chat_id, user_id, force=True)
-                        bot.logger.log_info(
-                            "NATIVE ADMIN EXEMPT "
-                            f"chat_id={chat_id} user_id={user_id} "
-                            f"reason={reason!r} violation ignored"
-                        )
-                        return
-            # Another worker may have completed the warning threshold while
-            # this event awaited a role/profile RPC. Do not count or announce
-            # a second warning after the five-minute period has started.
-            if native_admin_warning_lock.is_active(bot, chat_id, user_id):
-                if native_admin_warning_lock.drop_if_active(bot, event):
-                    return
-                if native_admin_warning_lock.is_active(bot, chat_id, user_id):
-                    return  # An older queued message predates the threshold.
-            # 🧹 اگر این پیامِ ویرایش‌شده پاسخِ قبلیِ ربات را دارد (مثلاً
-            # «سلام 👋») هم‌زمان با خودِ پیام پاکش کن تا گروه شلوغ/ربات‌گونه نشود.
-            _cleanup_bot_reply_for_edited_message(
-                bot, event, chat_id, is_edited_message
-            )
-            rejoin_state = getattr(bot, "rejoin_spam_state", {}).get(
-                (chat_id, user_id), {}
-            )
-            if rejoin_state.get("previously_banned"):
-                bot.logger.log_info(
-                    "SPLUS REJOIN STATE DEBUG\n"
-                    f"user_id={user_id}\n"
-                    f"chat_id={chat_id}\n"
-                    "previously_banned=True\n"
-                    f"previous_violations={rejoin_state.get('previous_violations', 0)}\n"
-                    "new_spam_detected=True\n"
-                    f"ban_triggered={f'{chat_id}:{user_id}' not in bot.punished_users}"
-                )
-
-            # اسپم تکراری شدید: ذخیره + حذف + بن مستقیم
-            try:
-                from modules.user_map import save_user
-                save_user(chat_id, username, user_id)
-
-                # فقط متن‌های خیلی بلند و تکراری را اسپم شدید حساب کن
-                normalized = message_text.strip()
-                repeat_spam = (
-                    len(normalized) > 300
-                    and len(set(normalized.split())) < 20
-                )
-
-                if repeat_spam and not auto_punish_protected:
-                    bot.logger.log_deleted_message(
-                        user_id=user_id,
-                        username=username,
-                        group_id=chat_id,
-                        group_title=chat_title,
-                        original_text=message_text,
-                        reason="اسپم تکراری شدید",
-                        message_id=event.message.id
-                    )
-
-                    repeated_ids = message_tracker.spam_snapshot(
-                        chat_id, user_id, getattr(event.message, "id", None)
-                    )
-                    bot.logger.log_info(
-                        "SPAM HISTORY SNAPSHOT "
-                        f"chat_id={chat_id} user_id={user_id} "
-                        f"count={len(repeated_ids)} ids={repeated_ids!r}"
-                    )
-
-                    if hasattr(bot.admin_actions, "ban_user"):
-                        punish_key = _punishment_key(chat_id, user_id)
-                        _log_ban_execution(bot, chat_id, user_id, "اسپم تکراری شدید")
-                        if punish_key not in bot.punished_users:
-                            bot.punished_users.add(punish_key)
-                            async def repeat_ban_succeeded(_result):
-                                # Merge this direct-ban path into the same
-                                # incident as threshold/lock cleanup work.
-                                _confirm_spam_ban_cleanup(
-                                    bot, event, chat_id, user_id,
-                                    set(repeated_ids),
-                                )
-
-                            async def repeat_ban_failed(_error):
-                                bot.punished_users.discard(punish_key)
-
-                            bot.moderation_queue.enqueue(
-                                chat_id,
-                                "ban",
-                                user_id=user_id,
-                                timeout_seconds=20,
-                                operation=lambda: bot.admin_actions.ban_user(
-                                    chat_id, user_id, reason="اسپم مکرر شدید",
-                                    user=sender,
-                                ),
-                                on_success=repeat_ban_succeeded,
-                                on_failure=repeat_ban_failed,
-                            )
-
-                    return
-            except Exception as e:
-                print("repeat spam check error:", e)
-
-            # افزایش شمارنده
-            from modules.user_map import save_user
-
-            save_user(chat_id, username, user_id)
-
-            previous_warnings = bot.tracker.get_count(chat_id, user_id)
-            _debug_log(bot,
-                "WARNING LOAD DEBUG\n"
-                f"user_id={user_id}\n"
-                f"group_id={chat_id}\n"
-                f"previous_warnings={previous_warnings}"
-            )
-            count = bot.tracker.increment(chat_id, user_id)
-            _debug_log(bot,
-                "WARNING LOAD DEBUG\n"
-                f"user_id={user_id}\n"
-                f"group_id={chat_id}\n"
-                f"previous_warnings={previous_warnings}\n"
-                f"new_warning_count={count}"
-            )
-
-            threshold = warning_threshold.get_threshold(
-                chat_id, bot.config_manager.get("spam_threshold", 3))
-            if native_admin_warn_only and count >= threshold:
-                # Do not use spam_lock: that is a ban/mute incident and the
-                # stale-state reconciler clears it for native admins. Leave
-                # this triggering message for the owner's reply; delete only
-                # later posts for exactly five minutes and announce just once.
-                started = await _begin_native_admin_warning_period(
-                    bot, chat_id, user_id, sender,
-                    trigger_message_id=getattr(event.message, "id", None),
-                )
-                if not started:
-                    # A second handler already claimed the period while this
-                    # one was in flight; its later message is still deleted.
-                    native_admin_warning_lock.drop_if_active(bot, event)
-                return
-            if count >= threshold:
-                bot.set_spam_lock((chat_id, user_id))
-                _debug_log(bot,
-                    f"SPAM FLOW TRACE chat_id={chat_id} user_id={user_id} message_id={getattr(event.message, 'id', None)} stage=LOCK_SET key={(chat_id, user_id)!r} reason=threshold count={count} lock_size={len(getattr(bot, 'spam_lock', set()))}"
-                )
-                bot.logger.log_info(
-                    f"SPAM LOCK SET chat_id={chat_id} user_id={user_id} count={count}"
-                )
-
-            # لاگ
-            # لاگ
-            bot.logger.log_deleted_message(
-                user_id=user_id,
-                username=username,
-                group_id=chat_id,
-                group_title=chat_title,
-                original_text=message_text,
-                reason=reason,
-                message_id=event.message.id
-            )
-
-            # حذف پیام
-            if bot.config_manager.get("delete_spam", True):
-                spam_rows = message_tracker.get_user_recent_messages(
-                    chat_id, user_id
-                )
-                # The current detection is authoritative. Older tracker rows
-                # are included only when they independently satisfy the real
-                # SpamDetector branch, never merely a forbidden/group word.
-                spam_ids = {
-                    row.get("message_id") for row in spam_rows
-                    if isinstance(row.get("message_id"), int)
-                    and row.get("message_id") > 0
-                    and _is_true_auto_spam_text(bot, chat_id, row.get("text"))
-                }
-                current_message_id = getattr(event.message, "id", None)
-                if current_message_id:
-                    spam_ids.add(current_message_id)
-                # Keep IDs ready, but do not start history/delete work until
-                # the immediate punish job below has been queued.
-                pending_spam_cleanup_ids = spam_ids
-            else:
-                pending_spam_cleanup_ids = set()
-
-            # بررسی مجازات
-            if bot.tracker.should_punish(chat_id, user_id, threshold=threshold):
-                punish_key = _punishment_key(chat_id, user_id)
-                _log_ban_execution(bot, chat_id, user_id, "رسیدن به آستانه تخلفات")
-
-                if punish_key not in bot.punished_users:
-                    bot.punished_users.add(punish_key)
-
-                    print(
-                        f"⚠️ کاربر {username}({user_id}) به آستانه {threshold} رسید - اعمال مجازات"
-                    )
-
-                    threshold_action = bot.config_manager.get(
-                        "action_on_threshold", "mute"
-                    )
-                    bot.logger.log_info(
-                        "PUNISH START "
-                        f"user={user_id} chat_id={chat_id} "
-                        f"action={threshold_action}"
-                    )
-                    async def threshold_punish_succeeded(_result):
-                        bot.logger.log_info(
-                            "PUNISH FINISHED "
-                            f"user={user_id} chat_id={chat_id} "
-                            f"action={threshold_action} success=True"
-                        )
-                        permanent = threshold_action in ["ban", "kick"]
-                        # The spam cleanup task sends the single combined
-                        # cleanup notification; do not emit a second notice.
-                        if permanent:
-                            # The generic detector may already have queued one
-                            # or more delete batches. Seal that same incident
-                            # only now, after the ban/kick operation succeeded.
-                            _confirm_spam_ban_cleanup(
-                                bot, event, chat_id, user_id
-                            )
-                        bot.tracker.reset_count(chat_id, user_id)
-                        if not permanent:
-                            bot.punished_users.discard(punish_key)
-
-                    async def threshold_punish_failed(_error):
-                        bot.punished_users.discard(punish_key)
-
-                    bot.logger.log_info(
-                        "PUNISH QUEUED "
-                        f"user={user_id} chat_id={chat_id} "
-                        f"action={threshold_action}"
-                    )
-                    bot.moderation_queue.enqueue(
-                        chat_id,
-                        "punish",
-                        user_id=user_id,
-                        timeout_seconds=20,
-                        operation=lambda: bot.admin_actions.punish_user(
-                            chat_id, user_id, username, announce=False,
-                            user=sender,
-                        ),
-                        on_success=threshold_punish_succeeded,
-                        on_failure=threshold_punish_failed,
-                    )
-
-            # Warning and deletion are non-critical side effects.  Start them
-            # after the urgent punish job is queued, never before it.
-            if count <= 5:
-                _asyncio.create_task(bot.admin_actions.send_warning(
-                    chat_id=chat_id, username=username, user=sender,
-                    reason=reason, count=count, threshold=threshold,
-                    reply_to=event.message.id if is_edited_message else None,
-                    is_edit=is_edited_message,
-                ), name="warn:send")
-            if pending_spam_cleanup_ids:
-                _schedule_auto_spam_cleanup(
-                    bot, event, chat_id, user_id, pending_spam_cleanup_ids,
-                    announce_cleanup=_send_spam_cleanup_notice(moderation_trigger),
-                )
-                bot.logger.log_info(
-                    "SPAM CLEANUP QUEUED "
-                    f"chat_id={chat_id} user_id={user_id} seed_ids={len(pending_spam_cleanup_ids)}"
-                )
-            # پیام سالم - می‌توان برای آنالیز بیشتر لاگ کرد
-            pass
+            await _apply_detected_violation(
+                reason, moderation_trigger, username=username, chat_title=chat_title,
+                is_group_moderator=is_group_moderator, is_vip_user=is_vip_user,
+                native_admin_warn_only=native_admin_warn_only,
+                auto_punish_protected=auto_punish_protected)
 
     except Exception as e:
         bot.logger.log_error(f"خطا در هندل پیام: {e}")
         import traceback
         traceback.print_exc()
     finally:
+        if _bio_handler_finished is not None:
+            _bio_handler_finished.set()
         profiler.set("SEND_RESPONSE", response_rpc_ms())
         performance_result = profiler.finish(bot.logger, chat_id)
         try:

@@ -18,8 +18,8 @@
 
 سیاستِ «کم‌هزینه بودن»:
 
-* هر کاربر **یک اسنپ‌شات** دارد با TTL (پیش‌فرض ۱۰ دقیقه)؛ پیام‌های
-  بعدیِ همان کاربر هیچ RPC‌ای نمی‌زنند.
+* هر کاربر **یک اسنپ‌شات** کوتاه دارد (پیش‌فرض ۱۰ ثانیه در مسیر زنده)؛
+  پیام‌های داخل همین پنجره RPC تکراری نمی‌زنند.
 * همهٔ RPCها از یک سمافور + فاصلهٔ حداقلی + احترام به FloodWait رد می‌شوند.
 * خطا ⇒ ``retry_after`` برای همان کاربر؛ نه حلقهٔ خطا، نه فشار روی سرور.
 
@@ -32,6 +32,7 @@ import asyncio
 import os
 import time
 from typing import Optional
+from modules import live_profile_checks
 
 # ---------------------------------------------------------------------------
 # وضعیت‌ها
@@ -60,13 +61,14 @@ def _env_float(name: str, default: float, minimum: float = 0.0,
 
 
 def ttl_seconds() -> int:
-    """عمر اسنپ‌شاتِ پروفایل (پیش‌فرض ۶۰ ثانیه).
+    """عمر اسنپ‌شات؛ در مسیر زنده حداکثر پنجرهٔ کوتاه بررسی مجدد.
 
     بیوگرافی ممکن است هر لحظه عوض شود، پس کشِ طولانی باعث «دیده‌نشدنِ»
     تخلفِ تازه می‌شد. ۶۰ ثانیه تعادلِ «همیشه چک شدن» و «فشارِ کمِ RPC» است
     (کاربرِ سابقه‌دار در ``guard`` همیشه با ``force`` خوانده می‌شود).
     """
-    return _env_int("PROFILE_GUARD_TTL", 60, 10, 7 * 24 * 3600)
+    return min(_env_int("PROFILE_GUARD_TTL", 60, 2, 7 * 24 * 3600),
+               live_profile_checks.recheck_seconds())
 
 
 def fetch_timeout() -> float:
@@ -95,7 +97,7 @@ _flood_until = 0.0
 def _loop_semaphore() -> asyncio.Semaphore:
     global _semaphore
     if _semaphore is None:
-        _semaphore = asyncio.Semaphore(1)
+        _semaphore = asyncio.Semaphore(2)
     return _semaphore
 
 
@@ -210,7 +212,7 @@ def _apply_channel(snapshot: dict, channel) -> None:
 async def _resolve_channel(bot, channel_id, access_hash=None):
     """تلاش برای گرفتن آبجکت کانال از شناسه (فقط وقتی در ``chats`` نبود)."""
     client = getattr(bot, "client", None)
-    if client is None or not channel_id:
+    if client is None or not channel_id or access_hash is None:
         return None
     try:
         from splusthon.tl.functions.channels import GetChannelsRequest
@@ -221,7 +223,7 @@ async def _resolve_channel(bot, channel_id, access_hash=None):
         result = await asyncio.wait_for(
             client(GetChannelsRequest([
                 InputChannel(channel_id=int(channel_id),
-                             access_hash=int(access_hash or 0))
+                             access_hash=int(access_hash))
             ])),
             timeout=fetch_timeout(),
         )
@@ -292,6 +294,9 @@ async def _fetch(bot, user, *, fresh: bool = False) -> Optional[dict]:
         snapshot["ts"] = time.time()
         return snapshot
 
+    response_id = getattr(full_user, 'id', None)
+    if response_id is not None and response_id != getattr(user, 'id', None):
+        return None
     about = getattr(full_user, "about", None)
     snapshot["about"] = str(about) if about else None
     channel_id = _safe_int(getattr(full_user, "personal_channel_id", None))
@@ -341,18 +346,20 @@ async def snapshot(bot, user, *, force: bool = False,
     entry = _cache.get(key)
     if entry and not force and (now - entry.get("ts", 0)) < age_limit:
         return entry
-    if _retry_after.get(key, 0) > now and not force:
+    if _retry_after.get(key, 0) > now:
         return None
 
     async with _lock(user_id):
         entry = _cache.get(key)
+        if force and entry and entry.get('ts', 0) >= now:
+            return entry
         if entry and not force and (time.time() - entry.get("ts", 0)) < age_limit:
             return entry
         # Another waiter may have just failed while we waited on this lock.
-        if _retry_after.get(key, 0) > time.time() and not force:
+        if _retry_after.get(key, 0) > time.time():
             return None
         async with _loop_semaphore():
-            fresh = await _fetch(bot, user, fresh=force)
+            fresh = await _fetch(bot, user, fresh=force or entry is not None)
         if fresh is None or fresh.get("status") not in {STATUS_OK, STATUS_EMPTY}:
             _retry_after[key] = time.time() + error_retry_seconds()
             # Failure is unknown, never fresh evidence and never an empty bio.
@@ -364,6 +371,7 @@ async def snapshot(bot, user, *, force: bool = False,
 
 #: کلیدهایی که همین حالا refresh پس‌زمینه برایشان در جریان است.
 _bg_inflight: set = set()
+_bg_tasks: dict = {}
 
 
 def await_timeout() -> float:
@@ -374,7 +382,7 @@ def await_timeout() -> float:
     در گروه‌هایی که هم بیو‌چک و هم ضد کانال فعال است، دو انتظارِ inline روی
     هم سوار می‌شدند (bio_check=601 + profile_guard=301 → spam_check=924).
     حالا مسیرِ عادی هرگز inline منتظر نمی‌ماند: refresh در پس‌زمینه انجام
-    می‌شود و پیامِ بعدی همان کاربر با کشِ تازه رسیدگی می‌شود. کاربرِ
+    می‌شود و ادامهٔ رسیدگی به همان پیام، با شاهد تازه انجام می‌شود. کاربرِ
     «زیرِ نظر» همان دریافتِ تازهٔ بی‌سقف را می‌گیرد. با
     ``PROFILE_GUARD_AWAIT_TIMEOUT`` (مثلاً 0.45 یا 5) رفتارِ منتظرِ inline
     برمی‌گردد.
@@ -387,12 +395,12 @@ def await_timeout() -> float:
 
 
 def _schedule_bg(bot, user, key: str) -> None:
-    if key in _bg_inflight:
+    if key in _bg_inflight or len(_bg_tasks) >= live_profile_checks.MAX_JOBS:
         return
     _bg_inflight.add(key)
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(_bg_refresh(bot, user, key))
+        _bg_tasks[key] = loop.create_task(_bg_refresh(bot, user, key))
     except RuntimeError:
         _bg_inflight.discard(key)
     except Exception:  # noqa: BLE001
@@ -436,7 +444,7 @@ async def snapshot_waited(bot, user, *, force: bool = False) -> Optional[dict]:
 
 async def _bg_refresh(bot, user, key: str) -> None:
     try:
-        await snapshot(bot, user)
+        await asyncio.wait_for(snapshot(bot, user), live_profile_checks.JOB_TIMEOUT)
     except Exception as error:  # noqa: BLE001
         try:
             _log(bot, f"BG SNAPSHOT FAILED user={key} "
@@ -445,6 +453,16 @@ async def _bg_refresh(bot, user, key: str) -> None:
             pass
     finally:
         _bg_inflight.discard(key)
+        if _bg_tasks.get(key) is asyncio.current_task():
+            _bg_tasks.pop(key, None)
+
+
+async def wait_for_snapshot(bot, user):
+    key = str(getattr(user, 'id', ''))
+    task = _bg_tasks.get(key)
+    if task is not None:
+        await asyncio.shield(task)
+    return await snapshot(bot, user)
 
 
 async def channel_details(bot, channel_id, access_hash=None) -> dict:
@@ -501,3 +519,8 @@ def clear() -> None:
     """پاک‌کردن کل کش (تست/دستور ادمین)."""
     _cache.clear()
     _retry_after.clear()
+    for task in list(_bg_tasks.values()):
+        if not task.done() and task.get_loop().is_running():
+            task.cancel()
+    _bg_tasks.clear()
+    _bg_inflight.clear()

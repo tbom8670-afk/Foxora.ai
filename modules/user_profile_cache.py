@@ -71,9 +71,9 @@ def _key(user_id):
         return str(user_id)
 
 
-def get_cached(user_id, ttl=None):
+def get_cached(user_id, ttl=None, *, scope=None):
     ttl = TTL if ttl is None else float(ttl)
-    key = _key(user_id)
+    key = _key(user_id) if scope is None else (scope, _key(user_id))
     entry = _CACHE.get(key)
     if not entry:
         return None
@@ -122,7 +122,7 @@ def describe():
 
 
 async def get_about(user_id, fetch, *, logger=None, ttl=None,
-                    min_interval=None):
+                    min_interval=None, scope=None):
     """``(status, about)`` را از کش می‌دهد، وگرنه **یک بار** ``fetch()``.
 
     ``fetch`` باید coroutine function بدون آرگومان باشد و ``(status, text)``
@@ -130,9 +130,9 @@ async def get_about(user_id, fetch, *, logger=None, ttl=None,
     """
     ttl = TTL if ttl is None else float(ttl)
     min_interval = MIN_INTERVAL if min_interval is None else float(min_interval)
-    key = _key(user_id)
+    key = _key(user_id) if scope is None else (scope, _key(user_id))
 
-    cached = get_cached(user_id, ttl)
+    cached = get_cached(user_id, ttl, scope=scope)
     if cached is not None:
         STATS["hits"] += 1
         _log(
@@ -155,7 +155,7 @@ async def get_about(user_id, fetch, *, logger=None, ttl=None,
     if last_call is not None:
         wait_for = min_interval - (time.monotonic() - last_call)
         if wait_for > 0:
-            cached = get_cached(user_id)
+            cached = get_cached(user_id, ttl, scope=scope)
             if cached is not None:
                 STATS["hits"] += 1
                 return cached
@@ -165,6 +165,10 @@ async def get_about(user_id, fetch, *, logger=None, ttl=None,
                 f"GETFULLUSER throttled user={key} wait_ms={int(wait_for * 1000)}",
             )
             await asyncio.sleep(wait_for)
+            inflight = _INFLIGHT.get(key)
+            if inflight is not None and not inflight.done():
+                STATS['coalesced'] += 1
+                return await asyncio.shield(inflight)
 
     loop = asyncio.get_running_loop()
     future = loop.create_future()

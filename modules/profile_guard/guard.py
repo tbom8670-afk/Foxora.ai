@@ -27,6 +27,7 @@ import asyncio
 import os
 import time
 from typing import Optional
+from modules import live_profile_checks
 
 from modules.profile_guard import (cleanup, filters, importer, matcher,
                                   penalties, service, storage, texts)
@@ -324,7 +325,8 @@ async def _punish(bot, event, chat_id, user_id, sender, message_id,
 
     deleted = False
     try:
-        await bot.client.delete_messages(int(chat_id), [int(message_id)])
+        from modules.manage_features.peers import group_peer
+        await bot.client.delete_messages(group_peer(bot, chat_id), [int(message_id)])
         deleted = True
     except Exception as error:
         _log(bot, f"delete failed chat_id={chat_id} user_id={user_id} "
@@ -396,7 +398,8 @@ async def _enforce_permanent(bot, event, chat_id, user_id, sender,
     حذفِ پیام + سکوتِ دوباره، با فاصلهٔ حداقلی تا RPC تکرار نشود.
     """
     try:
-        await bot.client.delete_messages(int(chat_id), [int(message_id)])
+        from modules.manage_features.peers import group_peer
+        await bot.client.delete_messages(group_peer(bot, chat_id), [int(message_id)])
     except Exception as error:
         _log(bot, f"reheal delete failed chat_id={chat_id} "
                   f"error={type(error).__name__}", error=True)
@@ -472,7 +475,7 @@ def recover(bot, logger=None) -> int:
 
 
 async def guard_message(bot, event, chat_id, user_id, sender,
-                        message_id) -> bool:
+                        message_id, *, _ready=None, _deferred=False) -> bool:
     """پیامِ گروهی را بررسی می‌کند؛ ``True`` یعنی رسیدگی شد (پاک شد)."""
     if not chat_id or not user_id or message_id is None:
         return False
@@ -492,20 +495,13 @@ async def guard_message(bot, event, chat_id, user_id, sender,
     if _is_exempt(chat_id, user_id, sender):
         return False
 
-    # 🛡️ معافیت سراسری ادمین بومی گروه (مثل VIP): پروفایل‌گارد هم به
-    # ادمین خودِ گروه گیر نمی‌دهد؛ ولی هیچ مجوز دستوری‌ای نمی‌سازد.
-    try:
-        from modules import native_admin_exemption
-        if await native_admin_exemption.exempt(
-                bot, chat_id, user_id, sender, fresh=True):
-            return False
-    except Exception:
-        pass
-
     # 🩹 خودترمیمی: این کاربر قبلاً «سکوت دائمی» گرفته ولی دارد پیام می‌دهد
     # ⇒ سکوتش برداشته شده (ری‌استارت/باگ سرویس)؛ بدون معطلی برمی‌گردانیم.
     try:
         if penalties.is_permanent(chat_id, user_id):
+            from modules import native_admin_exemption
+            if await native_admin_exemption.exempt(bot, chat_id, user_id, sender, fresh=True):
+                return False
             return await _enforce_permanent(bot, event, chat_id, user_id,
                                             sender, message_id)
     except Exception as error:
@@ -526,11 +522,26 @@ async def guard_message(bot, event, chat_id, user_id, sender,
     # می‌ماند (گلوگاهِ stage=RECEIVE در گزارشِ کندی همان انتظارِ بدونِ سقف
     # بود)؛ RPCِ کند به پس‌زمینه می‌رود و این پیام با دادهٔ کهنه مجازات
     # نمی‌گیرد. کاربرِ «زیرِ نظر» بدونِ سقف و تازه بررسی می‌شود.
-    if watch:
-        snapshot = await service.snapshot(bot, sender, force=True)
+    if _ready is not None:
+        snapshot = _ready
+    elif watch:
+        # A watched user must be fresh, but should not block every command queue.
+        snapshot = None
     else:
         snapshot = await service.snapshot_waited(bot, sender)
     if not snapshot:
+        if not _deferred:
+            async def complete():
+                fresh = (await service.snapshot(bot, sender, force=True) if watch
+                         else await service.wait_for_snapshot(bot, sender))
+                finished = getattr(event, '_bio_live_finished', None)
+                if finished is not None:
+                    await finished.wait()
+                if not fresh or not live_profile_checks.allowed(bot, chat_id, user_id, sender):
+                    return
+                await guard_message(bot, event, chat_id, user_id, sender, message_id,
+                                    _ready=fresh, _deferred=True)
+            live_profile_checks.schedule('profile', bot, chat_id, user_id, complete)
         return False
 
     verdict = _evaluate(snapshot, channel_phrases, bio_phrases)
@@ -550,6 +561,29 @@ async def guard_message(bot, event, chat_id, user_id, sender,
         if verdict is None:
             return False
 
+    # Read current native rights only on an actual violation, not on every bio.
+    # 🛡️ معافیت سراسری ادمین بومی گروه (مثل VIP): پروفایل‌گارد هم به
+    # ادمین خودِ گروه گیر نمی‌دهد؛ ولی هیچ مجوز دستوری‌ای نمی‌سازد.
+    try:
+        from modules import native_admin_exemption
+        if await native_admin_exemption.exempt(
+                bot, chat_id, user_id, sender, fresh=True):
+            return False
+    except Exception:
+        return False
+
+    if _deferred and not live_profile_checks.allowed(bot, chat_id, user_id, sender):
+        return False
+    if time.time() - float(snapshot.get('ts') or 0) > min(
+            freshness_seconds(), live_profile_checks.recheck_seconds()):
+        return False
+    if _is_exempt(chat_id, user_id, sender) or not storage.is_enabled(chat_id):
+        return False
+    if not live_profile_checks.claim(bot, chat_id, user_id, message_id):
+        return False
     kind, matched = verdict
-    return await _punish(bot, event, chat_id, user_id, sender, message_id,
-                         kind, matched, snapshot)
+    handled = await _punish(bot, event, chat_id, user_id, sender, message_id,
+                            kind, matched, snapshot)
+    if not handled:
+        live_profile_checks.release(bot, chat_id, user_id, message_id)
+    return handled

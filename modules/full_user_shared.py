@@ -26,7 +26,7 @@ from collections import OrderedDict
 MAX_ENTRIES = 512
 _HARD_TIMEOUT = 60.0
 
-_RECENT = OrderedDict()   # key → (monotonic, full)
+_RECENT = OrderedDict()   # (client identity, uid) → (monotonic, full, client)
 _INFLIGHT = {}            # key → asyncio.Task
 STATS = {"rpc": 0, "reused": 0, "joined": 0}
 
@@ -46,7 +46,10 @@ def _key(user_id):
 
 
 def invalidate(user_id) -> None:
-    _RECENT.pop(_key(user_id), None)
+    uid = _key(user_id)
+    for key in list(_RECENT):
+        if key == uid or (isinstance(key, tuple) and key[-1] == uid):
+            _RECENT.pop(key, None)
 
 
 def clear() -> None:
@@ -66,7 +69,7 @@ def _swallow(task) -> None:
 async def _run(key, client, make_request):
     try:
         full = await asyncio.wait_for(client(make_request()), timeout=_HARD_TIMEOUT)
-        _RECENT[key] = (time.monotonic(), full)
+        _RECENT[key] = (time.monotonic(), full, client)
         _RECENT.move_to_end(key)
         while len(_RECENT) > MAX_ENTRIES:
             _RECENT.popitem(last=False)
@@ -86,7 +89,7 @@ async def get_full_user(client, make_request, user_id, *, timeout,
     if user_id is None:
         STATS["rpc"] += 1
         return await asyncio.wait_for(client(make_request()), timeout=timeout)
-    key = _key(user_id)
+    key = (id(client), _key(user_id))
     if not fresh:
         entry = _RECENT.get(key)
         if entry is not None:

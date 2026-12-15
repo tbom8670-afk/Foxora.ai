@@ -34,7 +34,7 @@ import os
 import time
 from typing import Optional, Tuple
 
-from modules import bio_link, bio_link_storage
+from modules import bio_link, bio_link_storage, live_profile_checks
 
 # ---------------------------------------------------------------------------
 # تنظیمات از محیط (بدون تغییر در فایل‌های حساس)
@@ -97,7 +97,7 @@ def await_first_check() -> bool:
     بررسیِ بیو یک RPC خارجی است و حتی ``asyncio.wait_for`` نمی‌تواند تأخیرِ
     واقعی را تضمین کند اگر کلاینت/لایهٔ RPC هنگام لغو دیر پاک‌سازی کند. برای
     همین مسیرِ زنده به‌طور پیش‌فرض فقط کار را صف می‌کند؛ پیام فوری پردازش
-    می‌شود و نتیجهٔ تازه برای پیام‌های بعدی استفاده خواهد شد. برای برگشت به
+    می‌شود و نتیجهٔ تازه ادامهٔ رسیدگی به همان پیام را فعال می‌کند. برای برگشت به
     رفتارِ قبلی باید صریحاً ``BIO_LINK_AWAIT_FIRST_CHECK=1`` تنظیم شود.
     """
     return _env_int("BIO_LINK_AWAIT_FIRST_CHECK", 0, 0, 1) == 1
@@ -145,6 +145,9 @@ def start_delay() -> float:
 MAX_PENDING = _env_int("BIO_LINK_MAX_PENDING", 400, 10, 5000)
 
 _pending: dict = {}
+_jobs: dict = {}
+_next_live_start = 0.0
+_live_start_lock = None
 _inflight: set = set()
 # کاربرانی که سرویس برایشان خطا/محدودیت داده است، تا مدتی بررسی نمی‌شوند تا
 # پیام‌های پیاپی همان کاربر یک RPC در هر پیام نسازند.
@@ -169,7 +172,7 @@ _last_flood_until = 0.0
 def _loop_semaphore() -> asyncio.Semaphore:
     global _semaphore
     if _semaphore is None:
-        _semaphore = asyncio.Semaphore(1)
+        _semaphore = asyncio.Semaphore(2)
     return _semaphore
 
 
@@ -273,6 +276,9 @@ async def fetch_about(bot, user, *,
         full_user = getattr(full, "full_user", None)
         if full_user is None:
             return STATUS_NO_ACCESS, None
+        response_id = getattr(full_user, 'id', None)
+        if response_id is not None and response_id != getattr(user, 'id', None):
+            return STATUS_ERROR, None
         about = getattr(full_user, "about", None)
         if about is None or not str(about).strip():
             return STATUS_EMPTY, None
@@ -288,6 +294,7 @@ async def fetch_about(bot, user, *,
             value = await user_profile_cache.get_about(
                 user_id, _fetch_full_user,
                 logger=getattr(bot, "logger", None),
+                ttl=live_profile_checks.recheck_seconds(), scope=id(client),
             )
             if isinstance(value, (tuple, list)) and len(value) == 2:
                 return value[0], value[1]
@@ -347,15 +354,8 @@ async def fetch_native_role(bot, chat_id, user) -> Optional[str]:
     except Exception:  # pragma: no cover
         return None
     try:
-        channel = None
-        try:
-            channel = getattr(bot, "reply_input_peer_cache", {}).get(chat_id)
-        except Exception:
-            channel = None
-        if channel is None:
-            channel = await asyncio.wait_for(
-                client.get_input_entity(chat_id), timeout=fetch_timeout()
-            )
+        from modules.manage_features.peers import group_peer
+        channel = group_peer(bot, chat_id)
         participant_input = await asyncio.wait_for(
             client.get_input_entity(user), timeout=fetch_timeout()
         )
@@ -403,7 +403,8 @@ def needs_check(chat_id, user_id) -> bool:
     if not isinstance(record, dict):
         return True
     checked_at = float(record.get("checked_at") or 0)
-    if (time.time() - checked_at) >= bio_link_storage.ttl_seconds():
+    if (time.time() - checked_at) >= min(bio_link_storage.ttl_seconds(),
+                                         live_profile_checks.recheck_seconds()):
         return True
     # خطای API باید دیرتر ولی دوباره بررسی شود (نه هر پیام).
     return record.get("status") in {STATUS_ERROR, STATUS_FLOOD, STATUS_NO_ACCESS}
@@ -480,7 +481,7 @@ async def check_user(bot, chat_id, user, *, force: bool = False,
 
     # ادمین/مالک واقعی گروه: همان لحظه شناسایی و برای همیشه (تا انقضای TTL)
     # معاف ثبت می‌شود تا نه اخطار بگیرد و نه پیامی از او حذف شود.
-    if has:
+    if has and not require_live:
         role = await fetch_native_role(bot, chat_id, user)
         if role:
             bio_link_storage.set_user(
@@ -528,7 +529,8 @@ def needs_refresh_before_punish(chat_id, user_id) -> bool:
         checked_at = float(record.get("checked_at") or 0)
     except (TypeError, ValueError):
         return True
-    return (time.time() - checked_at) >= PUNISH_FRESHNESS_SECONDS
+    return (time.time() - checked_at) >= min(PUNISH_FRESHNESS_SECONDS,
+                                             live_profile_checks.recheck_seconds())
 
 
 async def refresh_before_punish(bot, chat_id, user) -> Optional[dict]:
@@ -663,61 +665,80 @@ async def ensure_user_now(bot, chat_id, user) -> Optional[dict]:
 
 
 def schedule_check(bot, chat_id, user):
-    """بررسی بیو در پس‌زمینه — هرگز مسیر پیام را بلاک نمی‌کند."""
+    """Bounded live check with a joinable task, not one drain task per message."""
     if not check_on_message():
         return False
-    user_id = _safe_int(getattr(user, "id", 0))
-    if not user_id or user_id == _safe_int(getattr(bot, "bot_account_id", 0)):
+    user_id = _safe_int(getattr(user, 'id', 0))
+    if not user_id or user_id == _safe_int(getattr(bot, 'bot_account_id', 0)):
         return False
-    try:
-        if not bio_link_storage.is_enabled(chat_id):
-            return False
-    except Exception:
+    if not bio_link_storage.is_enabled(chat_id):
         return False
     key = (str(chat_id), str(user_id))
-    if time.time() < _retry_after.get(key, 0.0):
+    if (time.time() < _retry_after.get(key, 0.0) or not needs_check(chat_id, user_id)
+            or key in _inflight or key in _jobs or len(_jobs) >= MAX_PENDING):
         return False
-    if not needs_check(chat_id, user_id):
-        return False
-    if key in _inflight:
-        return False
-    if len(_pending) >= MAX_PENDING and key not in _pending:
-        return False
-    _pending[key] = (bot, chat_id, user, time.time())
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
-    loop.create_task(_drain_pending(), name="bio-link-check")
+    _pending[key] = (bot, chat_id, user, time.time())
+
+    async def run():
+        async def queued():
+            global _next_live_start, _live_start_lock
+            async with _loop_semaphore():
+                # Keep the configured RPC pacing, but do not sleep after a
+                # completed result before its source message can be handled.
+                if _live_start_lock is None:
+                    _live_start_lock = asyncio.Lock()
+                async with _live_start_lock:
+                    wait = _next_live_start - time.monotonic()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    # Reserve from the actual wake-up time: delayed timers must
+                    # not release several previously reserved starts in a burst.
+                    _next_live_start = time.monotonic() + rpc_delay()
+                _inflight.add(key)
+                return await check_user(bot, chat_id, user)
+        try:
+            return await asyncio.wait_for(queued(), live_profile_checks.JOB_TIMEOUT)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            _retry_after[key] = time.time() + RETRY_AFTER_ERROR_SECONDS
+            _log(bot, 'PENDING CHECK FAILED error=' + type(error).__name__, error=True)
+            return None
+        finally:
+            _pending.pop(key, None)
+            _inflight.discard(key)
+            if _jobs.get(key) is asyncio.current_task():
+                _jobs.pop(key, None)
+    _jobs[key] = loop.create_task(run(), name='bio-link-check')
     return True
 
 
+async def wait_for_check(bot, chat_id, user):
+    """Wait off the handler for the already scheduled check; never replay it."""
+    key = (str(chat_id), str(_safe_int(getattr(user, 'id', 0))))
+    task = _jobs.get(key)
+    if task is None:
+        schedule_check(bot, chat_id, user)
+        task = _jobs.get(key)
+    if task is not None:
+        await asyncio.shield(task)
+    record = bio_link_storage.get_user(chat_id, getattr(user, 'id', 0))
+    if (not isinstance(record, dict) or record.get('status') not in {STATUS_OK, STATUS_EMPTY}
+            or needs_check(chat_id, getattr(user, 'id', 0))
+            or needs_refresh_before_punish(chat_id, getattr(user, 'id', 0))):
+        return None
+    return record
+
+
 async def _drain_pending():
-    """صرف صف بررسی با هم‌زمانی ۱ و فاصلهٔ کنترل‌شده."""
-    for key in list(_pending.keys()):
-        if key in _inflight:
-            _pending.pop(key, None)
-            continue
-        item = _pending.pop(key, None)
-        if not item:
-            continue
-        bot, chat_id, user, _queued_at = item
-        _inflight.add(key)
-        try:
-            async with _loop_semaphore():
-                await check_user(bot, chat_id, user)
-                delay = rpc_delay()
-            if delay:
-                await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            _inflight.discard(key)
-            raise
-        except Exception as error:
-            _log(bot, f"PENDING CHECK FAILED key={key} error={type(error).__name__}", error=True)
-        finally:
-            _inflight.discard(key)
-        if not _pending:
-            break
+    # Compatibility for internal/test callers; scheduling is now single-flight.
+    tasks = list(_jobs.values())
+    if tasks:
+        await asyncio.gather(*(asyncio.shield(task) for task in tasks))
 
 
 # ---------------------------------------------------------------------------
@@ -975,13 +996,19 @@ async def watcher(bot, logger=None):
 
 def reset_runtime_state():
     """پاک کردن state درون‌حافظه — فقط برای تست."""
-    global _semaphore, _last_flood_until
+    global _semaphore, _last_flood_until, _next_live_start, _live_start_lock
+    for task in list(_jobs.values()):
+        if not task.done() and task.get_loop().is_running():
+            task.cancel()
+    _jobs.clear()
     _pending.clear()
     _inflight.clear()
     _retry_after.clear()
     _group_locks.clear()
     _semaphore = None
     _last_flood_until = 0.0
+    _next_live_start = 0.0
+    _live_start_lock = None
 
 # ---------------------------------------------------------------------------
 # دستورهای متنی (فقط ادمین/مالک گروه؛ بررسی مجوز در هندلر انجام می‌شود)
