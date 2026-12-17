@@ -358,6 +358,8 @@ _GAME_EXACT = frozenset(normalize_dispatch_text(word) for word in (
     "بمب سرعت", "بمب ساعتی", "بمب سرعت روباه",
     "کارگاه", "زامبی", "گروه آخرالزمان", "دادگاه", "دادگاه روباه",
     "مرکز فرماندهی", "مرکز فرماندهی روباه",
+    # 🧠 ذهن خوان / 🔐 رمزنگار / 💛 قلبینو (همهٔ مراحل با ویرایشِ یک پیام)
+    "ذهن خوان", "رمزنگار", "قلبینو",
     "شرکت", "جرعت", "جرات", "جرئت", "حقیقت", "حقیقت بگو",
 ))
 
@@ -475,6 +477,15 @@ def _is_active_game_answer(event):
         try:
             from modules.three_guess_games import game as _three
             if _three.active(chat_id, user_id):
+                return True
+        except Exception:
+            pass
+    # 🧠 ذهن خوان / 🔐 رمزنگار / 💛 قلبینو هم مثلِ بازی‌های کاربرمحورِ دیگر
+    # باید پاسخ‌شان به خطِ «دستور» برسد؛ وگرنه در سکوتِ گروه گم می‌شود.
+    if user_id is not None:
+        try:
+            from handlers import edited_games_router as _edited_games
+            if _edited_games.answers_for(chat_id, user_id):
                 return True
         except Exception:
             pass

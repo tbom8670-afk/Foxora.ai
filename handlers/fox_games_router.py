@@ -43,6 +43,10 @@ from modules.fox_games.session_core import (
 # ⚖️ دادگاه روباه — بازی مستقل، وصل‌شده از همین روتر (بدون سیستم موازی).
 from handlers import court_game_router
 from handlers import fox_command_router
+# 🧠 ذهن خوان / 🔐 رمزنگار / 💛 قلبینو — سه بازیِ «ویرایش‌پیامی»؛ هر سه از
+# همین روتر وصل می‌شوند و state‌شان داخلِ ماژولِ خودشان است.
+from handlers import edited_games_router
+from modules.fox_games import codebreaker, heartino, mind_reader
 # 🎮 گارد لایهٔ دوم: اگر این روتر روزی از مسیری غیر از هندلر اصلی صدا زده
 # شود، بازیِ خاموش باز هم اجرا نمی‌شود. هیچ state یا تایمری پیش از این
 # گارد ساخته نمی‌شود.
@@ -72,6 +76,10 @@ FOX_GAME_COMMANDS = frozenset({
     "مرکز فرماندهی",
     "مرکز فرماندهی روباه",
     "شرکت",
+    # 🧠 ذهن خوان / 🔐 رمزنگار / 💛 قلبینو
+    "ذهن خوان",
+    "رمزنگار",
+    "قلبینو",
 })
 
 
@@ -113,6 +121,9 @@ def active_game_count(chat_id):
         count += 1
     if zombie.is_active(chat_id):
         count += 1
+    # 🧠 ذهن خوان / 🔐 رمزنگار / 💛 قلبینو (نشستِ کاربرمحور، ولی سقفِ
+    # بازیِ هم‌زمانِ گروه مثلِ بقیه شمرده می‌شود).
+    count += edited_games_router.active_count(chat_id)
     count += court_game_router.active_count(chat_id)
     count += fox_command_router.active_count(chat_id)
     return count
@@ -1475,6 +1486,20 @@ async def handle(bot, event, chat_id, user_id, sender, text, logger=None):
         return False
     command = normalize_text(text)
 
+    # 🧠 «ذهن خوان ۵» / «ذهن خوان کلمات» / «ذهن خوان اعداد ۴» — همان دستورِ
+    # «ذهن خوان» با تنظیمِ اختیاریِ تعداد و حالتِ نمایش. دستورِ بدونِ پارامتر
+    # از مسیرِ عادیِ ``start_games`` می‌رود.
+    mind_options = mind_reader.parse_command(text)
+    if mind_options is not None and command != normalize_text(mind_reader.COMMAND):
+        if await entertainment_control.guard(event, chat_id, text):
+            return True
+        if not mind_reader.is_active(chat_id) and \
+                active_game_count(chat_id) >= MAX_ACTIVE_GAMES_PER_CHAT:
+            await event.reply(LIMIT_EXCEEDED_MESSAGE)
+            return True
+        return await edited_games_router.start_mind_reader(
+            bot, event, chat_id, user_id, sender, text, logger)
+
     if command == normalize_text("گروه آخرالزمان"):
         if await entertainment_control.guard(event, chat_id, text):
             return True
@@ -1517,6 +1542,24 @@ async def handle(bot, event, chat_id, user_id, sender, text, logger=None):
         normalize_text(FOX_COMMAND_START_ALT): (
             fox_command_router,
             lambda b, e, c, l: fox_command_router.start_game(
+                b, e, c, user_id, sender, l),
+        ),
+        # 🧠 ذهن خوان — نمایشِ زنجیره‌ایِ عدد/کلمه در یک پیام
+        normalize_text(mind_reader.COMMAND): (
+            mind_reader,
+            lambda b, e, c, l: edited_games_router.start_mind_reader(
+                b, e, c, user_id, sender, text, l),
+        ),
+        # 🔐 رمزنگار — سه مرحلهٔ رمزگشایی در یک پیام
+        normalize_text(codebreaker.COMMAND): (
+            codebreaker,
+            lambda b, e, c, l: edited_games_router.start_codebreaker(
+                b, e, c, user_id, sender, l),
+        ),
+        # 💛 قلبینو — پنج سؤال با چهار قلب در یک پیام
+        normalize_text(heartino.COMMAND): (
+            heartino,
+            lambda b, e, c, l: edited_games_router.start_heartino(
                 b, e, c, user_id, sender, l),
         ),
     }
@@ -1573,6 +1616,8 @@ async def handle(bot, event, chat_id, user_id, sender, text, logger=None):
         ("battle", _battle_message),
         ("karagah", _karagah_message),
         ("zombie", _zombie_message),
+        # 🧠🔐💛 بازی‌های ویرایش‌پیامی — هر کاربر فقط نشستِ خودش را می‌بیند.
+        ("edited_games", edited_games_router.handle_message),
     ):
         # فقط بازیِ صاحبِ «شرکت» اجازهٔ ثبت‌نام دارد؛ بازی‌های دیگری که
         # پنجرهٔ ثبت‌نامشان باز است در همین نوبت ساکت می‌مانند. پیام‌های
@@ -1599,3 +1644,4 @@ def reset_all(chat_id=None):
     zombie.reset_all(chat_id)
     court_game_router.reset_all(chat_id)
     fox_command_router.reset_all(chat_id)
+    edited_games_router.reset_all(chat_id)
