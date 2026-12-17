@@ -642,6 +642,13 @@ def build_section_messages(section_no, max_quotes=MAX_QUOTES_PER_MESSAGE,
     body = [(text, entities)
             for section, text, entities in _rows_with_sections()
             if section == section_no]
+    if section_no == 2:
+        # ⚙️ بلوکِ «تغییر اختیارات یک کاربر»: توضیحِ Bold + دو دستور در یک
+        # نقل‌قولِ دوخطی و هر دستور جداگانه Bold (همان قاعدهٔ n2 در این ماژول).
+        body.append(_row(
+            "🪫 برای تغییر اختیارات یک کاربر روی کاربر ریپلای بزنید یا با یوزنیم بنویسید",
+            ["اختیارات", "اختیارات @osine1"], bold_cmds=True, quote=True,
+        ))
     if section_no == 4:
         body.append(_row(
             "⚙: برای باز کردن پنل مدیریت گروه از جمله تغییر اختیارات نام و بیوگرافی بنویسید",

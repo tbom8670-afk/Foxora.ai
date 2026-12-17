@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 from modules.admin_help_builder import (
     _u16,
     build_admin_help,
+    build_section_messages,
     ADMIN_HELP_TEXT,
     ADMIN_HELP_ENTITIES,
     ADMIN_HELP_MESSAGES,
@@ -444,3 +445,31 @@ def test_anti_story_admin_help_has_exact_format_and_real_entities():
     assert title in bolds
     assert 'ضد استوری روشن' in bolds and 'ضد استوری خاموش' in bolds
     assert commands in quotes
+
+
+def test_member_rights_block_in_admin_section_2():
+    """«تغییر اختیارات یک کاربر»: توضیح Bold + دو دستور در یک نقل‌قولِ دوتاییِ Bold."""
+    messages = build_section_messages(2)
+    title = ("🪫 برای تغییر اختیارات یک کاربر روی کاربر ریپلای بزنید "
+             "یا با یوزنیم بنویسید")
+    commands = "اختیارات\nاختیارات @osine1"
+
+    text, entities = next((chunk_text, chunk_entities)
+                          for chunk_text, chunk_entities in messages
+                          if title in chunk_text)
+    assert f"{title}\n{commands}" in text
+
+    bolds = [_slice_u16(text, e.offset, e.length) for e in entities
+             if isinstance(e, MessageEntityBold)]
+    quotes = [_slice_u16(text, e.offset, e.length) for e in entities
+              if isinstance(e, MessageEntityBlockquote)]
+
+    assert title in bolds                                   # توضیح بولد
+    assert "اختیارات" in bolds                              # دستور اول بولد
+    assert "اختیارات @osine1" in bolds                      # دستور دوم بولد
+    assert commands in quotes                               # هر دو در یک نقل‌قول
+    assert "اختیارات" not in quotes and "اختیارات @osine1" not in quotes
+
+    # فقط در بخش ۲ می‌آید، نه در بقیهٔ بخش‌ها
+    assert not any(title in chunk_text
+                   for chunk_text, _entities in build_section_messages(3))
