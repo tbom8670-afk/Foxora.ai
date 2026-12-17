@@ -36,9 +36,11 @@ def _build_number_sets(count=120, seed=7727):
     index = 0
     while len(sets) < count:
         length = NUMBER_LENGTHS[index % len(NUMBER_LENGTHS)]
-        picks = [rng.choice(NUMBER_POOL) for _ in range(length)]
-        # حداکثر یک تکرار در هر مجموعه، مثل نمونهٔ «۱۲۰ ۱۳۰ ۱۸۰ ۱۸۰».
-        if len(set(picks)) < length - 1:
+        picks = rng.sample(NUMBER_POOL, length)
+        # هیچ عددی در یک مجموعه تکرار نمی‌شود؛ در بازیِ حافظه، تکرار باعث
+        # می‌شد دو آیتمِ پشتِ‌سرهم یکسان دیده شود و بازیکن فکر کند ویرایش
+        # انجام نشده است.
+        if len(set(picks)) != length:
             continue
         key = tuple(picks)
         if key in seen:

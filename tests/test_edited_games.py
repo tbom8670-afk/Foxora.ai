@@ -531,3 +531,9 @@ def FakeEventForRouter(*args, **kwargs):
 def FakeSenderForRouter(*args, **kwargs):
     from tests.test_edited_games_router import FakeSender
     return FakeSender(*args, **kwargs)
+
+
+def test_number_sets_never_repeat_the_same_number_inside_one_set():
+    """تکرارِ عدد در یک مجموعه، «ویرایش نشدنِ پیام» را القا می‌کرد."""
+    for item in NUMBER_SETS:
+        assert len(set(item)) == len(item), item
