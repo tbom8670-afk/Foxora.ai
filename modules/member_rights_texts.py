@@ -33,15 +33,16 @@ except ImportError:  # pragma: no cover - فقط برای تست/محیط بدو
 # ---------------------------------------------------------------------------
 # تنظیمات ظاهری (تنها اعداد قابل تغییر)
 # ---------------------------------------------------------------------------
-MEDIA_PAD = 17          # عرض ستون برچسب در پنل «رسانه ها»
-USER_PAD = 20           # عرض ستون برچسب در پنل «اختیارات کاربر»
+#: فاصلهٔ اضافیِ ستون (برحسب em) بعد از بلندترین برچسبِ همان پنل.
+MEDIA_PAD = 1.0
+USER_PAD = 1.0
 SEPARATOR_DASHES = 19   # تعداد «- » در خط جداکنندهٔ ردیف‌های رسانه
 
 STATE_ON = "روشن"
 STATE_OFF = "خاموش"
-MARK_ON = "⬜"
-MARK_OFF = "⬛"
-MARK_COUNT = "⬜"       # مربی روشنِ ردیف «ارسال رسانه» (0/8) طبق تصویر
+MARK_ON = "◽"          # ◽ رسانه/دسترسی باز
+MARK_OFF = "◾"          # ◾ بسته/مسدود
+MARK_COUNT = "◽"       # نشانهٔ ردیف «ارسال رسانه» (x/8) — همیشه روشن
 
 HEADER_MEDIA = "رسانه ها"
 HEADER_ASK = "این کاربر چه کارهایی میتواند انجام دهد؟"
@@ -78,6 +79,46 @@ USER_ROWS = (
 # ---------------------------------------------------------------------------
 # ابزارهای پایه
 # ---------------------------------------------------------------------------
+#: عرض تقریبیِ هر نویسه برحسب em (فونت‌های فارسیِ رایج). تنها کاربردش
+#: ستون‌بندیِ «◾/◽» است؛ نه اندازه‌گیریِ دقیقِ پیکسلی.
+_CHAR_WIDTH = {
+    "ا": 0.27, "آ": 0.32, "أ": 0.28, "إ": 0.28, "ب": 0.44, "پ": 0.45,
+    "ت": 0.39, "ث": 0.44, "ج": 0.34, "چ": 0.38, "ح": 0.34, "خ": 0.36,
+    "د": 0.35, "ذ": 0.35, "ر": 0.33, "ز": 0.33, "ژ": 0.36, "س": 0.44,
+    "ش": 0.47, "ص": 0.44, "ض": 0.47, "ط": 0.44, "ظ": 0.46, "ع": 0.38,
+    "غ": 0.40, "ف": 0.40, "ق": 0.42, "ک": 0.45, "گ": 0.46, "ل": 0.27,
+    "م": 0.44, "ن": 0.44, "و": 0.36, "ه": 0.38, "ی": 0.36, "ي": 0.36,
+    "ك": 0.45, "ء": 0.22, "ئ": 0.36, "ة": 0.38, "ۀ": 0.40,
+    ".": 0.25, ":": 0.25, "،": 0.25, "؛": 0.25, "«": 0.38, "»": 0.38,
+    "/": 0.40, "-": 0.33, "0": 0.50, "1": 0.50, "2": 0.50, "3": 0.50,
+    "4": 0.50, "5": 0.50, "6": 0.50, "7": 0.50, "8": 0.50, "9": 0.50,
+    "۰": 0.50, "۱": 0.50, "۲": 0.50, "۳": 0.50, "۴": 0.50, "۵": 0.50,
+    "۶": 0.50, "۷": 0.50, "۸": 0.50, "۹": 0.50,
+}
+_DEFAULT_CHAR_WIDTH = 0.46
+SPACE_WIDTH = 0.26
+_INVISIBLE = "\u200c\u200d\u200e\u200f\ufeff"
+
+
+def visual_width(text: str) -> float:
+    """عرضِ تقریبیِ متن برحسب em (برای هم‌ترازیِ ستونِ ◾/◽)."""
+    total = 0.0
+    for char in str(text or ""):
+        if char in _INVISIBLE:
+            continue
+        if char == " ":
+            total += SPACE_WIDTH
+        else:
+            total += _CHAR_WIDTH.get(char, _DEFAULT_CHAR_WIDTH)
+    return total
+
+
+def column_width(labels, extra: float = 1.0) -> float:
+    """عرضِ مشترکِ ستونِ برچسب‌ها = بلندترین برچسب + فاصلهٔ اضافی."""
+    widths = [visual_width(label) for label in labels]
+    return (max(widths) if widths else 0.0) + float(extra)
+
+
 def _u16(text: str) -> int:
     """طول متن برحسب واحد UTF-16 (همان چیزی که سرور انتظار دارد)."""
     return len(text.encode("utf-16-le")) // 2
@@ -98,9 +139,10 @@ def _allowed(allowed, flags) -> bool:
     return all(bool(getter(flag, True)) for flag in flags)
 
 
-def _spaces(label: str, pad: int) -> str:
-    """فاصله‌های ستون‌بندی؛ حداقل یک فاصله تا چسبیدنِ مربع به متن پیش نیاید."""
-    return " " * max(pad - _u16(label), 1)
+def _spaces(label: str, column: float) -> str:
+    """فاصله‌های لازم تا رسیدن به عرضِ ستون (حداقل یکی)."""
+    gap = max(float(column) - visual_width(label), 0.0)
+    return " " * max(int(round(gap / SPACE_WIDTH)), 1)
 
 
 class _Builder:
@@ -151,11 +193,11 @@ class _Builder:
         return text, entities
 
 
-def _state_row(label: str, enabled: bool, pad: int) -> str:
-    """«برچسب <فاصله‌ها> ⬜ روشن» — دقیقاً مثل ستون‌های تصویر."""
+def _state_row(label: str, enabled: bool, column: float) -> str:
+    """«برچسب <فاصله‌ها> ◽ روشن» با ستونِ هم‌تراز (نه پله‌ای)."""
     mark = MARK_ON if enabled else MARK_OFF
     word = STATE_ON if enabled else STATE_OFF
-    return f"{label}{_spaces(label, pad)}{mark} {word}"
+    return f"{label}{_spaces(label, column)}{mark} {word}"
 
 
 # ---------------------------------------------------------------------------
@@ -172,9 +214,10 @@ def media_panel(allowed) -> tuple[str, list]:
     builder.blank()
 
     separator = ("- " * SEPARATOR_DASHES).rstrip()
+    column = column_width([label for label, _ in MEDIA_PANEL_ROWS], MEDIA_PAD)
     last = len(MEDIA_PANEL_ROWS) - 1
     for index, (label, flags) in enumerate(MEDIA_PANEL_ROWS):
-        builder.line(_state_row(label, _allowed(allowed, flags), MEDIA_PAD))
+        builder.line(_state_row(label, _allowed(allowed, flags), column))
         if index != last:
             builder.line(separator, bold=False)
 
@@ -210,13 +253,14 @@ def user_panel(name: str, last_seen: str, allowed, duration: str = "همیشه",
     builder.line(HEADER_ASK, bold=True)
     builder.blank()
 
+    column = column_width([label for label, _ in USER_ROWS], USER_PAD)
     for label, flags in USER_ROWS:
         if label == USER_MEDIA_LABEL:
             value = f"{_fa(count)}/{_fa(MEDIA_COUNT_TOTAL)}"
-            builder.line(f"{label}{_spaces(label, USER_PAD)}{MARK_COUNT} {value}",
+            builder.line(f"{label}{_spaces(label, column)}{MARK_COUNT} {value}",
                          bold=True, quote=True)
         else:
-            builder.line(_state_row(label, _allowed(allowed, flags), USER_PAD),
+            builder.line(_state_row(label, _allowed(allowed, flags), column),
                          bold=True, quote=True)
 
     builder.blank()

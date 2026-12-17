@@ -263,7 +263,9 @@ def test_toggle_prompt_then_apply_on():
     assert user_id == TARGET_ID
     assert getattr(rights, "invite_users") is False      # False = مجاز
     assert "افزودن اعضا برای این کاربر روشن شد" in event.texts[-2]
-    assert "افزودن اعضا         ⬜ روشن" in event.texts[-1]
+    row = next(line for line in event.texts[-1].split("\n")
+               if line.startswith("افزودن اعضا"))
+    assert row.strip().endswith(f"{texts.MARK_ON} روشن")
 
 
 def test_apply_off_sets_restriction():
@@ -295,6 +297,78 @@ def test_media_counter_reflects_restrictions():
     panel = event.texts[-1]
     row = next(line for line in panel.split("\n") if line.startswith("ارسال رسانه."))
     assert "۷/۸" in row
+
+
+# ---------------------------------------------------------------------------
+# فهرستِ رسانه‌ها با «ارسال رسانه»
+# ---------------------------------------------------------------------------
+def test_media_row_opens_media_list_not_toggle_prompt():
+    client = FakeClient([User(TARGET_ID)])
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "ارسال رسانه") is True
+    media = event.texts[-1]
+    assert media.split("\n")[0] == "رسانه ها"
+    assert "عکس ها" in media and "ارسال لینک." in media
+    # هیچ پرسشِ روشن/خاموشی برای ردیفِ رسانه نیامده است
+    assert not any("ارسال رسانه در حال حاضر" in text for text in event.texts)
+
+    # حالا خودِ آیتم‌ها با روشن/خاموش کار می‌کنند
+    assert _send(bot, event, "عکس ها خاموش") is True
+    _user_id, rights = client.edits[-1]
+    assert getattr(rights, "send_photos") is True
+
+
+def test_media_list_also_by_explicit_command():
+    client = FakeClient([User(TARGET_ID)])
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "رسانه ها") is True
+    assert event.texts[-1].split("\n")[0] == "رسانه ها"
+
+
+# ---------------------------------------------------------------------------
+# تأییدِ سرور: هشدارِ اضافی نباید بیاید
+# ---------------------------------------------------------------------------
+class StaleClient(FakeClient):
+    """نوشتن انجام می‌شود ولی خواندنِ بعدی مقدارِ قبلی را می‌دهد (کش سرور)."""
+
+    async def __call__(self, request):
+        name = type(request).__name__
+        if name == "EditBannedRequest":
+            self.requests.append(name)
+            self.edits.append((peers.user_identifier(request.participant),
+                               request.banned_rights))
+            return SimpleNamespace()          # بدونِ به‌روزرسانیِ rights
+        return await super().__call__(request)
+
+
+def test_no_warning_when_server_read_is_stale():
+    client = StaleClient([User(TARGET_ID)])
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "ارسال پیام خاموش") is True
+    assert client.edits
+    joined = "\n".join(event.texts)
+    assert "سرور تغییر را تأیید نکرد" not in joined
+    assert "ارسال پیام برای این کاربر خاموش شد" in event.texts[-2]
+    row = next(line for line in event.texts[-1].split("\n")
+               if line.startswith("ارسال پیام"))
+    assert row.strip().endswith(f"{texts.MARK_OFF} خاموش")
+
+
+def test_columns_are_vertically_aligned():
+    """ستونِ ◾/◽ باید هم‌تراز باشد (اختلافِ عرضِ قبل از نشانه < ۰٫۳۵em)."""
+    text, _entities = texts.user_panel("Ali", "آخرین بازدید به تازگی",
+                                       {flag: True for flag in texts.BANNED_RIGHT_FLAGS})
+    offsets = []
+    for line in text.split("\n"):
+        for mark in (texts.MARK_ON, texts.MARK_OFF):
+            if mark in line:
+                offsets.append(texts.visual_width(line.split(mark)[0]))
+                break
+    assert len(offsets) == 5
+    assert max(offsets) - min(offsets) < 0.35
 
 
 # ---------------------------------------------------------------------------

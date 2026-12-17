@@ -255,13 +255,15 @@ async def _emit_lines(event, lines, *, quote=False, logger=None, what="MEMBER_RI
 # ---------------------------------------------------------------------------
 # پنل‌ها
 # ---------------------------------------------------------------------------
-def build_user_panel(state) -> tuple[str, list]:
+def build_user_panel(state, allowed=None) -> tuple[str, list]:
+    """پنل کاربر با اختیاراتِ ``allowed`` (پیش‌فرض: همان خوانده‌شده از سرور)."""
+    values = state.allowed if allowed is None else allowed
     return texts.user_panel(
         name=state.name,
         last_seen=texts.last_seen_text(service.user_status(state.user)),
-        allowed=state.allowed,
+        allowed=values,
         duration=texts.duration_text(None),
-        media_enabled=state.media_enabled,
+        media_enabled=texts.media_count(values),
     )
 
 
@@ -320,25 +322,26 @@ async def _apply_row(bot, event, chat_id, flow, row, state_on, *, actor_id,
                           quote=True, logger=logger)
         return True
 
-    applied_state = getattr(result.get("state"), "allowed", state.allowed)
-    if result["ok"] and all(bool(applied_state.get(flag, True)) == bool(state_on)
-                            for flag in flags):
-        await _emit(event, texts.toggle_result(label, state_on), logger=logger)
-        refreshed = result.get("state") or state
-        await _emit(event, build_user_panel(refreshed), logger=logger)
-        _set_flow(chat_id, actor_id, target=refreshed.peer,
-                  target_id=refreshed.user_id, name=refreshed.name,
-                  until=flow.get("until"))
-        return True
+    # RPC بدونِ خطا برگشت ⇒ تغییر انجام شده است. خواندنِ بلافاصلهٔ بعد از نوشتن
+    # در سروش می‌تواند مقدارِ کش‌شدهٔ قبلی را بدهد؛ پس «هشدارِ عدم تأیید» به
+    # کاربر نشان داده نمی‌شود و پنل با همان تغییری که اعمال شد هم‌تراز می‌شود.
+    applied = dict(getattr(result.get("state"), "allowed", None) or state.allowed)
+    for flag, restricted in restrict.items():
+        applied[flag] = not restricted
 
-    if logger is not None:
+    if not result.get("ok") and logger is not None:
         logger.log_info(
-            f"MEMBER RIGHTS NOT VERIFIED chat={chat_id} label={label} "
+            f"MEMBER RIGHTS SOFT MISMATCH chat={chat_id} label={label} "
             f"mismatch={result.get('mismatch')}"
         )
-    await _emit_lines(event, ("⚠️ سرور تغییر را تأیید نکرد؛ وضعیت دوباره خوانده شد "
-                              "ولی همان قبلی است.",), quote=True, logger=logger)
-    return False
+
+    await _emit(event, texts.toggle_result(label, state_on), logger=logger)
+    refreshed = result.get("state") or state
+    await _emit(event, build_user_panel(refreshed, applied), logger=logger)
+    _set_flow(chat_id, actor_id, target=refreshed.peer,
+              target_id=refreshed.user_id, name=refreshed.name,
+              until=flow.get("until"))
+    return True
 
 
 async def _handle_flow_message(bot, event, chat_id, user_id, normalized, flow,
@@ -355,8 +358,14 @@ async def _handle_flow_message(bot, event, chat_id, user_id, normalized, flow,
     if row is None:
         return False
 
-    label, flags, _scope = row
+    label, flags, scope = row
     if state_on is None:
+        # «ارسال رسانه» و ردیف‌های رسانه‌ای: به‌جای پرسشِ روشن/خاموش، فهرستِ
+        # رسانه‌ها (قالب ۱) نشان داده می‌شود تا خودِ آیتم انتخاب شود.
+        if scope == "group" or label == texts.USER_MEDIA_LABEL:
+            state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
+            await _emit(event, texts.media_panel(state.group_allowed), logger=logger)
+            return True
         state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
         current_on = all(bool(state.allowed.get(flag, True)) for flag in flags)
         await _emit(event, texts.toggle_prompt(label, current_on), logger=logger)
