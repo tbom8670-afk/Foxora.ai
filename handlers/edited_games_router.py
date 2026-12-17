@@ -157,6 +157,12 @@ def _arm_timeout(module, state, edit, logger=None):
         live = store.peek(chat_id, user_id)
         if live is None or live.get("run_id") != state.get("run_id"):
             return
+        # 🛡 اگر پاسخِ کاربر همین حالا مهلت را از نو تنظیم کرده است، این تایمر
+        # کهنه است و نباید سؤال را جلو ببرد (باگِ «جواب درست را قبول نکرد»).
+        if float(live.get("deadline", 0)) != float(state.get("deadline", 0)):
+            return
+        if time.time() < float(live.get("deadline", 0)) - 0.05:
+            return
         handler = getattr(module, "timeout", None)
         if handler is None:
             return
@@ -244,9 +250,13 @@ async def _start(module, bot, event, chat_id, user_id, sender, logger,
         state = module.start(chat_id, user_id, name, **(start_kwargs or {}))
         if state is None:
             body, spec = module.already_message()
+            log(logger, f"EDITED GAME CARD SENT game={module.GAME} "
+                        f"chat_id={chat_id} user_id={user_id} reason=already")
             await _send_card(bot, event, chat_id, body, spec)
             return True
         body, spec = frame_factory(state)
+        log(logger, f"EDITED GAME CARD SENT game={module.GAME} chat_id={chat_id} "
+                    f"user_id={user_id} reason=start")
         sent = await _send_card(bot, event, chat_id, body, spec)
         message_id = getattr(sent, "id", None)
         if message_id is None and sent is not None:
@@ -377,6 +387,10 @@ async def _heartino_answer(bot, event, chat_id, user_id, text, logger):
     status = result.get("status")
     if status == "none":
         return False
+    if status == "revealing":
+        log(logger, f"HEARTINO ANSWER WHILE REVEALING chat_id={chat_id} "
+                    f"user_id={user_id}")
+        return True
     body, spec = result["text"], result["parts"]
     state = result.get("state") or {}
     if status == "won":
@@ -387,6 +401,10 @@ async def _heartino_answer(bot, event, chat_id, user_id, text, logger):
         if paid:
             body, spec = _with_balance(body, spec, balance)
     edit = _editor(bot, chat_id, state.get("message_id"), logger)
+    # ✅ اول «درست گفتی» روی همان پیام، بعد سؤالِ بعدی — خواستهٔ کارفرما.
+    if result.get("ack_text") and status in ("correct", "won"):
+        await edit(result["ack_text"], result["ack_parts"])
+        await asyncio.sleep(heartino.ACK_SECONDS)
     await edit(body, spec)
     if status in ("correct", "wrong"):
         live = heartino.current(chat_id, user_id)

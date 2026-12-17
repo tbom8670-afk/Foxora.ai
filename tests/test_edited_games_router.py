@@ -95,6 +95,7 @@ class FakeProgress:
 
 
 def _isolate_all(tmp_path):
+    heartino.ACK_SECONDS = 0.0
     for name, module in (("mind_reader", mind_reader),
                          ("codebreaker", codebreaker),
                          ("heartino", heartino)):
@@ -338,3 +339,27 @@ def test_messages_from_users_without_a_session_are_ignored(tmp_path):
     handled = asyncio.run(router.handle_message(
         FakeBot(), FakeEvent(""), chat_id, 60, FakeSender(60), "یک پیام عادی"))
     assert handled is False
+
+
+def test_heartino_correct_answer_acks_then_asks_the_next_question(tmp_path):
+    """جوابِ درست ⇒ همان پیام اول «درست گفتی» را نشان می‌دهد، بعد سؤالِ بعد."""
+    _isolate_all(tmp_path)
+    heartino.ACK_SECONDS = 0.0
+    bot, event = FakeBot(), FakeEvent("قلبینو", user_id=48)
+    chat_id, user_id = -4010, 48
+
+    async def scenario():
+        await router.start_heartino(bot, event, chat_id, user_id,
+                                    FakeSender(user_id))
+        state = heartino.current(chat_id, user_id)
+        answer = state["questions"][0]["answer"]
+        await router.handle_message(bot, event, chat_id, user_id,
+                                    FakeSender(user_id), answer)
+        return state["message_id"], answer
+
+    message_id, answer = asyncio.run(scenario())
+    texts = [text for mid, text, _kw in bot.client.edits if mid == message_id]
+    assert heartino.ACK in texts[-2]
+    assert answer in texts[-2]
+    assert "🕐 سوال 2/5" in texts[-1]
+    assert len(bot.client.sent) == 1

@@ -40,6 +40,8 @@ def _isolate(module_name, store, tmp_path):
 
 
 def _isolate_all(tmp_path):
+    # پنجرهٔ «درست گفتی» در تست‌ها صفر می‌شود تا پاسخ‌ها پشتِ‌سرهم معتبر باشند.
+    heartino.ACK_SECONDS = 0.0
     _isolate("mind_reader", mind_reader.STORE, tmp_path)
     _isolate("codebreaker", codebreaker.STORE, tmp_path)
     _isolate("heartino", heartino.STORE, tmp_path)
@@ -458,7 +460,8 @@ def test_codebreaker_timeout_closes_the_run_and_shows_the_code(tmp_path):
     assert codebreaker.has_active(chat_id, user_id) is False
 
 
-def test_heartino_timeout_costs_a_heart_and_opens_the_next_question(tmp_path):
+def test_heartino_timeout_keeps_hearts_and_asks_the_next_question(tmp_path):
+    """پایانِ مهلت نه قلب می‌گیرد و نه سؤالی را حذف می‌کند."""
     _isolate_all(tmp_path)
     _fake_progress()
     chat_id, user_id = -6005, 65
@@ -466,24 +469,32 @@ def test_heartino_timeout_costs_a_heart_and_opens_the_next_question(tmp_path):
     result = heartino.timeout(chat_id, user_id)
 
     assert result["status"] == "timeout"
-    assert result["hearts"] == heartino.HEARTS - 1
+    assert result["hearts"] == heartino.HEARTS
     assert result["index"] == 1
     assert "🕐 سوال 2/5" in result["text"]
-    assert "❤️❤️❤️🖤" in result["text"]
+    assert "❤️❤️❤️❤️" in result["text"]
+    assert "مهلت تموم شد! جوابش :" in result["text"]
     assert state["questions"][0]["correct"] is False
 
 
-def test_heartino_four_timeouts_end_the_run_without_prize(tmp_path):
+def test_heartino_five_timeouts_ask_all_five_questions_and_pay_nothing(tmp_path):
+    """پنج مهلتِ کامل ⇒ هر ۵ سؤال پرسیده می‌شود، هیچ قلبی نمی‌رود، جایزه هم نیست."""
     _isolate_all(tmp_path)
     _fake_progress()
     chat_id, user_id = -6006, 66
     heartino.start(chat_id, user_id, "سمیرا")
+    seen = []
     last = None
-    for _ in range(heartino.HEARTS):
-        last = heartino.timeout(chat_id, user_id)
+    for _ in range(heartino.QUESTIONS_PER_RUN - 1):
+        result = heartino.timeout(chat_id, user_id)
+        seen.append(result["index"])
+        assert result["hearts"] == heartino.HEARTS
+    last = heartino.timeout(chat_id, user_id)
+    assert seen == [1, 2, 3, 4]
     assert last["status"] == "lost"
     assert last.get("reward", 0) == 0
-    assert "🖤🖤🖤🖤" in last["text"]
+    assert "❤️❤️❤️❤️" in last["text"]          # هیچ قلبی از دست نرفته
+    assert "درست : 0 از 5" in last["text"]
     assert heartino.has_active(chat_id, user_id) is False
 
 
@@ -537,3 +548,23 @@ def test_number_sets_never_repeat_the_same_number_inside_one_set():
     """تکرارِ عدد در یک مجموعه، «ویرایش نشدنِ پیام» را القا می‌کرد."""
     for item in NUMBER_SETS:
         assert len(set(item)) == len(item), item
+
+
+def test_heartino_correct_answer_returns_an_acknowledgement(tmp_path):
+    """«وقتی یه سوال رو درست میگیم پیام همونجا باید بگه این سوالو درست گفتی»."""
+    _isolate_all(tmp_path)
+    heartino.ACK_SECONDS = 1.6
+    _fake_progress()
+    chat_id, user_id = -6010, 70
+    state = heartino.start(chat_id, user_id, "مینا")
+    answer = state["questions"][0]["answer"]
+    result = heartino.answer(chat_id, user_id, answer)
+
+    assert result["status"] == "correct"
+    assert result["ack_text"].split("\n")[1] == heartino.ACK
+    assert answer in result["ack_text"]
+    # پیامِ تازه در فاصلهٔ نمایشِ کارتِ تأیید به سؤالِ بعدی نسبت داده نمی‌شود.
+    second = heartino.answer(chat_id, user_id, answer)
+    assert second["status"] == "revealing"
+    live = heartino.current(chat_id, user_id)
+    assert live["index"] == 1

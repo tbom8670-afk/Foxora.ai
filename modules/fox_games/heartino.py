@@ -46,6 +46,11 @@ INTRO = ("چهار قلب داری پس به سوالات درست جواب بد
          "میره سوال ها داخل همین پیام ویرایش میشوند")
 
 ALREADY = "❗ شما یک دورِ «قلبینو» باز دارید؛ اول اون رو تموم کن."
+#: کارتِ تأییدِ پاسخِ درست — دقیقاً همان چیزی که کاربر خواست:
+#: «وقتی یه سوال رو درست میگیم پیام همونجا باید بگه این سوالو درست گفتی».
+ACK = "✅ درست گفتی!"
+#: چند ثانیه کارتِ تأیید بماند و بعد سؤالِ بعدی بیاید (همان پیام).
+ACK_SECONDS = 1.6
 CYCLE_NOTICE = ("🔄 دور تازه! همهٔ سوال‌های بانک رو دیده بودی؛ حالا از اول با "
                 "ترتیبی تازه شروع میشه.")
 
@@ -199,6 +204,13 @@ def _answers_block(state):
     return lines
 
 
+def frame_ack(state, answer):
+    """کارتِ کوتاهِ «درست گفتی» با جوابِ کاربر و قلب‌های باقی‌مانده."""
+    hearts = hearts_line(state)
+    text = f"{hearts}\n{ACK}\nجواب : {answer}"
+    return card(text, quotes=(hearts,))
+
+
 def frame_won(state):
     """کارتِ برد؛ سطرِ موجودی را روتر بعد از پرداخت اضافه می‌کند."""
     text = ("برنده شدی و هر 5 سوال رو درست جواب دادی\n"
@@ -234,6 +246,10 @@ def answer(chat_id, user_id, text):
     state = STORE.get(chat_id, user_id)
     if state is None:
         return {"status": "none"}
+    # تا وقتی کارتِ «درست گفتی» روی صفحه است، پیامِ تازه به سؤالِ بعدی نسبت
+    # داده نمی‌شود (وگرنه پاسخِ سریعِ کاربر به سؤالِ نادیده خورده می‌شد).
+    if float(state.get("revealing_until", 0)) > time.time():
+        return {"status": "revealing", "state": state}
 
     index = state["index"]
     question = state["questions"][index]
@@ -242,6 +258,7 @@ def answer(chat_id, user_id, text):
     if words_match(text, [question["answer"]] + list(question["alts"])):
         question["correct"] = True
         state["solved"] = int(state.get("solved", 0)) + 1
+        ack_body, ack_parts = frame_ack(state, question["answer"])
         if index + 1 >= QUESTIONS_PER_RUN:
             state["done"] = True
             STORE.take(chat_id, user_id)
@@ -251,16 +268,19 @@ def answer(chat_id, user_id, text):
                 "state": state,
                 "text": body,
                 "parts": parts,
+                "ack_text": ack_body,
+                "ack_parts": ack_parts,
                 "reward": REWARD,
                 "reference": f"{GAME}:{chat_id}:{user_id}:{state.get('run_id')}",
             }
         state["index"] = index + 1
+        state["revealing_until"] = time.time() + ACK_SECONDS
         _arm(state)
         STORE.put(state)
         body, parts = frame_question(state)
         return {"status": "correct", "state": state, "text": body,
-                "parts": parts, "index": state["index"],
-                "hearts": state["hearts"]}
+                "parts": parts, "ack_text": ack_body, "ack_parts": ack_parts,
+                "index": state["index"], "hearts": state["hearts"]}
 
     question["correct"] = False
     state["hearts"] = max(0, int(state["hearts"]) - 1)
@@ -278,21 +298,22 @@ def answer(chat_id, user_id, text):
 
 
 def timeout(chat_id, user_id):
-    """پایانِ مهلتِ سؤال: یک قلب کم می‌شود و به سؤالِ بعد می‌رویم."""
+    """پایانِ مهلتِ سؤال.
+
+    ⚠️ پایانِ مهلت **قلب کم نمی‌کند**: قلب فقط برای پاسخِ غلط است. این‌طوری
+    هر پنج سؤال همیشه پرسیده می‌شوند (باگِ «فقط ۳ سؤال دیدم» همین بود) و
+    پاسخِ کاربری که وسطِ تایپ بوده به سؤالِ بعدی نسبت داده نمی‌شود.
+    """
     state = STORE.peek(chat_id, user_id)
     if state is None:
         return {"status": "none"}
+    if float(state.get("revealing_until", 0)) > time.time():
+        return {"status": "none"}
+
     question = state["questions"][state["index"]]
     question["given"] = "⏰"
     question["correct"] = False
-    state["hearts"] = max(0, int(state["hearts"]) - 1)
-
-    if state["hearts"] <= 0:
-        state["done"] = True
-        STORE.take(chat_id, user_id)
-        body, parts = frame_lost(state, reason="time")
-        return {"status": "lost", "state": state, "text": body,
-                "parts": parts, "reward": 0}
+    note = f"⏰ مهلت تموم شد! جوابش : {question['answer']}"
 
     if state["index"] + 1 >= QUESTIONS_PER_RUN:
         state["done"] = True
@@ -304,8 +325,7 @@ def timeout(chat_id, user_id):
     state["index"] = state["index"] + 1
     _arm(state)
     STORE.put(state)
-    body, parts = frame_question(
-        state, note="⏰ مهلت تموم شد! یک قلبت کم شد")
+    body, parts = frame_question(state, note=note)
     return {"status": "timeout", "state": state, "text": body,
             "parts": parts, "index": state["index"],
             "hearts": state["hearts"]}
