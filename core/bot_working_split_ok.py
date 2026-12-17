@@ -98,6 +98,7 @@ from handlers.group_power_handler import (
 )
 from handlers.private_handler import (
     register_private_handlers,
+    try_handle_owner_report_decision,
     try_handle_private_start,
 )
 from modules.name_family import cancel_round as cancel_name_family_round
@@ -3513,6 +3514,16 @@ class SoroushAntiSpamBot:
                 self.logger.log_error(
                     "PRIVATE START FAILED "
                     f"error={private_start_error!r}"
+                )
+            # 📨 «تایید»/«لغو»ی که مالک در پیوی تایپ می‌کند (پشتیبانِ دکمه‌های
+            # گزارش). فقط برای مالکِ همان پرونده اثر دارد.
+            try:
+                if await try_handle_owner_report_decision(self, event):
+                    return
+            except Exception as owner_report_error:
+                self.logger.log_error(
+                    "REPORT PV DECISION FAILED "
+                    f"error={owner_report_error!r}"
                 )
             # 👑 این دو دستور در پیوی به گروهی route نمی‌شوند. پاسخِ روشن
             # بده، ولی هیچ وضعیت/درخواستِ ادمینی ایجاد نکن.

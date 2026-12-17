@@ -214,6 +214,38 @@ async def _submit_reason(bot, event, chat_id, user_id, sender, reason,
 
     _AWAITING[storage.group_key(chat_id)] = case["case_id"]
 
+    # 📨 مسیرِ اصلی: گزارش به **پیوی مالکِ ثبت‌شده** می‌رود تا همان‌جا با دو
+    # دکمه تایید/لغو شود. فقط اگر ارسال به پیوی ممکن نبود، کارتِ قدیمیِ گروه
+    # فرستاده می‌شود تا قابلیت هرگز بی‌صدا از کار نیفتد.
+    delivered_to_pv = False
+    try:
+        from modules.manage_features import report_pv
+
+        delivered_to_pv = await report_pv.deliver(bot, chat_id, case, event,
+                                                  logger)
+    except Exception as error:                       # noqa: BLE001
+        if logger is not None:
+            try:
+                logger.log_error(f"REPORT PV FAILED chat_id={chat_id} "
+                                 f"case={case.get('case_id')} error={error!r}")
+            except Exception:                        # noqa: BLE001
+                pass
+        delivered_to_pv = False
+
+    if delivered_to_pv:
+        from modules.manage_features import report_pv as _report_pv
+
+        await _reply(bot, event, (_report_pv.SENT_NOTICE, []), logger)
+        if logger is not None:
+            try:
+                logger.log_error(
+                    "REPORT DELIVERED TO OWNER PV "
+                    f"chat_id={chat_id} case={case['case_id']} "
+                    f"reporter={user_id} target={case['target_id']}")
+            except Exception:                        # noqa: BLE001
+                pass
+        return True
+
     owner_user = None
     if owner is not None:
         try:
@@ -337,6 +369,42 @@ async def _announce_warning(bot, chat_id, case, event, logger=None):
     text, entities = payload
     try:
         return await event.reply(text, formatting_entities=entities)
+    except Exception as error:                       # noqa: BLE001
+        if logger is not None:
+            try:
+                logger.log_error(
+                    f"REPORT WARNING ANNOUNCE FAILED chat_id={chat_id} "
+                    f"case={case.get('case_id')} error={error!r}")
+            except Exception:                        # noqa: BLE001
+                pass
+        return None
+
+
+async def announce_warning_in_group(bot, chat_id, case, logger=None):
+    """کارتِ اخطار در گروه، بدونِ نیاز به event (مسیرِ تصمیم در پیوی).
+
+    همان قالب و همان منطقِ ``_announce_warning`` است؛ فقط ارسال با
+    ``client.send_message`` روی peerِ گروه انجام می‌شود تا از کالبکِ پیوی هم
+    قابل استفاده باشد.
+    """
+    if str(case.get("state")) != "approved":
+        return None
+    label = await _target_label(bot, case)
+    text, entities = texts.report_warning(
+        username=label,
+        granted=int(case.get("warning_count", WARNINGS_PER_REPORT)),
+        total=int(case.get("warnings_after", case.get("warning_count",
+                                                      WARNINGS_PER_REPORT))),
+        threshold=int(case.get("threshold", 5) or 5),
+    )
+    send = getattr(getattr(bot, "client", None), "send_message", None)
+    if not callable(send):
+        return None
+    try:
+        from modules.manage_features import peers
+
+        return await send(peers.group_peer(bot, chat_id), text,
+                          formatting_entities=entities, parse_mode=None)
     except Exception as error:                       # noqa: BLE001
         if logger is not None:
             try:

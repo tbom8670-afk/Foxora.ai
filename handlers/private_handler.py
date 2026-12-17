@@ -123,8 +123,49 @@ async def try_handle_private_start(bot, event):
     return True
 
 
+async def _report_callback(bot, event):
+    """📨 دکمهٔ «تایید/لغو» گزارشِ ارسال‌شده به پیوی مالک.
+
+    عمداً **قبل** از بررسیِ پیوی صدا زده می‌شود: اگر کلاینت برای کالبک
+    ``is_private`` را پر نکند، دکمهٔ گزارش نباید بی‌اثر شود. ماژولِ گزارش خودش
+    کلید و مالکِ پرونده را اعتبارسنجی می‌کند.
+    """
+    try:
+        from modules.manage_features import report_pv
+    except Exception:                                # noqa: BLE001
+        return False
+    try:
+        return await report_pv.handle_callback(bot, event)
+    except Exception as error:                       # noqa: BLE001
+        _log(bot, f"REPORT PV CALLBACK FAILED error={error!r}")
+        return False
+
+
+async def try_handle_owner_report_decision(bot, event):
+    """«تایید»/«لغو»ِ تایپ‌شده در پیوی مالک (پشتیبانِ دکمه‌ها)."""
+    if not is_private_event(event):
+        return False
+    text = _event_text(event)
+    if not str(text or "").strip():
+        return False
+    try:
+        from modules.manage_features import report_pv
+    except Exception:                                # noqa: BLE001
+        return False
+    try:
+        handled = await report_pv.handle_decision_text(bot, event, text)
+    except Exception as error:                       # noqa: BLE001
+        _log(bot, f"REPORT PV TEXT FAILED error={error!r}")
+        return False
+    if handled:
+        _log(bot, f"REPORT PV DECISION BY TEXT chat_id={getattr(event, 'chat_id', None)}")
+    return handled
+
+
 async def handle_private_callback(bot, event):
     """Answer the test button without sending a new message."""
+    if await _report_callback(bot, event):
+        return True
     if not is_private_event(event):
         return False
     if not is_test_button_callback(event):

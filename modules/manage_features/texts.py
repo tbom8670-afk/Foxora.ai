@@ -202,6 +202,69 @@ def report_to_owner(*, owner_username, reporter_username, target_username,
 
 
 # ---------------------------------------------------------------------------
+#  ۵الف) گزارش در پیویِ مالکِ ثبت‌شده + دکمهٔ تایید/لغو
+# ---------------------------------------------------------------------------
+#: کارتِ کاملی که در **پیوی مالک** فرستاده می‌شود (نه در گروه). عنوان داخل
+#: نقل‌قول است و بقیه Bold — همان قاعدهٔ بقیهٔ قالب‌ها.
+REPORT_PV_TITLE = "🚨 گزارش کاربر"
+REPORT_PV_QUESTION = "آیا این گزارش را تایید می‌کنید؟"
+REPORT_PV_APPROVED = "✅ تایید شد"
+REPORT_PV_REJECTED = "❌ لغو شد"
+REPORT_PV_APPROVED_NOTE = "کاربر متخلف 2 اخطار گرفت و کارت اخطار در گروه ارسال شد"
+REPORT_PV_REJECTED_NOTE = "این گزارش تایید نشد؛ هیچ اخطاری ثبت نشد"
+REPORT_PV_BUTTON_YES = "✅ تایید"
+REPORT_PV_BUTTON_NO = "❌ لغو"
+
+
+def report_pv_card(*, group, reporter, target, reason, when="",
+                   group_link="در دسترس نیست", message_link="در دسترس نیست",
+                   target_id="----", reporter_id="----"):
+    """کارتِ گزارش برای پیوی مالک: متن + entity (Bold کل، عنوان نقل‌قول)."""
+    builder = _Builder()
+    builder.line(REPORT_PV_TITLE, quote=True).line()
+    builder.line(f"گروه : {group}")
+    builder.line(f"گزارش دهنده : {reporter}")
+    builder.line(f"متخلف : {target}")
+    builder.line(f"شناسه گزارش دهنده : {reporter_id}")
+    builder.line(f"شناسه متخلف : {target_id}")
+    if when:
+        builder.line(f"زمان : {when}")
+    builder.line()
+    builder.line("دلیل گزارش :")
+    builder.line(str(reason or "----"))
+    builder.line()
+    builder.line(f"لینک گروه : {group_link}")
+    builder.line(f"لینک پیام : {message_link}")
+    builder.line()
+    builder.line(REPORT_PV_QUESTION)
+    return builder.build()
+
+
+def report_pv_decision(*, approved, group="", target="", reason="", when="",
+                       group_link="در دسترس نیست", message_link="در دسترس نیست"):
+    """همان کارت بعد از تصمیمِ مالک: نتیجه بالای کارت می‌آید و دکمه‌ها حذف."""
+    builder = _Builder()
+    builder.line(REPORT_PV_TITLE, quote=True).line()
+    builder.line(REPORT_PV_APPROVED if approved else REPORT_PV_REJECTED)
+    builder.line(REPORT_PV_APPROVED_NOTE if approved
+                 else REPORT_PV_REJECTED_NOTE).line()
+    if group:
+        builder.line(f"گروه : {group}")
+    if target:
+        builder.line(f"متخلف : {target}")
+    if reason:
+        builder.line("دلیل گزارش :")
+        builder.line(str(reason))
+    if when:
+        builder.line()
+        builder.line(f"زمان تصمیم : {when}")
+    builder.line()
+    builder.line(f"لینک گروه : {group_link}")
+    builder.line(f"لینک پیام : {message_link}")
+    return builder.build()
+
+
+# ---------------------------------------------------------------------------
 #  ۵ب) پیام اخطار پس از «تایید» گزارش
 # ---------------------------------------------------------------------------
 REPORT_WARN_TITLE = "⚠️ کاربر : {user}"
