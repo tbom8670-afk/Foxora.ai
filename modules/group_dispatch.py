@@ -257,6 +257,21 @@ def _is_active_group_panel_input(event):
         return False
 
 
+def _is_active_member_rights_input(event):
+    """گفت‌وگوی بازِ «اختیارات» روی خط admin می‌ماند (نه صف عادی)."""
+    if event is None or getattr(event, "is_private", False):
+        return False
+    chat_id = getattr(event, "chat_id", None)
+    user_id = _event_user_id(event)
+    if chat_id is None or user_id is None:
+        return False
+    try:
+        from handlers import member_rights_handler
+        return member_rights_handler.is_awaiting(chat_id, user_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def classify_priority(text, event=None):
     """Return ``(priority, kind)`` from text and O(1) active-flow state."""
     raw = normalize_dispatch_text(text)
@@ -265,6 +280,11 @@ def classify_priority(text, event=None):
             return PRIORITY_ADMIN, LANE_ADMIN
         return PRIORITY_NORMAL, LANE_NORMAL
     if raw in _ADMIN_EXACT:
+        return PRIORITY_ADMIN, LANE_ADMIN
+    # ⚙️ «اختیارات» و ادامهٔ گفت‌وگویش (نامِ قابلیت / روشن / خاموش)
+    if raw == "اختیارات" or raw.startswith("اختیارات "):
+        return PRIORITY_ADMIN, LANE_ADMIN
+    if _is_active_member_rights_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN
     if _is_active_group_panel_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN

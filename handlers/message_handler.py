@@ -4980,6 +4980,26 @@ async def handle_new_message(bot, event):
                         logger=bot.logger):
                     return
 
+        # ⚙️ «اختیارات»: تغییر اختیارات یک کاربر عادی با ریپلای یا یوزرنیم
+        # (فقط مالک/ادمینِ ثبت‌شده). گفت‌وگوی کوتاهِ بعد از پنل هم همین‌جا
+        # مصرف می‌شود تا هیچ مسیر دیگری آن را نگیرد.
+        if not getattr(event, "is_private", False):
+            from handlers import member_rights_handler
+            rights_actor = (getattr(event, "sender_id", None)
+                            or getattr(getattr(event, "sender", None), "id", None))
+            try:
+                if (member_rights_handler.is_command(message_text)
+                        or member_rights_handler.is_awaiting(chat_id, rights_actor)):
+                    if await member_rights_handler.handle(
+                            bot, event, chat_id, rights_actor, message_text,
+                            sender=getattr(event, "sender", None),
+                            logger=bot.logger):
+                        return
+            except Exception as _member_rights_error:
+                bot.logger.log_error(
+                    "MEMBER RIGHTS HANDLER FAILED "
+                    f"chat_id={chat_id} error={_member_rights_error!r}")
+
         # 🖼 Public group backgrounds and global-owner photo registration.
         # Route before generic text/media handlers; no other command changes.
         if not getattr(event, "is_private", False):
