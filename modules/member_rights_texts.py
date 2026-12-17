@@ -421,6 +421,20 @@ BANNED_RIGHT_FLAGS = (
 )
 
 
+def effective_allowed(own_allowed, group_allowed) -> dict:
+    """مجازِ **مؤثر** = گروه اجازه بدهد و کاربر هم محدودیتِ شخصی نداشته باشد.
+
+    در سروش‌پلاس (مثل تلگرام) محدودیتِ فردی فقط می‌تواند چیزی را ببندد؛ اگر
+    گروه رسانه‌ای را بسته باشد، «روشن» کردنِ فردی آن بی‌اثر است. پس نمایشِ
+    وضعیت باید حاصلِ اشتراکِ این دو باشد، نه فقط محدودیتِ فردی.
+    """
+    own = own_allowed or {}
+    group = group_allowed or {}
+    flags = set(own) | set(group)
+    return {flag: bool(own.get(flag, True)) and bool(group.get(flag, True))
+            for flag in flags}
+
+
 def allowed_from_rights(rights) -> dict:
     """``ChatBannedRights`` → دیکشنری «پرچم → مجاز؟» (پرچم True یعنی مسدود)."""
     if rights is None:

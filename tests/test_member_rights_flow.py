@@ -372,6 +372,136 @@ def test_columns_are_vertically_aligned():
 
 
 # ---------------------------------------------------------------------------
+# وضعیتِ نمایشی = تنظیماتِ گروه ∧ محدودیتِ کاربر
+# ---------------------------------------------------------------------------
+def _rights(**banned):
+    base = {flag: False for flag in texts.BANNED_RIGHT_FLAGS}
+    base.update({flag: True for flag, value in banned.items() if value})
+    return ChatBannedRights(until_date=None, **base)
+
+
+def test_panel_shows_group_defaults_as_off():
+    group = _rights(invite_users=True, pin_messages=True, change_info=True,
+                    send_photos=True, send_videos=True)
+    client = FakeClient([User(TARGET_ID)], group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    panel = event.texts[0]
+
+    for label in ("افزودن اعضا", "سنجاق کردن پیام ها.", "تغییر اطلاعات گروه."):
+        row = next(line for line in panel.split("\n") if line.startswith(label))
+        assert row.strip().endswith(f"{texts.MARK_OFF} خاموش"), row
+
+    media_row = next(line for line in panel.split("\n")
+                     if line.startswith("ارسال رسانه."))
+    assert "۶/۸" in media_row          # دو رسانه در گروه بسته‌اند
+
+
+def test_user_restriction_plus_group_defaults_are_merged():
+    group = _rights(send_photos=True)
+    own = ChatBannedRights(until_date=None, send_videos=True)
+    client = FakeClient([User(TARGET_ID)], rights={TARGET_ID: own}, group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    media_row = next(line for line in event.texts[0].split("\n")
+                     if line.startswith("ارسال رسانه."))
+    assert "۶/۸" in media_row          # عکس (گروه) + ویدیو (کاربر)
+
+
+def test_group_locked_row_shows_notice_instead_of_prompt():
+    group = _rights(pin_messages=True)
+    client = FakeClient([User(TARGET_ID)], group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "سنجاق کردن پیام ها") is True
+    assert "در اختیارات گروه بسته است" in event.texts[-1]
+    assert "در حال حاضر برای این کاربر" not in event.texts[-1]
+
+
+def test_turn_on_blocked_when_group_locks_non_media_row():
+    group = _rights(change_info=True)
+    client = FakeClient([User(TARGET_ID)], group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "تغییر اطلاعات گروه روشن") is True
+    assert "در اختیارات گروه بسته است" in event.texts[-1]
+    assert client.edits == []
+
+
+def test_turn_off_still_allowed_when_group_locks():
+    """بستنِ فردی همیشه مجاز است (حتی وقتی گروه خودش بسته است)."""
+    group = _rights(change_info=True)
+    client = FakeClient([User(TARGET_ID)], group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert _send(bot, event, "تغییر اطلاعات گروه خاموش") is True
+    _user_id, rights = client.edits[-1]
+    assert getattr(rights, "change_info") is True
+
+
+# ---------------------------------------------------------------------------
+# مسیرهای جایگزینِ خواندن (سروش بعضی RPCها را 422 می‌دهد)
+# ---------------------------------------------------------------------------
+class FallbackGroupClient(FakeClient):
+    """getFullChannel خطا می‌دهد؛ پیش‌فرض باید از getChannels خوانده شود."""
+
+    async def __call__(self, request):
+        name = type(request).__name__
+        if name == "GetFullChannelRequest":
+            raise RuntimeError("422 NOT_SUPPORTED")
+        if name == "GetChannelsRequest":
+            self.requests.append(name)
+            chat = SimpleNamespace(default_banned_rights=self.group_rights)
+            return SimpleNamespace(chats=[chat])
+        return await super().__call__(request)
+
+
+class Member:
+    def __init__(self, user_id, role="member", rights=None):
+        self.id = user_id
+        self.user_id = user_id
+        self.participant = _participant(role, rights)
+
+
+class FallbackParticipantClient(FakeClient):
+    """getParticipant خطا می‌دهد؛ وضعیت باید از get_participants خوانده شود."""
+
+    def __init__(self, *args, member=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.member = member or Member(TARGET_ID)
+
+    async def __call__(self, request):
+        if type(request).__name__ == "GetParticipantRequest":
+            raise RuntimeError("422 NOT_SUPPORTED")
+        return await super().__call__(request)
+
+    async def get_participants(self, peer_, limit=200):
+        return [self.member]
+
+
+def test_group_defaults_fallback_to_get_channels():
+    group = _rights(send_photos=True, embed_links=True)
+    client = FallbackGroupClient([User(TARGET_ID)], group_rights=group)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    assert "GetChannelsRequest" in client.requests
+    media_row = next(line for line in event.texts[0].split("\n")
+                     if line.startswith("ارسال رسانه."))
+    assert "۷/۸" in media_row
+
+
+def test_participant_fallback_to_get_participants():
+    own = ChatBannedRights(until_date=None, send_videos=True)
+    member = Member(TARGET_ID, rights=own)
+    client = FallbackParticipantClient([User(TARGET_ID)], member=member)
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    media_row = next(line for line in event.texts[0].split("\n")
+                     if line.startswith("ارسال رسانه."))
+    assert "۷/۸" in media_row
+
+
+# ---------------------------------------------------------------------------
 # محافظت‌ها
 # ---------------------------------------------------------------------------
 def test_admin_target_is_refused():

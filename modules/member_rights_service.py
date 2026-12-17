@@ -102,7 +102,10 @@ class MemberState:
     role: str = "unknown"
     rights: object = None
     group_rights: object = None
+    #: مجازِ مؤثر (کاربر ∧ گروه) — همان چیزی که در پنل نمایش داده می‌شود.
     allowed: dict = field(default_factory=dict)
+    #: مجازِ فردیِ کاربر (بدونِ پیش‌فرضِ گروه).
+    own_allowed: dict = field(default_factory=dict)
     group_allowed: dict = field(default_factory=dict)
 
     @property
@@ -139,7 +142,12 @@ async def resolve_channel_peer(bot, chat_id):
 
 
 async def read_participant(bot, channel_peer, user_peer, *, logger=None):
-    """شرکت‌کنندهٔ هدف از سرور؛ در خطا ``None`` (یعنی «نامعلوم»)."""
+    """شرکت‌کنندهٔ هدف از سرور؛ در خطا ``None`` (یعنی «نامعلوم»).
+
+    مسیرِ اول ``channels.getParticipant`` است. بعضی مسیرهای سروش این درخواست
+    را با ``422 NOT_SUPPORTED`` رد می‌کنند؛ آن‌وقت با ``getParticipants``
+    (فهرستِ اعضا) همان کاربر را پیدا می‌کنیم تا وضعیتش «ناشناخته» نماند.
+    """
     if functions is None:
         return None
     request = functions.channels.GetParticipantRequest(
@@ -148,37 +156,113 @@ async def read_participant(bot, channel_peer, user_peer, *, logger=None):
     try:
         result = await call(
             lambda: bot.client(request), logger=logger,
-            what="MEMBER_RIGHTS GET_PARTICIPANT",
+            what="MEMBER RIGHTS GET_PARTICIPANT",
         )
+        participant = getattr(result, "participant", None)
+        if participant is not None:
+            return participant
     except Exception as error:  # noqa: BLE001
         if logger is not None:
             logger.log_info(
                 "MEMBER RIGHTS participant read failed "
                 f"error={type(error).__name__} detail={error}"
             )
-        return None
-    return getattr(result, "participant", None)
+
+    wanted = peers.user_identifier(user_peer)
+    lister = getattr(getattr(bot, "client", None), "get_participants", None)
+    if wanted is not None and callable(lister):
+        try:
+            members = await lister(channel_peer, limit=200)
+            for member in members:
+                if peers.user_identifier(member) == wanted:
+                    return getattr(member, "participant", None)
+        except Exception as error:  # noqa: BLE001
+            if logger is not None:
+                logger.log_info(
+                    "MEMBER RIGHTS participants fallback failed "
+                    f"error={type(error).__name__} detail={error}"
+                )
+    return None
 
 
-async def read_group_defaults(bot, channel_peer, *, logger=None):
-    """``default_banned_rights`` گروه؛ در خطا ``None``."""
+async def read_group_defaults(bot, channel_peer, *, chat_id=None, logger=None):
+    """``default_banned_rights`` گروه از سه مسیر؛ در خطا ``None``.
+
+    اگر این مقدار خوانده نشود، همهٔ ردیف‌ها «روشن» نشان داده می‌شوند و پنل
+    دروغ می‌گوید؛ پس مسیرهای جایگزین هم امتحان می‌شوند:
+
+    1. ``channels.getFullChannel`` → ``full_chat.default_banned_rights``
+    2. ``channels.getChannels`` → ``channel.default_banned_rights``
+    3. ``get_entity`` (کشِ خودِ کتابخانه) → ``channel.default_banned_rights``
+    """
     if functions is None:
         return None
-    request = functions.channels.GetFullChannelRequest(channel=channel_peer)
+
+    def _from_chat(chat):
+        if chat is None:
+            return None
+        full_chat = getattr(chat, "full_chat", None)
+        if full_chat is not None:                     # messages.ChatFull
+            value = getattr(full_chat, "default_banned_rights", None)
+            if value is not None:
+                return value
+        value = getattr(chat, "default_banned_rights", None)   # channel
+        if value is not None:
+            return value
+        return getattr(chat, "banned_rights", None)            # آخرین راه
+
+    # ۱) getFullChannel
     try:
         result = await call(
-            lambda: bot.client(request), logger=logger,
-            what="MEMBER_RIGHTS GET_FULL_CHANNEL",
+            lambda: bot.client(functions.channels.GetFullChannelRequest(
+                channel=channel_peer)),
+            logger=logger, what="MEMBER_RIGHTS GET_FULL_CHANNEL",
         )
+        value = _from_chat(getattr(result, "full_chat", None))
+        if value is not None:
+            return value
     except Exception as error:  # noqa: BLE001
         if logger is not None:
             logger.log_info(
-                "MEMBER RIGHTS group defaults read failed "
+                "MEMBER RIGHTS getFullChannel failed "
                 f"error={type(error).__name__} detail={error}"
             )
-        return None
-    full_chat = getattr(result, "full_chat", None)
-    return getattr(full_chat, "default_banned_rights", None) if full_chat else None
+
+    # ۲) getChannels
+    try:
+        result = await call(
+            lambda: bot.client(functions.channels.GetChannelsRequest(
+                id=[channel_peer])),
+            logger=logger, what="MEMBER_RIGHTS GET_CHANNELS",
+        )
+        for chat in (getattr(result, "chats", None) or ()):
+            value = _from_chat(chat)
+            if value is not None:
+                return value
+    except Exception as error:  # noqa: BLE001
+        if logger is not None:
+            logger.log_info(
+                "MEMBER RIGHTS getChannels failed "
+                f"error={type(error).__name__} detail={error}"
+            )
+
+    # ۳) get_entity (احتمالاً از کش، بدون RPC)
+    resolver = getattr(getattr(bot, "client", None), "get_entity", None)
+    if callable(resolver):
+        for target in (channel_peer, chat_id):
+            if target is None:
+                continue
+            try:
+                chat = await resolver(target)
+            except Exception:  # noqa: BLE001
+                continue
+            value = _from_chat(chat)
+            if value is not None:
+                return value
+
+    if logger is not None:
+        logger.log_info("MEMBER RIGHTS group defaults unknown (all sources failed)")
+    return None
 
 
 async def inspect(bot, chat_id, target, *, username=None, logger=None) -> MemberState:
@@ -204,7 +288,11 @@ async def inspect(bot, chat_id, target, *, username=None, logger=None) -> Member
 
     participant = await read_participant(bot, channel_peer, user, logger=logger)
     rights = getattr(participant, "banned_rights", None)
-    group_rights = await read_group_defaults(bot, channel_peer, logger=logger)
+    group_rights = await read_group_defaults(bot, channel_peer, chat_id=chat_id,
+                                             logger=logger)
+
+    own_allowed = texts.allowed_from_rights(rights)
+    group_allowed = texts.allowed_from_rights(group_rights)
 
     return MemberState(
         user_id=int(user_id),
@@ -214,8 +302,9 @@ async def inspect(bot, chat_id, target, *, username=None, logger=None) -> Member
         role=role_of(participant),
         rights=rights,
         group_rights=group_rights,
-        allowed=texts.allowed_from_rights(rights),
-        group_allowed=texts.allowed_from_rights(group_rights),
+        allowed=texts.effective_allowed(own_allowed, group_allowed),
+        own_allowed=own_allowed,
+        group_allowed=group_allowed,
     )
 
 
@@ -284,7 +373,8 @@ async def apply_user_flags(bot, chat_id, target, changes, *, until_date=None,
 async def group_locked_flags(bot, chat_id, *, logger=None) -> dict:
     """پرچم‌هایی که در پیش‌فرضِ گروه بسته‌اند: ``{flag: True}``."""
     channel_peer = await resolve_channel_peer(bot, chat_id)
-    rights = await read_group_defaults(bot, channel_peer, logger=logger)
+    rights = await read_group_defaults(bot, channel_peer, chat_id=chat_id,
+                                       logger=logger)
     return {
         flag: True for flag in BANNED_RIGHT_FLAGS
         if bool(getattr(rights, flag, False))

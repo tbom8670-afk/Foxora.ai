@@ -282,20 +282,27 @@ async def _show_panel(bot, event, chat_id, target, *, actor_id, username=None,
 # ---------------------------------------------------------------------------
 # اعمال یک ردیف
 # ---------------------------------------------------------------------------
+def _group_locked(state, flags) -> bool:
+    """آیا هر یک از پرچم‌های این ردیف در پیش‌فرضِ گروه بسته است؟"""
+    return any(bool(getattr(state.group_rights, flag, False)) for flag in flags)
+
+
+async def _emit_locked(event, label, *, logger=None):
+    await _emit_lines(
+        event, [MSG_GROUP_LOCKED[0].format(label=texts.clean_label(label))],
+        quote=True, logger=logger,
+    )
+
+
 async def _apply_row(bot, event, chat_id, flow, row, state_on, *, actor_id,
                      logger=None):
     label, flags, scope = row
     state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
 
-    if scope == "group":
-        # رسانه: اگر گروه همان رسانه را بسته باشد، محدودیتِ فردی بی‌معناست.
-        locked = [flag for flag in flags if bool(getattr(state.group_rights, flag, False))]
-        if locked and state_on:
-            await _emit_lines(
-                event, [MSG_GROUP_LOCKED[0].format(label=texts.clean_label(label))],
-                quote=True, logger=logger,
-            )
-            return True
+    # اگر گروه خودش این مورد را بسته باشد، «روشن» کردنِ فردی بی‌اثر است.
+    if state_on and _group_locked(state, flags):
+        await _emit_locked(event, label, logger=logger)
+        return True
 
     restrict = {flag: (not state_on) for flag in flags}
     try:
@@ -327,7 +334,9 @@ async def _apply_row(bot, event, chat_id, flow, row, state_on, *, actor_id,
     # کاربر نشان داده نمی‌شود و پنل با همان تغییری که اعمال شد هم‌تراز می‌شود.
     applied = dict(getattr(result.get("state"), "allowed", None) or state.allowed)
     for flag, restricted in restrict.items():
-        applied[flag] = not restricted
+        # محدودیتِ فردی فقط می‌تواند ببندد؛ اگر گروه باز است، «روشن» یعنی باز.
+        applied[flag] = (not restricted) and not bool(
+            getattr(state.group_rights, flag, False))
 
     if not result.get("ok") and logger is not None:
         logger.log_info(
@@ -359,14 +368,17 @@ async def _handle_flow_message(bot, event, chat_id, user_id, normalized, flow,
         return False
 
     label, flags, scope = row
+    state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
+
     if state_on is None:
         # «ارسال رسانه» و ردیف‌های رسانه‌ای: به‌جای پرسشِ روشن/خاموش، فهرستِ
         # رسانه‌ها (قالب ۱) نشان داده می‌شود تا خودِ آیتم انتخاب شود.
         if scope == "group" or label == texts.USER_MEDIA_LABEL:
-            state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
             await _emit(event, texts.media_panel(state.group_allowed), logger=logger)
             return True
-        state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
+        if _group_locked(state, flags):
+            await _emit_locked(event, label, logger=logger)
+            return True
         current_on = all(bool(state.allowed.get(flag, True)) for flag in flags)
         await _emit(event, texts.toggle_prompt(label, current_on), logger=logger)
         return True
