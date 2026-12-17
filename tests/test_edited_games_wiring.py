@@ -70,9 +70,9 @@ def test_router_handle_starts_each_game_with_exactly_one_message(tmp_path):
                 bot, event, chat_id, user_id, FakeSender(user_id), command)
             assert handled is True
             results[module.GAME] = {
-                "sent": len(event.sent),
+                "cards": len(bot.client.sent),
+                "replies": len(event.sent),
                 "active": module.has_active(chat_id, user_id),
-                "extra_sends": len(bot.client.sent),
             }
             # هر بازی سقفِ «دو بازیِ فعال در چت» را پر می‌کند؛ برای شروعِ
             # بازیِ بعد در همین تست، نشست‌ها بسته می‌شوند.
@@ -81,7 +81,8 @@ def test_router_handle_starts_each_game_with_exactly_one_message(tmp_path):
 
     results = asyncio.run(scenario())
     for game, info in results.items():
-        assert info == {"sent": 1, "active": True, "extra_sends": 0}, game
+        # دقیقاً یک کارت و هیچ پیامِ جانشینی از مسیر reply.
+        assert info == {"cards": 1, "replies": 0, "active": True}, game
 
 
 def test_in_game_answers_are_routed_only_to_the_owner(tmp_path):
@@ -134,7 +135,7 @@ def test_mind_reader_parameterised_command_starts_the_game(tmp_path):
         if task is not None:
             await task
         mind_reader.reset_all(chat_id)
-        return handled, state, len(event.sent)
+        return handled, state, len(bot.client.sent)
 
     handled, state, sent = asyncio.run(scenario())
     assert handled is True

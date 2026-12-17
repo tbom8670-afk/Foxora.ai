@@ -1,20 +1,22 @@
 # -*- coding: utf-8 -*-
-"""💛 قلبینو — پنج سؤالِ پشتِ‌سرهم در **یک پیام** با چهار قلب.
+"""💛 قلبینو — پنج سؤالِ پشتِ‌سرهم با چهار قلب، همه در **یک پیام**.
 
-قواعد:
+قالب دقیقاً مطابقِ اسکرین‌شاتِ کارفرماست:
 
-* ۵ سؤالِ متوالی، شروع با ۴ قلب؛ هر پاسخِ غلط یک قلب کم می‌کند و پاسخِ
-  درست هیچ قلبی نمی‌برد.
-* با صفر شدنِ قلب‌ها بازی تمام می‌شود و پاسخ‌های درست + وضعیتِ بازی نشان
-  داده می‌شود (بدونِ جایزه). هر ۵ سؤالِ درست → ۱۰ سکهٔ برنز.
-* بانکِ ۲۰۰ سؤالیِ قطعی (علوم، ریاضی، فیزیک، شیمی، زیست، تاریخ، جغرافیا،
-  ادبیات، اطلاعات عمومی، فناوری، نجوم) با پاسخِ درست داخلِ خودِ بانک.
-* **تاریخچهٔ سؤالِ هر کاربر**: هر دور ۵ سؤالِ «دیده‌نشده» برای همان کاربر و
-  با ترتیبِ تصادفی انتخاب می‌شود؛ هر سؤال در همان لحظه‌ای که نمایش داده
-  می‌شود «دیده‌شده» ثبت می‌شود. فقط وقتی همهٔ ۲۰۰ سؤال دیده شد، دورِ تازه
-  شروع می‌شود و این موضوع شفاف به کاربر اطلاع داده می‌شود.
-* تاریخچه با ``economy.game_progress`` نگه داشته می‌شود؛ هیچ دیتابیس یا
-  سیستمِ اقتصادیِ تازه‌ای ساخته نشده است.
+    «❤️❤️❤️❤️»                       ← نقل‌قولِ قلب‌ها
+    چهار قلب داری پس به سوالات درست جواب بده هر اشتباه یک قلبت از بین میره
+    سوال ها داخل همین پیام ویرایش میشوند
+    🕐 سوال 1/5
+    🕐 مهلت 20 ثانیه
+    زمین سیاره چندم منظومه شمسی هست ؟
+
+قواعد: هر پاسخِ غلط یک قلب کم می‌کند (درست هیچ قلبی نمی‌برد)، صفر شدنِ
+قلب‌ها دور را می‌بندد و پاسخ‌های درست + وضعیت نشان داده می‌شود، و هر پنج
+سؤالِ درست ۱۰ سکهٔ برنز می‌دهد. هر سؤال ۲۰ ثانیه مهلت دارد؛ پایانِ مهلت
+یک قلب کم می‌کند و به سؤالِ بعد می‌رود.
+
+تاریخچهٔ سؤالِ هر کاربر با ``economy.game_progress`` نگه داشته می‌شود (هیچ
+دیتابیس یا سیستمِ اقتصادیِ تازه‌ای ساخته نشده است).
 """
 from __future__ import annotations
 
@@ -26,8 +28,7 @@ from economy import game_progress
 from .edited_games_bank import QUESTIONS, TOTAL_QUESTIONS
 from .edited_games_core import (
     EditedSessionStore,
-    bold_every_line,
-    fa,
+    card,
     words_match,
 )
 
@@ -37,13 +38,16 @@ COMMANDS = (COMMAND,)
 REWARD = 10
 QUESTIONS_PER_RUN = 5
 HEARTS = 4
-#: مهلتِ هر سؤال (ثانیه).
-QUESTION_SECONDS = 180
-TITLE = "💛 قلبینو"
+#: مهلتِ هر سؤال (ثانیه) — عیناً مثلِ قالب.
+QUESTION_SECONDS = 20
 
-ALREADY = "❗ شما یک دورِ «قلبینو» باز دارید؛ اول آن را تمام کنید."
-CYCLE_NOTICE = ("🔄 دورِ تازه! همهٔ سؤال‌های بانک را دیده بودی؛ حالا از ابتدا "
-                "با ترتیبی تازه شروع می‌شود.")
+#: متنِ ثابتِ بالای کارت، عیناً مثلِ قالبِ کارفرما.
+INTRO = ("چهار قلب داری پس به سوالات درست جواب بده هر اشتباه یک قلبت از بین "
+         "میره سوال ها داخل همین پیام ویرایش میشوند")
+
+ALREADY = "❗ شما یک دورِ «قلبینو» باز دارید؛ اول اون رو تموم کن."
+CYCLE_NOTICE = ("🔄 دور تازه! همهٔ سوال‌های بانک رو دیده بودی؛ حالا از اول با "
+                "ترتیبی تازه شروع میشه.")
 
 STORE = EditedSessionStore(GAME, QUESTION_SECONDS)
 _RANDOM = random.SystemRandom()
@@ -52,7 +56,7 @@ HEART_EMPTY = "🖤"
 
 
 # ---------------------------------------------------------------------------
-# انتخابِ سؤال با تاریخچهٔ کاربر
+# تاریخچهٔ سؤال (بدونِ سیستمِ تازه — همان game_progress موجود)
 # ---------------------------------------------------------------------------
 def _item_key(index):
     return f"q{index}"
@@ -80,11 +84,7 @@ def _start_new_cycle(chat_id, user_id):
 
 
 def pick_questions(chat_id, user_id, count=QUESTIONS_PER_RUN):
-    """۵ سؤالِ دیده‌نشده برای همین کاربر.
-
-    خروجی: ``(indices, new_cycle)``؛ اگر سؤالِ دیده‌نشده به اندازهٔ کافی
-    نبود، دورِ تازه شروع می‌شود و ``new_cycle`` True است.
-    """
+    """۵ سؤالِ دیده‌نشده برای همین کاربر؛ خروجی ``(indices, new_cycle)``."""
     seen = _seen(chat_id, user_id)
     available = [index for index in range(TOTAL_QUESTIONS)
                  if _item_key(index) not in seen]
@@ -125,13 +125,17 @@ def start(chat_id, user_id, name=""):
         "created_at": time.time(),
         "done": False,
     }
-    # هر پنج سؤال همان لحظهٔ انتخاب «دیده‌شده» ثبت می‌شوند تا تضمین شود دورِ
-    # بعد هیچ‌کدام از این پنج سؤال را دوباره نمی‌گیرد (حتی اگر کاربر دور را
-    # نیمه‌کاره رها کند).
+    # هر پنج سؤال همان لحظهٔ انتخاب «دیده‌شده» می‌شوند تا دورِ بعد تکرار نشوند.
     for question in questions:
         _mark(chat_id, user_id, question["index"])
-    STORE.touch(state, QUESTION_SECONDS)
+    _arm(state)
     STORE.put(state)
+    return state
+
+
+def _arm(state):
+    state["deadline"] = time.time() + float(QUESTION_SECONDS)
+    STORE.touch(state, float(QUESTION_SECONDS))
     return state
 
 
@@ -156,7 +160,7 @@ def current(chat_id, user_id):
 
 
 def progress(chat_id, user_id):
-    """چند سؤال از بانک را این کاربر دیده است (برای نمایشِ شفاف)."""
+    """چند سؤال از بانک را این کاربر دیده است."""
     return len(_seen(chat_id, user_id))
 
 
@@ -169,75 +173,54 @@ def hearts_line(state):
     return f"{filled}{empty}"
 
 
-def _header(state):
-    lines = [TITLE]
-    if state.get("name"):
-        lines.append(f"👤 {state['name']}")
-    return lines
-
-
 def frame_question(state, note=None):
-    index = state["index"]
-    question = state["questions"][index]
-    lines = _header(state)
-    lines.append(f"❓ سؤال {fa(index + 1)} از {fa(QUESTIONS_PER_RUN)}")
-    lines.append(f"💛 قلب‌ها: {hearts_line(state)}")
-    lines.append("")
-    lines.append(f"🧠 {question['text']}")
+    """کارتِ سؤال، عیناً با قالبِ کارفرما."""
+    question = state["questions"][state["index"]]
+    hearts = hearts_line(state)
+    lines = [
+        hearts,
+        INTRO,
+        f"🕐 سوال {state['index'] + 1}/{QUESTIONS_PER_RUN}",
+        f"🕐 مهلت {QUESTION_SECONDS} ثانیه",
+        question["text"],
+    ]
     if note:
-        lines.append("")
         lines.append(note)
-    lines.append("")
-    lines.append("✍️ پاسخ را بفرست.")
     text = "\n".join(lines)
-    return text, bold_every_line(text)
+    return card(text, quotes=(hearts,))
 
 
-def _answers_block(state, only_asked=True):
+def _answers_block(state):
     lines = []
     for position, question in enumerate(state["questions"]):
-        asked = question.get("given") is not None or position <= state["index"]
-        if only_asked and not asked:
-            continue
         mark = "✅" if question.get("correct") else "❌"
-        lines.append(f"{mark} {fa(position + 1)}. {question['text']}")
-        lines.append(f"   ✅ پاسخ: {question['answer']}")
+        lines.append(f"{mark} {position + 1}. {question['text']}")
+        lines.append(f"   پاسخ : {question['answer']}")
     return lines
 
 
 def frame_won(state):
-    lines = _header(state)
-    lines.append("")
-    lines.append("🎉 تبریک! هر پنج سؤال را درست پاسخ دادی.")
-    lines.append(f"💛 قلب‌های باقی‌مانده: {hearts_line(state)}")
-    lines.append("")
+    """کارتِ برد؛ سطرِ موجودی را روتر بعد از پرداخت اضافه می‌کند."""
+    text = ("برنده شدی و هر 5 سوال رو درست جواب دادی\n"
+            f"🎖 جایزه : {REWARD} سکه برنز")
+    return card(text)
+
+
+def frame_lost(state, reason="hearts"):
+    hearts = hearts_line(state)
+    if reason == "time":
+        head = "⏰ مهلت این سوال تموم شد و قلبت تموم شد!"
+    else:
+        head = "💔 قلب هات تموم شد!"
+    lines = [hearts, head,
+             f"درست : {state['solved']} از {QUESTIONS_PER_RUN}"]
     lines.extend(_answers_block(state))
     text = "\n".join(lines)
-    return text, bold_every_line(text)
+    return card(text, quotes=(hearts,))
 
 
-def frame_lost(state):
-    lines = _header(state)
-    lines.append("")
-    lines.append("💔 قلب‌ها تمام شد! این دور را باختی.")
-    lines.append(f"📊 وضعیت: {fa(state['solved'])} از "
-                 f"{fa(QUESTIONS_PER_RUN)} پاسخ درست")
-    lines.append("")
-    lines.extend(_answers_block(state))
-    text = "\n".join(lines)
-    return text, bold_every_line(text)
-
-
-def frame_timeout(state):
-    lines = _header(state)
-    lines.append("")
-    lines.append("⏰ زمانِ این سؤال تمام شد و دور بسته شد.")
-    lines.append(f"📊 وضعیت: {fa(state['solved'])} از "
-                 f"{fa(QUESTIONS_PER_RUN)} پاسخ درست")
-    lines.append("")
-    lines.extend(_answers_block(state))
-    text = "\n".join(lines)
-    return text, bold_every_line(text)
+def already_message():
+    return card(ALREADY)
 
 
 # ---------------------------------------------------------------------------
@@ -267,16 +250,16 @@ def answer(chat_id, user_id, text):
                 "status": "won",
                 "state": state,
                 "text": body,
-                "parts": list(parts),
+                "parts": parts,
                 "reward": REWARD,
                 "reference": f"{GAME}:{chat_id}:{user_id}:{state.get('run_id')}",
             }
         state["index"] = index + 1
-        STORE.touch(state, QUESTION_SECONDS)
+        _arm(state)
         STORE.put(state)
-        body, parts = frame_question(state, note="✅ درست بود! سؤالِ بعد.")
+        body, parts = frame_question(state)
         return {"status": "correct", "state": state, "text": body,
-                "parts": list(parts), "index": state["index"],
+                "parts": parts, "index": state["index"],
                 "hearts": state["hearts"]}
 
     question["correct"] = False
@@ -286,21 +269,46 @@ def answer(chat_id, user_id, text):
         STORE.take(chat_id, user_id)
         body, parts = frame_lost(state)
         return {"status": "lost", "state": state, "text": body,
-                "parts": list(parts), "reward": 0}
+                "parts": parts, "reward": 0}
 
-    STORE.touch(state, QUESTION_SECONDS)
     STORE.put(state)
-    note = (f"💔 پاسخ نادرست! یک قلب کم شد "
-            f"({hearts_line(state)}) — دوباره تلاش کن.")
-    body, parts = frame_question(state, note=note)
+    body, parts = frame_question(state, note="❌ اشتباه! یک قلبت کم شد")
     return {"status": "wrong", "state": state, "text": body,
-            "parts": list(parts), "index": index,
+            "parts": parts, "index": index, "hearts": state["hearts"]}
+
+
+def timeout(chat_id, user_id):
+    """پایانِ مهلتِ سؤال: یک قلب کم می‌شود و به سؤالِ بعد می‌رویم."""
+    state = STORE.peek(chat_id, user_id)
+    if state is None:
+        return {"status": "none"}
+    question = state["questions"][state["index"]]
+    question["given"] = "⏰"
+    question["correct"] = False
+    state["hearts"] = max(0, int(state["hearts"]) - 1)
+
+    if state["hearts"] <= 0:
+        state["done"] = True
+        STORE.take(chat_id, user_id)
+        body, parts = frame_lost(state, reason="time")
+        return {"status": "lost", "state": state, "text": body,
+                "parts": parts, "reward": 0}
+
+    if state["index"] + 1 >= QUESTIONS_PER_RUN:
+        state["done"] = True
+        STORE.take(chat_id, user_id)
+        body, parts = frame_lost(state, reason="time")
+        return {"status": "lost", "state": state, "text": body,
+                "parts": parts, "reward": 0}
+
+    state["index"] = state["index"] + 1
+    _arm(state)
+    STORE.put(state)
+    body, parts = frame_question(
+        state, note="⏰ مهلت تموم شد! یک قلبت کم شد")
+    return {"status": "timeout", "state": state, "text": body,
+            "parts": parts, "index": state["index"],
             "hearts": state["hearts"]}
-
-
-def already_message():
-    text = "\n".join([TITLE, "", ALREADY])
-    return text, bold_every_line(text)
 
 
 def reset_all(chat_id=None):

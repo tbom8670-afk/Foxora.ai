@@ -143,6 +143,73 @@ def bold_every_line(text):
     return tuple(line for line in text.split("\n") if line.strip())
 
 
+#: قالبِ کارتِ بازی: ``(متن، {"quotes": (...), "bolds": (...)})``.
+#:
+#: قالبِ همهٔ سه بازی از اسکرین‌شات‌های کارفرما آمده است: متنِ روایت Bold،
+#: «محتوا» (قلب‌ها / حروفِ به‌هم‌ریخته / عددِ در حال نمایش) داخلِ یک
+#: ``blockquote`` و سطرهایِ زمان با ساعت.
+def card(text, quotes=(), bolds=None):
+    if bolds is None:
+        bolds = bold_every_line(text)
+    return text, {"quotes": tuple(quotes), "bolds": tuple(bolds)}
+
+
+def entities_for(text, spec):
+    """entityهای یک کارت را می‌سازد (Bold برای همه، Blockquote+Bold برای quotes).
+
+    ``spec`` می‌تواند همان dictِ ``card()`` باشد یا (برای سازگاری با کدِ
+    قدیمی) یک لیستِ ساده از بخش‌های Bold.
+    """
+    try:
+        from splusthon.tl.types import MessageEntityBlockquote, MessageEntityBold
+    except ImportError:                              # pragma: no cover
+        class MessageEntityBold:
+            def __init__(self, offset=0, length=0):
+                self.offset = offset
+                self.length = length
+
+        class MessageEntityBlockquote(MessageEntityBold):
+            pass
+
+    if isinstance(spec, dict):
+        quotes = tuple(spec.get("quotes") or ())
+        bolds = spec.get("bolds")
+        bolds = bold_every_line(text) if bolds is None else tuple(bolds)
+    else:
+        quotes, bolds = (), tuple(spec or ())
+
+    entities = []
+    for part in quotes:
+        if not part:
+            continue
+        start = 0
+        while True:
+            pos = text.find(part, start)
+            if pos == -1:
+                break
+            offset = len(text[:pos].encode("utf-16-le")) // 2
+            length = len(part.encode("utf-16-le")) // 2
+            entities.append(MessageEntityBlockquote(offset=offset, length=length))
+            entities.append(MessageEntityBold(offset=offset, length=length))
+            start = pos + len(part)
+    bold_only = set(quotes)
+    for part in bolds:
+        if not part or part in bold_only:
+            continue
+        start = 0
+        while True:
+            pos = text.find(part, start)
+            if pos == -1:
+                break
+            entities.append(MessageEntityBold(
+                offset=len(text[:pos].encode("utf-16-le")) // 2,
+                length=len(part.encode("utf-16-le")) // 2,
+            ))
+            start = pos + len(part)
+    entities.sort(key=lambda row: (row.offset, row.length))
+    return entities
+
+
 # ---------------------------------------------------------------------------
 # انبارِ نشست‌ها
 # ---------------------------------------------------------------------------
@@ -228,6 +295,24 @@ class EditedSessionStore:
             self.drop(chat_id, user_id, state=state)
             return None
         return state
+
+    def peek(self, chat_id, user_id):
+        """نشست را **بدونِ** بررسیِ مهلت برمی‌گرداند (برای خودِ تایمرِ مهلت).
+
+        ``get()`` نشستِ منقضی را پاک می‌کند؛ پس تایمری که سرِ همان لحظه
+        می‌خواهد کارتِ «زمان تمام شد» را نشان دهد باید از این مسیر بخواند،
+        وگرنه نشست پیش از نمایشِ کارت حذف می‌شود.
+        """
+        key = self.key(chat_id, user_id)
+        state = self._active.get(key)
+        if state is None:
+            try:
+                state = self._load().get(key)
+            except Exception:                         # pragma: no cover
+                state = None
+            if isinstance(state, dict):
+                self._active[key] = state
+        return state if isinstance(state, dict) else None
 
     def put(self, state):
         key = self.key(state["chat_id"], state["user_id"])

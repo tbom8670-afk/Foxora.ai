@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """تست‌های سطحِ روتر برای سه بازیِ ویرایش‌پیامی.
 
-چیزهایی که اینجا تضمین می‌شوند:
+قانون‌هایی که اینجا قفل می‌شوند:
 
-* برای هر دور **فقط یک پیام** فرستاده می‌شود و همهٔ مراحل با
-  ``edit_message`` روی **همان شناسهٔ پیام** انجام می‌شوند.
-* جایزه از مسیرِ موجودِ اقتصاد و **یک بار** پرداخت می‌شود.
+* کلِ دور **یک** پیام است: یک ``send_message`` و بعد فقط ``edit_message``
+  روی همان شناسهٔ پیام — هیچ پیامِ جانشینی فرستاده نمی‌شود (باگِ «صدتا پیام»).
+* جایزه از مسیرِ موجودِ اقتصاد و **یک بار** پرداخت می‌شود و سطرِ
+  «موجودی برنز شما : N» در کارت می‌آید.
 * نشستِ هر کاربر جدا است؛ پاسخِ یک کاربر به بازیِ دیگری نمی‌رود.
 """
 import asyncio
@@ -19,6 +20,8 @@ if str(ROOT) not in sys.path:
 from handlers import edited_games_router as router
 from modules.fox_games import codebreaker, heartino, mind_reader
 
+_MESSAGE_IDS = iter(range(500, 100000))
+
 
 # ---------------------------------------------------------------------------
 # ابزارِ تست
@@ -26,14 +29,7 @@ from modules.fox_games import codebreaker, heartino, mind_reader
 class FakeMessage:
     def __init__(self, message_id):
         self.id = message_id
-
-
-class FakeReply:
-    def __init__(self):
-        self.id = 1
-
-
-_MESSAGE_IDS = iter(range(500, 100000))
+        self.message_id = message_id
 
 
 class FakeEvent:
@@ -44,8 +40,6 @@ class FakeEvent:
         self.sent = []
 
     async def reply(self, text, **kwargs):
-        # هر پاسخ شناسهٔ یکتای خودش را دارد تا بشود فهمید ویرایش‌ها روی
-        # همان پیامِ اول انجام شده‌اند یا پیامِ تازه‌ای فرستاده شده است.
         message = FakeMessage(message_id=next(_MESSAGE_IDS))
         self.sent.append((text, kwargs.get("formatting_entities")))
         return message
@@ -63,16 +57,19 @@ class FakeClient:
         self.edits = []
         self.sent = []
 
-    async def edit_message(self, chat_id, message_id, text, **kwargs):
-        self.edits.append((message_id, text))
+    async def send_message(self, peer, text, **kwargs):
+        message_id = next(_MESSAGE_IDS)
+        self.sent.append((peer, message_id, text, kwargs))
         return FakeMessage(message_id)
 
-    async def send_message(self, chat_id, text, **kwargs):
-        self.sent.append((chat_id, text))
-        return FakeMessage(message_id=999)
+    async def edit_message(self, peer, message_id, text, **kwargs):
+        self.edits.append((message_id, text, kwargs))
+        return FakeMessage(message_id)
 
 
 class FakeBot:
+    """bot با client و جایزهٔ تست (همان قلابِ ``award_coins``)."""
+
     def __init__(self):
         self.client = FakeClient()
         self.payouts = []
@@ -80,23 +77,6 @@ class FakeBot:
     def award_coins(self, chat_id, user_id, name, amount):
         self.payouts.append((chat_id, user_id, amount))
         return amount
-
-
-def _isolate_all(tmp_path):
-    for name, module in (("mind_reader", mind_reader),
-                         ("codebreaker", codebreaker),
-                         ("heartino", heartino)):
-        store = module.STORE
-        store._active.clear()
-        store._locks.clear()
-        store._tasks.clear()
-        store.file = tmp_path / f"{name}_state.json"
-        store._disk_probe = 0.0
-        store._probe_interval = 0.0
-    mind_reader._HISTORY = {}
-    mind_reader._HISTORY_FILE = tmp_path / "mind_recent.json"
-    codebreaker._PICKS._data = {}
-    codebreaker._PICKS.file = tmp_path / "cb_recent.json"
 
 
 class FakeProgress:
@@ -114,10 +94,33 @@ class FakeProgress:
         return 1
 
 
+def _isolate_all(tmp_path):
+    for name, module in (("mind_reader", mind_reader),
+                         ("codebreaker", codebreaker),
+                         ("heartino", heartino)):
+        store = module.STORE
+        store._active.clear()
+        store._locks.clear()
+        store._tasks.clear()
+        store.file = tmp_path / f"{name}_state.json"
+        store._disk_probe = 0.0
+        store._probe_interval = 0.0
+    mind_reader._HISTORY = {}
+    mind_reader._HISTORY_FILE = tmp_path / "mind_recent.json"
+    codebreaker._PICKS._data = {}
+    codebreaker._PICKS.file = tmp_path / "cb_recent.json"
+    heartino.game_progress = FakeProgress()
+
+
+def _started_message_id(bot):
+    assert len(bot.client.sent) == 1, "باید دقیقاً یک پیام فرستاده شود"
+    return bot.client.sent[0][1]
+
+
 # ---------------------------------------------------------------------------
 # ذهن خوان
 # ---------------------------------------------------------------------------
-def test_mind_reader_router_uses_one_message_for_the_whole_round(tmp_path):
+def test_mind_reader_uses_one_message_and_no_username_line(tmp_path):
     _isolate_all(tmp_path)
     mind_reader.READY_SECONDS = 0.0
     mind_reader.display_speed = lambda: 0.0
@@ -131,22 +134,22 @@ def test_mind_reader_router_uses_one_message_for_the_whole_round(tmp_path):
             mind_reader.STORE.key(chat_id, user_id))
         if task is not None:
             await task
-        state = mind_reader.current(chat_id, user_id)
-        return state
+        return mind_reader.current(chat_id, user_id)
 
     state = asyncio.run(scenario())
     assert state is not None and state["phase"] == "answer"
-    # فقط یک پیام فرستاده شده است.
-    assert len(event.sent) == 1
-    assert bot.client.sent == []
-    # همهٔ ویرایش‌ها روی همان یک پیام انجام شده‌اند.
-    message_ids = {row[0] for row in bot.client.edits}
-    assert message_ids == {state["message_id"]}
-    assert any("چه اعدادی مشاهده کردی" in text
-               for _mid, text in bot.client.edits)
+    message_id = _started_message_id(bot)
+    assert event.sent == []                       # هیچ پیامِ دوم/جانشینی
+    assert {row[0] for row in bot.client.edits} == {message_id}
+    first_text = bot.client.sent[0][2]
+    assert "آماده باش" in first_text
+    assert "@" not in first_text                  # یوزرنیم حذف شده است
+    prompts = [text for _mid, text, _kw in bot.client.edits]
+    assert "چه اعدادی مشاهده کردی؟ به همان ترتیب وارد کن." in prompts[-1]
+    assert "مهلت" in prompts[-1]
 
 
-def test_mind_reader_router_pays_once_for_a_correct_answer(tmp_path):
+def test_mind_reader_pays_once_and_shows_the_bronze_balance(tmp_path):
     _isolate_all(tmp_path)
     mind_reader.READY_SECONDS = 0.0
     mind_reader.display_speed = lambda: 0.0
@@ -162,22 +165,44 @@ def test_mind_reader_router_pays_once_for_a_correct_answer(tmp_path):
             await task
         state = mind_reader.current(chat_id, user_id)
         answer = " ".join(state["items"])
-        assert await router.handle_message(bot, event, chat_id, user_id,
-                                           FakeSender(user_id), answer)
-        # ارسالِ دوبارهٔ همان پاسخ نباید پول بدهد.
-        assert await router.handle_message(bot, event, chat_id, user_id,
-                                           FakeSender(user_id), answer) is False
-        return state
+        first = await router.handle_message(bot, event, chat_id, user_id,
+                                            FakeSender(user_id), answer)
+        second = await router.handle_message(bot, event, chat_id, user_id,
+                                             FakeSender(user_id), answer)
+        return first, second
 
-    asyncio.run(scenario())
+    first, second = asyncio.run(scenario())
+    assert first is True and second is False
     assert bot.payouts == [(chat_id, user_id, mind_reader.REWARD)]
-    assert len(event.sent) == 1
+    assert len(bot.client.sent) == 1
+    assert "موجودی برنز شما : 4" in bot.client.edits[-1][1]
+
+
+def test_mind_reader_interrupted_display_is_closed_honestly(tmp_path):
+    """اگر نمایش در میانهٔ ری‌استارت از بین برود، دور بسته می‌شود و پولی نمی‌رود."""
+    _isolate_all(tmp_path)
+    bot, event = FakeBot(), FakeEvent("ذهن خوان", user_id=47)
+    chat_id, user_id = -4009, 47
+    state = mind_reader.start(chat_id, user_id, "هدیه", mode="numbers", count=3)
+    state["phase"] = "showing"
+    state["created_at"] = 1.0
+    state["message_id"] = 777
+    mind_reader.STORE.put(state)
+
+    handled = asyncio.run(router.handle_message(
+        bot, event, chat_id, user_id, FakeSender(user_id), "۱۲۰ ۱۳۰ ۱۸۰"))
+
+    assert handled is True
+    assert bot.payouts == []
+    assert mind_reader.has_active(chat_id, user_id) is False
+    assert bot.client.edits and bot.client.edits[0][0] == 777
+    assert "نیمه‌کاره" in bot.client.edits[0][1]
 
 
 # ---------------------------------------------------------------------------
 # رمزنگار
 # ---------------------------------------------------------------------------
-def test_codebreaker_router_edits_the_same_message_across_three_stages(tmp_path):
+def test_codebreaker_edits_one_message_through_three_layers(tmp_path):
     _isolate_all(tmp_path)
     bot, event = FakeBot(), FakeEvent("رمزنگار", user_id=43)
     chat_id, user_id = -4003, 43
@@ -191,18 +216,14 @@ def test_codebreaker_router_edits_the_same_message_across_three_stages(tmp_path)
                                         FakeSender(user_id), stage["answer"])
         return state
 
-    state = asyncio.run(scenario())
-    assert len(event.sent) == 1
-    assert {row[0] for row in bot.client.edits} == {state["message_id"]}
+    asyncio.run(scenario())
+    message_id = _started_message_id(bot)
+    assert event.sent == []
+    assert {row[0] for row in bot.client.edits} == {message_id}
     assert bot.payouts == [(chat_id, user_id, codebreaker.REWARD)]
-    assert after_text(bot) is not None
 
 
-def after_text(bot):
-    return bot.client.edits[-1][1] if bot.client.edits else None
-
-
-def test_codebreaker_finished_message_carries_the_prize_line(tmp_path):
+def test_codebreaker_cards_match_the_template(tmp_path):
     _isolate_all(tmp_path)
     bot, event = FakeBot(), FakeEvent("رمزنگار", user_id=44)
     chat_id, user_id = -4004, 44
@@ -216,41 +237,54 @@ def test_codebreaker_finished_message_carries_the_prize_line(tmp_path):
                                         FakeSender(user_id), stage["answer"])
 
     asyncio.run(scenario())
-    last = after_text(bot)
-    assert "تبریک" in last and "گنج" in last
-    assert "۱۰" in last and "سکه" in last
+    first = bot.client.sent[0][2]
+    assert "رمز نگاری سه لایه دارد" in first
+    assert "مهلت 30 ثانیه" in first
+    assert "بین حروف" in first
+    # حروفِ استخر با فاصله و داخلِ نقل‌قول (entity در تستِ view بررسی می‌شود).
+    assert " " in first.split("\n")[1]
+    last = bot.client.edits[-1][1]
+    assert "برنده شدی و رمز هارو با موفقیت شکستی" in last
+    assert "جایزه : 10 سکه برنز" in last
+    assert "موجودی برنز شما : 10" in last
 
 
 # ---------------------------------------------------------------------------
 # قلبینو
 # ---------------------------------------------------------------------------
-def test_heartino_router_sends_one_message_and_pays_once(tmp_path):
+def test_heartino_card_layout_and_single_payment(tmp_path):
     _isolate_all(tmp_path)
-    heartino.game_progress = FakeProgress()
     bot, event = FakeBot(), FakeEvent("قلبینو", user_id=45)
     chat_id, user_id = -4005, 45
-    collected = {}
 
     async def scenario():
         await router.start_heartino(bot, event, chat_id, user_id,
                                     FakeSender(user_id))
         state = heartino.current(chat_id, user_id)
-        collected["message_id"] = state["message_id"]
         for question in state["questions"]:
-            assert await router.handle_message(bot, event, chat_id, user_id,
-                                               FakeSender(user_id),
-                                               question["answer"])
+            await router.handle_message(bot, event, chat_id, user_id,
+                                        FakeSender(user_id), question["answer"])
+        return state
 
     asyncio.run(scenario())
-    assert len(event.sent) == 1
-    assert {row[0] for row in bot.client.edits} == {collected["message_id"]}
+    message_id = _started_message_id(bot)
+    assert event.sent == []
+    assert {row[0] for row in bot.client.edits} == {message_id}
     assert bot.payouts == [(chat_id, user_id, heartino.REWARD)]
-    assert "سکه" in after_text(bot)
+
+    first = bot.client.sent[0][2]
+    lines = first.split("\n")
+    assert lines[0] == "❤️❤️❤️❤️"
+    assert "چهار قلب داری پس به سوالات درست جواب بده" in lines[1]
+    assert lines[2] == "🕐 سوال 1/5"
+    assert lines[3] == "🕐 مهلت 20 ثانیه"
+    last = bot.client.edits[-1][1]
+    assert "برنده شدی و هر 5 سوال رو درست جواب دادی" in last
+    assert "موجودی برنز شما : 10" in last
 
 
-def test_heartino_router_loss_pays_nothing(tmp_path):
+def test_heartino_wrong_answer_costs_a_heart_and_pays_nothing(tmp_path):
     _isolate_all(tmp_path)
-    heartino.game_progress = FakeProgress()
     bot, event = FakeBot(), FakeEvent("قلبینو", user_id=46)
     chat_id, user_id = -4006, 46
 
@@ -263,7 +297,9 @@ def test_heartino_router_loss_pays_nothing(tmp_path):
 
     asyncio.run(scenario())
     assert bot.payouts == []
-    assert "قلب‌ها تمام شد" in after_text(bot)
+    cards = [text for _mid, text, _kw in bot.client.edits]
+    assert "🖤🖤🖤🖤" in cards[-1]
+    assert "قلب هات تموم شد" in cards[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +307,6 @@ def test_heartino_router_loss_pays_nothing(tmp_path):
 # ---------------------------------------------------------------------------
 def test_two_users_never_share_a_session(tmp_path):
     _isolate_all(tmp_path)
-    heartino.game_progress = FakeProgress()
     bot = FakeBot()
     chat_id = -4007
     first_event = FakeEvent("قلبینو", user_id=51)
@@ -286,13 +321,13 @@ def test_two_users_never_share_a_session(tmp_path):
         second = heartino.current(chat_id, 52)
         assert first["run_id"] != second["run_id"]
         assert first["message_id"] != second["message_id"]
-        # کاربری که نشست ندارد پیامش را نمی‌بلعد.
         assert await router.handle_message(bot, first_event, chat_id, 99,
                                            FakeSender(99), "سلام") is False
         return first, second
 
     first, second = asyncio.run(scenario())
     assert first["questions"] and second["questions"]
+    assert len(bot.client.sent) == 2
 
 
 def test_messages_from_users_without_a_session_are_ignored(tmp_path):
@@ -303,24 +338,3 @@ def test_messages_from_users_without_a_session_are_ignored(tmp_path):
     handled = asyncio.run(router.handle_message(
         FakeBot(), FakeEvent(""), chat_id, 60, FakeSender(60), "یک پیام عادی"))
     assert handled is False
-
-
-def test_mind_reader_interrupted_display_is_closed_honestly(tmp_path):
-    """اگر نمایش در میانهٔ ری‌استارت از بین برود، دور بسته می‌شود و پولی نمی‌رود."""
-    _isolate_all(tmp_path)
-    bot, event = FakeBot(), FakeEvent("ذهن خوان", user_id=47)
-    chat_id, user_id = -4009, 47
-    state = mind_reader.start(chat_id, user_id, "هدیه", mode="numbers", count=3)
-    state["phase"] = "showing"
-    state["created_at"] = 1.0          # خیلی قدیمی‌تر از بودجهٔ نمایش
-    state["message_id"] = 777
-    mind_reader.STORE.put(state)
-
-    handled = asyncio.run(router.handle_message(
-        bot, event, chat_id, user_id, FakeSender(user_id), "۱۲۰ ۱۳۰ ۱۸۰"))
-
-    assert handled is True
-    assert bot.payouts == []
-    assert mind_reader.has_active(chat_id, user_id) is False
-    assert bot.client.edits and bot.client.edits[0][0] == 777
-    assert "نیمه‌کاره" in bot.client.edits[0][1]

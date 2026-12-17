@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
 """🎮 روترِ سه بازیِ ویرایش‌پیامی: «ذهن خوان»، «رمزنگار»، «قلبینو».
 
-این فایل فقط **ورودی/خروجی** است: state و منطقِ هر بازی در ماژولِ خودش
+این فایل فقط **ورودی/خروجی** است؛ state و منطقِ هر بازی در ماژولِ خودش
 (``modules/fox_games/mind_reader.py``، ``codebreaker.py``، ``heartino.py``)
-زندگی می‌کند. اینجا سه کار انجام می‌شود:
+زندگی می‌کند.
 
-1. دستورِ بازی (``ذهن خوان`` / ``رمزنگار`` / ``قلبینو``) را می‌گیرد،
-   **یک** پیام می‌فرستد و از آن به بعد همهٔ مراحل را با **ویرایشِ همان
-   پیام** جلو می‌برد.
-2. پاسخ‌های درون‌بازی را (فقط برای کاربری که نشستِ فعال دارد) به ماژولِ
-   همان بازی می‌سپارد.
-3. جایزه را از مسیرِ موجودِ اقتصاد (``economy.award_game`` از طریق
-   ``_coins`` روترِ بازی‌ها) و با ``reference`` یکتا پرداخت می‌کند؛ خودِ
-   ماژول نشست را **پیش از** بازگشت حذف می‌کند، پس یک دور فقط یک بار
-   پول می‌دهد.
+سه قانونِ سختِ این لایه (همه از باگِ واقعیِ «صدتا پیام جدا» آمده‌اند):
+
+1. **یک پیام در کلِ دور.** پیامِ اول با ``client.send_message`` مستقیم
+   فرستاده می‌شود تا واقعاً یک ``Message`` برگردد، و از آن به بعد فقط
+   ``client.edit_message`` صدا زده می‌شود.
+2. **هرگز پیامِ تازه به‌جای ویرایش.** اگر ویرایش شکست خورد فقط لاگ می‌شود؛
+   فرستادنِ پیامِ جانشین ممنوع است (همان چیزی که بازی را لو می‌داد).
+3. **peerِ درست.** با شناسهٔ خامِ چت، SPlusthon آن را «کاربر» فرض می‌کند و
+   ویرایش بی‌اثر/خطا می‌شود؛ پس peer از ``modules.manage_features.peers``
+   می‌آید — همان مسیری که حذف/ویرایشِ بقیهٔ قابلیت‌ها استفاده می‌کند.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import asyncio
 import time
 
 from modules.fox_games import codebreaker, heartino, mind_reader
-from modules.fox_games.edited_games_core import bold_entities, fa
+from modules.fox_games.edited_games_core import entities_for
 from modules.fox_games.session_core import display_name, log, log_error
 
 #: دستورهای این روتر.
@@ -30,99 +31,198 @@ COMMANDS = frozenset({mind_reader.COMMAND, codebreaker.COMMAND,
 
 MODULES = (mind_reader, codebreaker, heartino)
 
-PRIZE_LINE = "🪙 +{amount} سکه {coin}"
+#: سقفِ زمانِ هر RPC (ویرایش/ارسال) تا یک درخواستِ کند کلِ بازی را نخواباند.
+try:
+    from modules.manage_features.timed import RPC_TIMEOUT as _RPC_TIMEOUT
+except Exception:                                     # pragma: no cover
+    _RPC_TIMEOUT = 15.0
+RPC_TIMEOUT = min(15.0, float(_RPC_TIMEOUT))
 
 
 # ---------------------------------------------------------------------------
 # ارسال / ویرایش
 # ---------------------------------------------------------------------------
-async def _send(bot, event, text, parts):
-    """پیام را با متنِ Bold می‌فرستد و خودِ Message را برمی‌گرداند."""
-    entities = bold_entities(text, parts)
+def _peer(bot, chat_id):
+    """InputPeerِ گروه؛ بدونِ RPC و با همان کشِ سراسریِ پروژه."""
     try:
-        return await event.reply(text, formatting_entities=entities or None)
-    except Exception:
-        try:
-            return await event.reply(text)
-        except Exception:
-            return None
+        from modules.manage_features import peers as game_peers
+        return game_peers.group_peer(bot, chat_id)
+    except Exception:                                 # pragma: no cover
+        return chat_id
 
 
-def _editor(bot, chat_id, message_id):
-    """تابعِ ویرایشِ همان پیام؛ همهٔ مراحل بازی از همین استفاده می‌کنند."""
+def _detach_dispatch():
+    """سندهای این تسک را از صفِ دیسپچ جدا می‌کند تا شناسهٔ واقعی برگردد."""
+    try:
+        from modules.outgoing_sender import DISPATCH_ACTIVE_VAR
+        return DISPATCH_ACTIVE_VAR, DISPATCH_ACTIVE_VAR.set(False)
+    except Exception:                                 # pragma: no cover
+        return None, None
+
+
+async def _send_card(bot, event, chat_id, text, spec):
+    """پیامِ اولِ بازی را می‌فرستد و **خودِ Message** را برمی‌گرداند."""
+    entities = entities_for(text, spec)
     client = getattr(bot, "client", None)
-
-    async def edit(text, parts=()):
-        entities = bold_entities(text, parts)
-        method = getattr(client, "edit_message", None)
-        if method is not None and message_id is not None:
+    peer = _peer(bot, chat_id)
+    var, token = _detach_dispatch()
+    try:
+        if client is not None:
             try:
-                await method(chat_id, message_id, text,
-                             formatting_entities=entities or None)
-                return True
+                return await asyncio.wait_for(
+                    client.send_message(peer, text,
+                                        formatting_entities=entities or None,
+                                        parse_mode=None),
+                    timeout=RPC_TIMEOUT)
             except Exception:
                 try:
-                    await method(chat_id, message_id, text)
-                    return True
+                    return await asyncio.wait_for(
+                        client.send_message(peer, text), timeout=RPC_TIMEOUT)
                 except Exception:
                     pass
-        fallback = getattr(bot, "edit_message", None)
-        if fallback is not None and message_id is not None:
+        if event is not None:
             try:
-                await fallback(chat_id, message_id, text)
-                return True
+                return await asyncio.wait_for(
+                    event.reply(text, formatting_entities=entities or None),
+                    timeout=RPC_TIMEOUT)
             except Exception:
+                return None
+        return None
+    finally:
+        if var is not None and token is not None:
+            try:
+                var.reset(token)
+            except Exception:                         # pragma: no cover
                 pass
-        # آخرین راه: اگر ویرایش به‌کل ممکن نبود (پیام پاک شده/خیلی قدیمی)
-        # متن تازه فرستاده می‌شود تا کاربر بی‌پاسخ نماند.
-        sender = getattr(client, "send_message", None)
-        if sender is not None:
-            try:
-                await sender(chat_id, text, formatting_entities=entities or None)
-                return True
-            except Exception:
-                try:
-                    await sender(chat_id, text)
-                    return True
-                except Exception:
-                    pass
+
+
+def _is_not_modified(error):
+    return "notmodified" in type(error).__name__.lower()
+
+
+async def _edit_card(bot, chat_id, message_id, text, spec, logger=None):
+    """همان پیام را ویرایش می‌کند. **هیچ پیامِ تازه‌ای نمی‌فرستد.**"""
+    if message_id is None:
+        log_error(logger, f"EDITED GAME EDIT SKIPPED chat_id={chat_id} "
+                          f"reason=no-message-id")
         return False
+    entities = entities_for(text, spec)
+    client = getattr(bot, "client", None)
+    method = getattr(client, "edit_message", None)
+    if method is None:
+        log_error(logger, f"EDITED GAME EDIT SKIPPED chat_id={chat_id} "
+                          f"reason=no-edit-method")
+        return False
+    peer = _peer(bot, chat_id)
+    attempts = (
+        lambda: method(peer, message_id, text,
+                       formatting_entities=entities or None, parse_mode=None),
+        lambda: method(peer, message_id, text, formatting_entities=entities or None),
+        lambda: method(peer, message_id, text),
+    )
+    last = None
+    for attempt in attempts:
+        try:
+            await asyncio.wait_for(attempt(), timeout=RPC_TIMEOUT)
+            return True
+        except Exception as error:                    # noqa: BLE001
+            if _is_not_modified(error):
+                return True
+            last = error
+    log_error(logger, f"EDITED GAME EDIT FAILED chat_id={chat_id} "
+                      f"message_id={message_id} error={last!r}")
+    return False
+
+
+def _editor(bot, chat_id, message_id, logger=None):
+    """تابعِ ویرایشِ همان پیام؛ همهٔ مراحلِ بازی از همین استفاده می‌کنند."""
+    async def edit(text, spec=()):
+        return await _edit_card(bot, chat_id, message_id, text, spec, logger)
 
     return edit
 
 
-def _schedule_expiry(module, state, edit, frame):
-    """اگر کاربر رها کرد، پس از مهلت همان پیام به «زمان تمام شد» می‌رود."""
+# ---------------------------------------------------------------------------
+# مهلت‌ها (تایمرِ همان پیام)
+# ---------------------------------------------------------------------------
+def _arm_timeout(module, state, edit, logger=None):
+    """تایمرِ مهلتِ نشست را روی همان پیام می‌نشاند."""
     store = module.STORE
     chat_id, user_id = state["chat_id"], state["user_id"]
     key = store.key(chat_id, user_id)
-    delay = max(1.0, float(state.get("expires_at", 0)) - time.time() + 0.5)
+    delay = max(0.5, float(state.get("expires_at", 0)) - time.time() + 0.2)
 
     async def _wait():
         await asyncio.sleep(delay)
-        live = store.get(chat_id, user_id)
+        live = store.peek(chat_id, user_id)
         if live is None or live.get("run_id") != state.get("run_id"):
             return
-        store.take(chat_id, user_id)
-        text, parts = frame(live)
-        await edit(text, parts)
+        handler = getattr(module, "timeout", None)
+        if handler is None:
+            return
+        try:
+            async with store.lock(chat_id, user_id):
+                result = handler(chat_id, user_id)
+        except Exception as error:                    # noqa: BLE001
+            log_error(logger, f"EDITED GAME TIMEOUT FAILED game={module.GAME} "
+                              f"chat_id={chat_id} user_id={user_id} "
+                              f"error={error!r}")
+            return
+        if not result or result.get("status") == "none":
+            return
+        await edit(result["text"], result["parts"])
+        nxt = store.get(chat_id, user_id)
+        if nxt is not None and nxt.get("run_id") == state.get("run_id"):
+            _arm_timeout(module, nxt, edit, logger)
 
     store.schedule(key, _wait)
 
 
 # ---------------------------------------------------------------------------
-# جایزه
+# جایزه (فقط از مسیرِ موجودِ اقتصاد)
 # ---------------------------------------------------------------------------
 def _award(bot, chat_id, user_id, name, amount, game, reference, logger):
-    """جایزه از مسیرِ موجودِ اقتصاد؛ نوعِ سکه از جدولِ rewards می‌آید."""
-    from handlers import fox_games_router as fox_router   # ضدِ import چرخه‌ای
-    paid = fox_router._coins(bot, chat_id, user_id, name, amount, logger,
-                             reference=reference, game=game)
-    if not paid:
+    """جایزه را می‌دهد و **موجودی** را برمی‌گرداند تا در کارت نشان داده شود."""
+    from economy import award_game as economy_award_game
+    override = getattr(bot, "award_coins", None)
+    try:
+        if override is not None:
+            balance = override(chat_id, user_id, name, amount)
+        else:
+            balance = economy_award_game(
+                chat_id, user_id, game, reference=reference, name=name,
+                amount=amount,
+            )
+        log(logger, f"EDITED GAME REWARD PAID chat_id={chat_id} "
+                    f"user_id={user_id} game={game} amount={amount} "
+                    f"balance={balance}")
+        return True, balance
+    except Exception as error:                        # noqa: BLE001
+        log_error(logger, f"EDITED GAME REWARD FAILED chat_id={chat_id} "
+                          f"user_id={user_id} game={game} amount={amount} "
+                          f"error={error!r}")
+        return False, None
+
+
+def _balance_line(balance):
+    """سطرِ «موجودی برنز شما : N» عیناً مثلِ قالب."""
+    try:
+        value = int(balance)
+    except (TypeError, ValueError):
         return ""
-    line = PRIZE_LINE.format(amount=fa(amount),
-                             coin=fox_router.coin_word(game))
-    return line
+    return f"موجودی برنز شما : {value}"
+
+
+def _with_balance(body, parts, balance):
+    line = _balance_line(balance)
+    if not line:
+        return body, parts
+    body = f"{body}\n{line}"
+    if isinstance(parts, dict):
+        spec = dict(parts)
+        spec["bolds"] = tuple(spec.get("bolds") or ()) + (line,)
+        return body, spec
+    return body, tuple(parts or ()) + (line,)
 
 
 # ---------------------------------------------------------------------------
@@ -135,76 +235,83 @@ def _command_text(event, text):
     return str(text or "")
 
 
+async def _start(module, bot, event, chat_id, user_id, sender, logger,
+                 frame_factory, after=None, start_kwargs=None):
+    """الگوی مشترکِ شروع: یک پیام، بعد فقط ویرایش."""
+    name = display_name(sender) if sender is not None else ""
+    store = module.STORE
+    async with store.lock(chat_id, user_id):
+        state = module.start(chat_id, user_id, name, **(start_kwargs or {}))
+        if state is None:
+            body, spec = module.already_message()
+            await _send_card(bot, event, chat_id, body, spec)
+            return True
+        body, spec = frame_factory(state)
+        sent = await _send_card(bot, event, chat_id, body, spec)
+        message_id = getattr(sent, "id", None)
+        if message_id is None and sent is not None:
+            message_id = getattr(sent, "message_id", None)
+        if message_id is None:
+            # بدونِ شناسهٔ پیام ویرایش ممکن نیست؛ دور بسته می‌شود تا کاربر
+            # پیامِ تکراری نبیند.
+            store.take(chat_id, user_id)
+            log_error(logger, f"EDITED GAME START FAILED game={module.GAME} "
+                              f"chat_id={chat_id} user_id={user_id} "
+                              f"reason=no-message-id")
+            return True
+        state = module.bind_message(state, message_id)
+        log(logger, f"EDITED GAME START game={module.GAME} chat_id={chat_id} "
+                    f"user_id={user_id} message_id={message_id}")
+    edit = _editor(bot, chat_id, message_id, logger)
+    if after is not None:
+        after(module, state, edit, logger)
+    return True
+
+
 async def start_mind_reader(bot, event, chat_id, user_id, sender, text,
                             logger=None):
     options = mind_reader.parse_command(_command_text(event, text)) or {}
-    name = display_name(sender)
-    async with mind_reader.STORE.lock(chat_id, user_id):
-        state = mind_reader.start(chat_id, user_id, name,
-                                 mode=options.get("mode"),
-                                 count=options.get("count"))
-        if state is None:
-            body, parts = mind_reader.already_message()
-            await _send(bot, event, body, parts)
-            return True
-        body, parts = mind_reader.frame_ready(state)
-        sent = await _send(bot, event, body, parts)
-        message_id = getattr(sent, "id", None)
-        state = mind_reader.bind_message(state, message_id)
-        log(logger, f"MIND READER START chat_id={chat_id} user_id={user_id} "
-                    f"mode={state['mode']} items={len(state['items'])} "
-                    f"speed={state['delay']} message_id={message_id}")
-    edit = _editor(bot, chat_id, message_id)
-    mind_reader.STORE.schedule(
-        mind_reader.STORE.key(chat_id, user_id),
-        lambda: mind_reader.run_display(edit, state))
-    return True
+
+    def _frame(state):
+        return mind_reader.frame_ready(state)
+
+    def _after(module, state, edit, log_):
+        module.STORE.schedule(
+            module.STORE.key(chat_id, user_id),
+            lambda: module.run_display(edit, state))
+
+    start_kwargs = {"mode": options.get("mode"), "count": options.get("count")}
+    return await _start(mind_reader, bot, event, chat_id, user_id, sender,
+                        logger, _frame, after=_after,
+                        start_kwargs=start_kwargs)
 
 
 async def start_codebreaker(bot, event, chat_id, user_id, sender, logger=None):
-    name = display_name(sender)
-    async with codebreaker.STORE.lock(chat_id, user_id):
-        state = codebreaker.start(chat_id, user_id, name)
-        if state is None:
-            body, parts = codebreaker.already_message()
-            await _send(bot, event, body, parts)
-            return True
-        body, parts = codebreaker.frame_stage(state)
-        sent = await _send(bot, event, body, parts)
-        message_id = getattr(sent, "id", None)
-        state = codebreaker.bind_message(state, message_id)
-        log(logger, f"CODEBREAKER START chat_id={chat_id} user_id={user_id} "
-                    f"message_id={message_id}")
-    edit = _editor(bot, chat_id, message_id)
-    _schedule_expiry(codebreaker, state, edit, codebreaker.frame_timeout)
-    return True
+    def _frame(state):
+        return codebreaker.frame_stage(state)
+
+    def _after(module, state, edit, log_):
+        _arm_timeout(module, state, edit, log_)
+
+    return await _start(codebreaker, bot, event, chat_id, user_id, sender,
+                        logger, _frame, after=_after)
 
 
 async def start_heartino(bot, event, chat_id, user_id, sender, logger=None):
-    name = display_name(sender)
-    async with heartino.STORE.lock(chat_id, user_id):
-        state = heartino.start(chat_id, user_id, name)
-        if state is None:
-            body, parts = heartino.already_message()
-            await _send(bot, event, body, parts)
-            return True
-        note = heartino.CYCLE_NOTICE if state.get("new_cycle") else None
-        body, parts = heartino.frame_question(state, note=note)
-        sent = await _send(bot, event, body, parts)
-        message_id = getattr(sent, "id", None)
-        state = heartino.bind_message(state, message_id)
-        log(logger, f"HEARTINO START chat_id={chat_id} user_id={user_id} "
-                    f"new_cycle={state.get('new_cycle')} "
-                    f"message_id={message_id}")
-    edit = _editor(bot, chat_id, message_id)
-    _schedule_expiry(heartino, state, edit, heartino.frame_timeout)
-    return True
+    def _frame(state):
+        return heartino.frame_question(state)
+
+    def _after(module, state, edit, log_):
+        _arm_timeout(module, state, edit, log_)
+
+    return await _start(heartino, bot, event, chat_id, user_id, sender,
+                        logger, _frame, after=_after)
 
 
 # ---------------------------------------------------------------------------
 # پاسخ‌های درون‌بازی
 # ---------------------------------------------------------------------------
-async def _finish_mind_reader(bot, event, chat_id, user_id, text, logger):
+async def _mind_reader_answer(bot, event, chat_id, user_id, text, logger):
     async with mind_reader.STORE.lock(chat_id, user_id):
         result = mind_reader.check(chat_id, user_id, text)
     status = result.get("status")
@@ -213,82 +320,78 @@ async def _finish_mind_reader(bot, event, chat_id, user_id, text, logger):
     if status == "not_now":
         live = result.get("state") or {}
         if mind_reader.stale_display(live):
-            # نمایش در میانهٔ ری‌استارت از بین رفته است؛ دور بسته می‌شود تا
-            # کاربر بداند چه شد (هیچ سکه‌ای هم پرداخت نمی‌شود).
             mind_reader.STORE.take(chat_id, user_id)
-            body, parts = mind_reader.cancelled_message(live)
-            await _editor(bot, chat_id, live.get("message_id"))(body, parts)
+            body, spec = mind_reader.cancelled_message(live)
+            await _editor(bot, chat_id, live.get("message_id"), logger)(body, spec)
             log(logger, f"MIND READER STALE DISPLAY chat_id={chat_id} "
                         f"user_id={user_id}")
             return True
-        # پاسخ در میانهٔ نمایش نادیده گرفته می‌شود تا شماره‌های در حال نمایش
-        # روی همان پیام پاک نشوند؛ فقط لاگ می‌شود.
         log(logger, f"MIND READER ANSWER TOO EARLY chat_id={chat_id} "
                     f"user_id={user_id}")
         return True
-    body, parts = result["text"], result["parts"]
+
+    body, spec = result["text"], result["parts"]
     if status == "correct":
-        line = _award(bot, chat_id, user_id, result["state"].get("name", ""),
-                      result.get("reward", mind_reader.REWARD), mind_reader.GAME,
-                      result.get("reference"), logger)
-        if line:
-            body = f"{body}\n\n{line}"
-            parts = list(parts) + [line]
-    message_id = result["state"].get("message_id")
-    await _editor(bot, chat_id, message_id)(body, parts)
+        paid, balance = _award(bot, chat_id, user_id,
+                               result["state"].get("name", ""),
+                               result.get("reward", mind_reader.REWARD),
+                               mind_reader.GAME, result.get("reference"),
+                               logger)
+        if paid:
+            body, spec = _with_balance(body, spec, balance)
+    await _editor(bot, chat_id, result["state"].get("message_id"), logger)(body, spec)
     log(logger, f"MIND READER ANSWER chat_id={chat_id} user_id={user_id} "
                 f"status={status}")
     return True
 
 
-async def _finish_codebreaker(bot, event, chat_id, user_id, text, logger):
+async def _codebreaker_answer(bot, event, chat_id, user_id, text, logger):
     async with codebreaker.STORE.lock(chat_id, user_id):
         result = codebreaker.answer(chat_id, user_id, text)
     status = result.get("status")
     if status == "none":
         return False
-    body, parts = result["text"], result["parts"]
+    body, spec = result["text"], result["parts"]
     state = result.get("state") or {}
     if status == "finished":
-        line = _award(bot, chat_id, user_id, state.get("name", ""),
-                      result.get("reward", codebreaker.REWARD),
-                      codebreaker.GAME, result.get("reference"), logger)
-        if line:
-            body = f"{body}\n\n{line}"
-            parts = list(parts) + [line]
-    edit = _editor(bot, chat_id, state.get("message_id"))
-    await edit(body, parts)
+        paid, balance = _award(bot, chat_id, user_id, state.get("name", ""),
+                               result.get("reward", codebreaker.REWARD),
+                               codebreaker.GAME, result.get("reference"),
+                               logger)
+        if paid:
+            body, spec = _with_balance(body, spec, balance)
+    edit = _editor(bot, chat_id, state.get("message_id"), logger)
+    await edit(body, spec)
     if status in ("correct", "hint"):
         live = codebreaker.current(chat_id, user_id)
         if live is not None:
-            _schedule_expiry(codebreaker, live, edit,
-                             codebreaker.frame_timeout)
+            _arm_timeout(codebreaker, live, edit, logger)
     log(logger, f"CODEBREAKER ANSWER chat_id={chat_id} user_id={user_id} "
                 f"status={status}")
     return True
 
 
-async def _finish_heartino(bot, event, chat_id, user_id, text, logger):
+async def _heartino_answer(bot, event, chat_id, user_id, text, logger):
     async with heartino.STORE.lock(chat_id, user_id):
         result = heartino.answer(chat_id, user_id, text)
     status = result.get("status")
     if status == "none":
         return False
-    body, parts = result["text"], result["parts"]
+    body, spec = result["text"], result["parts"]
     state = result.get("state") or {}
     if status == "won":
-        line = _award(bot, chat_id, user_id, state.get("name", ""),
-                      result.get("reward", heartino.REWARD),
-                      heartino.GAME, result.get("reference"), logger)
-        if line:
-            body = f"{body}\n\n{line}"
-            parts = list(parts) + [line]
-    edit = _editor(bot, chat_id, state.get("message_id"))
-    await edit(body, parts)
+        paid, balance = _award(bot, chat_id, user_id, state.get("name", ""),
+                               result.get("reward", heartino.REWARD),
+                               heartino.GAME, result.get("reference"),
+                               logger)
+        if paid:
+            body, spec = _with_balance(body, spec, balance)
+    edit = _editor(bot, chat_id, state.get("message_id"), logger)
+    await edit(body, spec)
     if status in ("correct", "wrong"):
         live = heartino.current(chat_id, user_id)
         if live is not None:
-            _schedule_expiry(heartino, live, edit, heartino.frame_timeout)
+            _arm_timeout(heartino, live, edit, logger)
     log(logger, f"HEARTINO ANSWER chat_id={chat_id} user_id={user_id} "
                 f"status={status} hearts={result.get('hearts')}")
     return True
@@ -296,9 +399,9 @@ async def _finish_heartino(bot, event, chat_id, user_id, text, logger):
 
 #: ترتیبِ بررسی: هر کاربر در هر چت فقط یک بازیِ فعال از این سه دارد.
 _ANSWERS = (
-    (mind_reader, _finish_mind_reader),
-    (codebreaker, _finish_codebreaker),
-    (heartino, _finish_heartino),
+    (mind_reader, _mind_reader_answer),
+    (codebreaker, _codebreaker_answer),
+    (heartino, _heartino_answer),
 )
 
 
@@ -311,11 +414,11 @@ async def handle_message(bot, event, chat_id, user_id, sender, text,
         try:
             if not module.has_active(chat_id, user_id):
                 continue
-        except Exception:
+        except Exception:                             # noqa: BLE001
             continue
         try:
             return await handler(bot, event, chat_id, user_id, text, logger)
-        except Exception as error:
+        except Exception as error:                    # noqa: BLE001
             log_error(logger, f"EDITED GAME ANSWER FAILED game={module.GAME} "
                               f"chat_id={chat_id} user_id={user_id} "
                               f"error={error!r}")
@@ -331,7 +434,7 @@ def answers_for(chat_id, user_id):
         try:
             if module.has_active(chat_id, user_id):
                 return True
-        except Exception:
+        except Exception:                             # noqa: BLE001
             continue
     return False
 
@@ -343,7 +446,7 @@ def active_count(chat_id):
         try:
             if module.is_active(chat_id):
                 total += 1
-        except Exception:
+        except Exception:                             # noqa: BLE001
             continue
     return total
 
@@ -352,5 +455,5 @@ def reset_all(chat_id=None):
     for module in MODULES:
         try:
             module.reset_all(chat_id)
-        except Exception:
+        except Exception:                             # noqa: BLE001
             pass

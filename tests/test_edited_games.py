@@ -218,9 +218,11 @@ def test_codebreaker_has_three_stages_object_name_secret(tmp_path):
     state = codebreaker.start(-2001, 21, "آرش")
     kinds = [stage["kind"] for stage in state["stages"]]
     assert kinds == ["object", "name", "secret"]
-    for stage in state["stages"]:
-        assert stage["scrambled"] != stage["answer"]
-        assert sorted(stage["scrambled"]) == sorted(stage["answer"])
+    for index, stage in enumerate(state["stages"]):
+        # استخر = حروفِ پاسخ + حروفِ اضافه (پاسخ باید بین‌شان باشد).
+        assert all(ch in stage["pool"] for ch in stage["answer"])
+        assert len(stage["pool"]) == codebreaker.POOL_SIZES[index]
+        assert " ".join(stage["pool"]) != stage["answer"]
 
 
 def test_codebreaker_stage_two_opens_only_after_stage_one(tmp_path):
@@ -232,7 +234,8 @@ def test_codebreaker_stage_two_opens_only_after_stage_one(tmp_path):
     wrong = codebreaker.answer(chat_id, user_id, "چیزی که نیست")
     assert wrong["status"] == "hint"
     assert wrong["stage"] == 0
-    assert "راهنما" in wrong["text"]
+    assert "اشتباه" in wrong["text"]
+    assert "تلاش دیگه مونده" in wrong["text"]
 
     opened = codebreaker.answer(chat_id, user_id, first_answer)
     assert opened["status"] == "correct"
@@ -252,7 +255,8 @@ def test_codebreaker_three_correct_answers_pay_once(tmp_path):
     final = codebreaker.answer(chat_id, user_id, answers[2])
     assert final["status"] == "finished"
     assert final["reward"] == 10
-    assert "تبریک" in final["text"]
+    assert "برنده شدی و رمز هارو با موفقیت شکستی" in final["text"]
+    assert "جایزه : 10 سکه برنز" in final["text"]
     assert codebreaker.answer(chat_id, user_id, answers[2])["status"] == "none"
 
 
@@ -323,7 +327,7 @@ def test_heartino_four_wrong_answers_lose_the_game(tmp_path):
     lost = heartino.answer(chat_id, user_id, "پاسخ غلط")
     assert lost["status"] == "lost"
     assert lost["reward"] == 0
-    assert "قلب‌ها تمام شد" in lost["text"]
+    assert "قلب هات تموم شد" in lost["text"]
     assert state["questions"][0]["answer"] in lost["text"]
     assert heartino.has_active(chat_id, user_id) is False
 
@@ -365,5 +369,165 @@ def test_heartino_announces_a_new_cycle_when_the_bank_is_used_up(tmp_path):
     state = heartino.start(chat_id, user_id, "زهرا")
     assert state["new_cycle"] is True
     text, _parts = heartino.frame_question(state, note=heartino.CYCLE_NOTICE)
-    assert "دورِ تازه" in text
+    assert "دور تازه" in text
     assert progress.cycles[(chat_id, user_id, heartino.GAME)] == 1
+
+
+# ---------------------------------------------------------------------------
+# قالب: نقل‌قول + Bold (عیناً مثلِ اسکرین‌شاتِ کارفرما)
+# ---------------------------------------------------------------------------
+def _entity_spans(text, spec):
+    """(نوع، متنِ پوشش‌داده‌شده) برای هر entity، با تبدیلِ درستِ UTF-16."""
+    from modules.fox_games.edited_games_core import entities_for
+
+    positions, cursor = [], 0
+    for ch in text:
+        positions.append(cursor)
+        cursor += len(ch.encode("utf-16-le")) // 2
+    positions.append(cursor)
+
+    def to_cp(value):
+        return positions.index(value) if value in positions else None
+
+    spans = []
+    for entity in entities_for(text, spec):
+        start = to_cp(entity.offset)
+        end = to_cp(entity.offset + entity.length)
+        spans.append((type(entity).__name__, text[start:end]))
+    return spans
+
+
+def test_heartino_card_puts_hearts_in_a_real_quote_block(tmp_path):
+    _isolate_all(tmp_path)
+    _fake_progress()
+    state = heartino.start(-6001, 61, "مینا")
+    text, spec = heartino.frame_question(state)
+    spans = _entity_spans(text, spec)
+
+    assert ("MessageEntityBlockquote", "❤️❤️❤️❤️") in spans
+    assert text.split("\n")[:2] == [
+        "❤️❤️❤️❤️", heartino.INTRO]
+    assert "🕐 سوال 1/5" in text
+    assert f"🕐 مهلت {heartino.QUESTION_SECONDS} ثانیه" in text
+    # همهٔ سطرها Bold هستند.
+    bold = {span for kind, span in spans if kind == "MessageEntityBold"}
+    for line in text.split("\n"):
+        assert line in bold
+
+
+def test_codebreaker_letters_are_in_a_quote_block_with_extra_letters(tmp_path):
+    _isolate_all(tmp_path)
+    state = codebreaker.start(-6002, 62, "بابک")
+    text, spec = codebreaker.frame_stage(state)
+    spans = _entity_spans(text, spec)
+
+    stage = state["stages"][0]
+    letters = " ".join(stage["pool"])
+    assert ("MessageEntityBlockquote", letters) in spans
+    assert text.split("\n")[1] == letters
+    # حرف‌های اضافه ⇒ استخر بزرگ‌تر از خودِ پاسخ (نه یک آناگرامِ ساده).
+    assert len(stage["pool"]) > len(stage["answer"])
+    assert "بین حروف پیداش کن" in text
+    assert f"🕐 مهلت {codebreaker.STAGE_SECONDS[0]} ثانیه" in text
+
+
+def test_mind_reader_has_no_username_and_shows_numbers_in_quotes(tmp_path):
+    _isolate_all(tmp_path)
+    state = mind_reader.start(-6003, 63, "کاوه", mode="numbers", count=3)
+    text, spec = mind_reader.frame_ready(state)
+    assert text == "⏳ آماده باش…"
+    text, spec = mind_reader.frame_item(state, 0)
+    spans = _entity_spans(text, spec)
+    assert ("MessageEntityBlockquote", text.split("\n")[0]) in spans
+    assert "@" not in text
+
+
+# ---------------------------------------------------------------------------
+# مهلت‌ها (همان پیام، بدونِ پیامِ تازه)
+# ---------------------------------------------------------------------------
+def test_codebreaker_timeout_closes_the_run_and_shows_the_code(tmp_path):
+    _isolate_all(tmp_path)
+    chat_id, user_id = -6004, 64
+    state = codebreaker.start(chat_id, user_id, "سیاوش")
+    result = codebreaker.timeout(chat_id, user_id)
+
+    assert result["status"] == "timeout"
+    assert "مهلت این لایه تموم شد" in result["text"]
+    assert state["stages"][0]["answer"] in result["text"]
+    assert result.get("reward", 0) == 0
+    assert codebreaker.has_active(chat_id, user_id) is False
+
+
+def test_heartino_timeout_costs_a_heart_and_opens_the_next_question(tmp_path):
+    _isolate_all(tmp_path)
+    _fake_progress()
+    chat_id, user_id = -6005, 65
+    state = heartino.start(chat_id, user_id, "پریسا")
+    result = heartino.timeout(chat_id, user_id)
+
+    assert result["status"] == "timeout"
+    assert result["hearts"] == heartino.HEARTS - 1
+    assert result["index"] == 1
+    assert "🕐 سوال 2/5" in result["text"]
+    assert "❤️❤️❤️🖤" in result["text"]
+    assert state["questions"][0]["correct"] is False
+
+
+def test_heartino_four_timeouts_end_the_run_without_prize(tmp_path):
+    _isolate_all(tmp_path)
+    _fake_progress()
+    chat_id, user_id = -6006, 66
+    heartino.start(chat_id, user_id, "سمیرا")
+    last = None
+    for _ in range(heartino.HEARTS):
+        last = heartino.timeout(chat_id, user_id)
+    assert last["status"] == "lost"
+    assert last.get("reward", 0) == 0
+    assert "🖤🖤🖤🖤" in last["text"]
+    assert heartino.has_active(chat_id, user_id) is False
+
+
+def test_router_timeout_edits_the_same_message(tmp_path):
+    """تایمرِ مهلت هم همان پیام را ویرایش می‌کند، نه پیامِ تازه."""
+    from handlers import edited_games_router as router
+
+    _isolate_all(tmp_path)
+    bot, event = FakeBotForRouter(), FakeEventForRouter("رمزنگار", user_id=67)
+    chat_id, user_id = -6007, 67
+
+    async def scenario():
+        await router.start_codebreaker(bot, event, chat_id, user_id,
+                                       FakeSenderForRouter(user_id))
+        message_id = bot.client.sent[0][1]
+        state = codebreaker.current(chat_id, user_id)
+        state["expires_at"] = state["deadline"] = 0.0
+        codebreaker.STORE.put(state)
+        edit = router._editor(bot, chat_id, message_id)
+        router._arm_timeout(codebreaker, state, edit)
+        task = codebreaker.STORE.task_for(
+            codebreaker.STORE.key(chat_id, user_id))
+        if task is not None:
+            await task
+        return message_id
+
+    message_id = asyncio.run(scenario())
+    assert len(bot.client.sent) == 1
+    assert {row[0] for row in bot.client.edits} == {message_id}
+    assert "مهلت این لایه تموم شد" in bot.client.edits[-1][1]
+    assert codebreaker.has_active(chat_id, user_id) is False
+
+
+# نام‌های کمکی تا این فایل به فایلِ روتر وابسته نباشد.
+def FakeBotForRouter():
+    from tests.test_edited_games_router import FakeBot
+    return FakeBot()
+
+
+def FakeEventForRouter(*args, **kwargs):
+    from tests.test_edited_games_router import FakeEvent
+    return FakeEvent(*args, **kwargs)
+
+
+def FakeSenderForRouter(*args, **kwargs):
+    from tests.test_edited_games_router import FakeSender
+    return FakeSender(*args, **kwargs)

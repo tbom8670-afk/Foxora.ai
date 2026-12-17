@@ -30,7 +30,7 @@ from .edited_games_bank import NUMBER_SETS, WORD_SETS
 from .edited_games_core import (
     EditedSessionStore,
     answer_key,
-    bold_every_line,
+    card,
     fa,
     split_numbers,
     to_ascii_digits,
@@ -235,47 +235,29 @@ def current(chat_id, user_id):
 # ---------------------------------------------------------------------------
 # نمایش
 # ---------------------------------------------------------------------------
-def _header(state):
-    lines = [TITLE]
-    if state.get("name"):
-        lines.append(f"👤 {state['name']}")
-    return lines
-
-
 def frame_ready(state):
-    lines = _header(state)
-    lines.append("")
-    lines.append("⏳ آماده باش…")
-    text = "\n".join(lines)
-    return text, list(bold_every_line(text))
+    """«آماده باش» داخلِ نقل‌قول — همان پیامی که بعداً ویرایش می‌شود."""
+    return card("⏳ آماده باش…", quotes=("⏳ آماده باش…",))
 
 
 def frame_item(state, index):
+    """یک عدد/کلمه داخلِ نقل‌قول + شمارندهٔ آن (همه با ویرایشِ همان پیام)."""
     items = state["items"]
-    total = len(items)
-    lines = _header(state)
-    lines.append("")
-    label = "🔢" if state["mode"] == "numbers" else "🔤"
-    lines.append(f"{label} {fa(index + 1)} از {fa(total)}")
-    lines.append("")
     value = items[index]
-    lines.append(fa(value) if state["mode"] == "numbers" else value)
-    text = "\n".join(lines)
-    parts = [line for line in text.split("\n") if line.strip()]
-    return text, parts
+    shown = fa(value) if state["mode"] == "numbers" else value
+    counter = f"🕐 {fa(index + 1)} از {fa(len(items))}"
+    text = f"{shown}\n{counter}"
+    return card(text, quotes=(shown,))
 
 
 def frame_prompt(state):
-    lines = _header(state)
-    lines.append("")
     if state["mode"] == "numbers":
-        lines.append("📝 چه اعدادی مشاهده کردی؟ به همان ترتیب وارد کن.")
+        question = "چه اعدادی مشاهده کردی؟ به همان ترتیب وارد کن."
     else:
-        lines.append("📝 چه کلماتی مشاهده کردی؟ به همان ترتیب وارد کن.")
-    lines.append(f"🔢 تعداد: {fa(len(state['items']))} — ⏳ "
-                 f"{fa(ANSWER_SECONDS)} ثانیه")
-    text = "\n".join(lines)
-    return text, bold_every_line(text)
+        question = "چه کلماتی مشاهده کردی؟ به همان ترتیب وارد کن."
+    clock = f"🕐 مهلت {fa(ANSWER_SECONDS)} ثانیه"
+    text = f"{question}\n{clock}"
+    return card(text)
 
 
 def correct_answer(state):
@@ -321,8 +303,8 @@ def schedule_timeout(state, edit):
     key = STORE.key(chat_id, user_id)
 
     async def _wait():
-        await asyncio.sleep(float(state.get("expires_at", 0)) - time.time() + 0.2)
-        live = STORE.get(chat_id, user_id)
+        await asyncio.sleep(max(0.2, float(state.get("expires_at", 0)) - time.time() + 0.2))
+        live = STORE.peek(chat_id, user_id)
         if live is None or live.get("run_id") != state["run_id"]:
             return
         STORE.take(chat_id, user_id)
@@ -348,19 +330,14 @@ def stale_display(state):
 
 
 def cancelled_message(state):
-    lines = [TITLE, "", "♻️ نمایشِ این دور نیمه‌کاره ماند (ری‌استارت ربات).",
-             "🔁 دوباره «ذهن خوان» را بفرست."]
-    text = "\n".join(lines)
-    return text, bold_every_line(text)
+    text = ("♻️ نمایشِ این دور نیمه‌کاره ماند (ری‌استارت ربات).\n"
+            "🔁 دوباره «ذهن خوان» رو بفرست.")
+    return card(text)
 
 
 def timeout_message(state):
-    lines = _header(state)
-    lines.append("")
-    lines.append(TIMEOUT_TEXT)
-    lines.append(f"✅ پاسخِ درست: {correct_answer(state)}")
-    text = "\n".join(lines)
-    return text, bold_every_line(text)
+    text = f"{TIMEOUT_TEXT}\n✅ پاسخِ درست: {correct_answer(state)}"
+    return card(text)
 
 
 # ---------------------------------------------------------------------------
@@ -396,27 +373,23 @@ def check(chat_id, user_id, text):
     state = STORE.take(chat_id, user_id) or state
     state["answered"] = True
 
-    lines = _header(state)
-    lines.append("")
     if ok:
-        lines.append("🎉 آفرین! همه را درست به یاد آوردی.")
+        body = f"🎉 آفرین! همه رو درست به یاد آوردی.\n✅ پاسخ: {correct_answer(state)}"
     else:
-        lines.append(f"❌ {WRONG}")
-        lines.append(f"✅ پاسخِ درست: {correct_answer(state)}")
-    body = "\n".join(lines)
+        body = f"❌ {WRONG}\n✅ پاسخِ درست: {correct_answer(state)}"
+    body, spec = card(body)
     return {
         "status": "correct" if ok else "wrong",
         "state": state,
         "text": body,
-        "parts": list(bold_every_line(body)),
+        "parts": spec,
         "reward": REWARD if ok else 0,
         "reference": f"{GAME}:{chat_id}:{user_id}:{state.get('run_id')}",
     }
 
 
 def already_message():
-    text = "\n".join([TITLE, "", ALREADY])
-    return text, bold_every_line(text)
+    return card(ALREADY)
 
 
 def reset_all(chat_id=None):
