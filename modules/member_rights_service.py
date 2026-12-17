@@ -169,8 +169,34 @@ async def read_participant(bot, channel_peer, user_peer, *, logger=None):
             )
 
     wanted = peers.user_identifier(user_peer)
+    if wanted is None:
+        return None
+
+    # ۲) فهرستِ کاربرانِ محدودشده: کاربرِ restricted در سروش/تلگرام با
+    #    ChannelParticipantBanned و همین `banned_rights` این‌جا حاضر است.
+    banned_filter = getattr(types, "ChannelParticipantsBanned", None)
+    if banned_filter is not None:
+        try:
+            result = await call(
+                lambda: bot.client(functions.channels.GetParticipantsRequest(
+                    channel=channel_peer, filter=banned_filter(q=""),
+                    offset=0, limit=200, hash=0)),
+                logger=logger, what="MEMBER_RIGHTS GET_PARTICIPANTS_BANNED",
+            )
+            for member in (getattr(result, "participants", None) or ()):
+                if peers.user_identifier(getattr(member, "peer", None)) == wanted \
+                        or peers.user_identifier(member) == wanted:
+                    return member
+        except Exception as error:  # noqa: BLE001
+            if logger is not None:
+                logger.log_info(
+                    "MEMBER RIGHTS banned-list read failed "
+                    f"error={type(error).__name__} detail={error}"
+                )
+
+    # ۳) فهرستِ عمومیِ اعضا
     lister = getattr(getattr(bot, "client", None), "get_participants", None)
-    if wanted is not None and callable(lister):
+    if callable(lister):
         try:
             members = await lister(channel_peer, limit=200)
             for member in members:
@@ -293,6 +319,20 @@ async def inspect(bot, chat_id, target, *, username=None, logger=None) -> Member
 
     own_allowed = texts.allowed_from_rights(rights)
     group_allowed = texts.allowed_from_rights(group_rights)
+
+    if logger is not None:
+        banned = [flag for flag in BANNED_RIGHT_FLAGS
+                  if bool(getattr(rights, flag, False))] if rights is not None else []
+        group_banned = [flag for flag in BANNED_RIGHT_FLAGS
+                        if bool(getattr(group_rights, flag, False))] \
+            if group_rights is not None else []
+        logger.log_info(
+            "MEMBER RIGHTS state "
+            f"chat={chat_id} user={user_id} role={role_of(participant)} "
+            f"participant={type(participant).__name__} "
+            f"user_banned={'|'.join(banned) or '-'} "
+            f"group_banned={'|'.join(group_banned) or '-'}"
+        )
 
     return MemberState(
         user_id=int(user_id),

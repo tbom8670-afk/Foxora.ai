@@ -289,14 +289,45 @@ def test_send_messages_writes_both_flags():
     assert getattr(rights, "send_plain") is True
 
 
-def test_media_counter_reflects_restrictions():
+def test_media_toggle_refreshes_the_media_list():
+    """بعد از تغییرِ یک رسانه، همان فهرستِ رسانه با وضعیتِ تازه می‌آید."""
     client = FakeClient([User(TARGET_ID)])
     bot, event = Bot(client), Event()
     _send(bot, event, "اختیارات @osine")
     _send(bot, event, "عکس ها خاموش")
-    panel = event.texts[-1]
-    row = next(line for line in panel.split("\n") if line.startswith("ارسال رسانه."))
+    refreshed = event.texts[-1]
+    assert refreshed.split("\n")[0] == "رسانه ها"
+    photo_row = next(line for line in refreshed.split("\n")
+                     if line.startswith("عکس ها"))
+    assert photo_row.strip().endswith(f"{texts.MARK_OFF} خاموش")
+
+
+def test_media_counter_in_user_panel_reflects_restrictions():
+    client = FakeClient([User(TARGET_ID)])
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    _send(bot, event, "عکس ها خاموش")
+    _send(bot, event, "اختیارات @osine")          # پنل ۵ ردیفیِ تازه
+    row = next(line for line in event.texts[-1].split("\n")
+               if line.startswith("ارسال رسانه."))
     assert "۷/۸" in row
+
+
+def test_media_list_shows_manual_user_restriction():
+    """ادمین دستی «ارسال لینک» را برای کاربر بسته — فهرست هم خاموش نشان دهد."""
+    own = ChatBannedRights(until_date=None, embed_links=True)
+    client = FakeClient([User(TARGET_ID)], rights={TARGET_ID: own})
+    bot, event = Bot(client), Event()
+    _send(bot, event, "اختیارات @osine")
+    _send(bot, event, "ارسال رسانه")
+    media = event.texts[-1]
+    assert media.split("\n")[0] == "رسانه ها"
+    link_row = next(line for line in media.split("\n")
+                    if line.startswith("ارسال لینک"))
+    assert link_row.strip().endswith(f"{texts.MARK_OFF} خاموش")
+    photo_row = next(line for line in media.split("\n")
+                     if line.startswith("عکس ها"))
+    assert photo_row.strip().endswith(f"{texts.MARK_ON} روشن")
 
 
 # ---------------------------------------------------------------------------

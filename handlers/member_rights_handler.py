@@ -346,7 +346,10 @@ async def _apply_row(bot, event, chat_id, flow, row, state_on, *, actor_id,
 
     await _emit(event, texts.toggle_result(label, state_on), logger=logger)
     refreshed = result.get("state") or state
-    await _emit(event, build_user_panel(refreshed, applied), logger=logger)
+    if scope == "group":
+        await _emit(event, texts.media_panel(applied), logger=logger)
+    else:
+        await _emit(event, build_user_panel(refreshed, applied), logger=logger)
     _set_flow(chat_id, actor_id, target=refreshed.peer,
               target_id=refreshed.user_id, name=refreshed.name,
               until=flow.get("until"))
@@ -361,7 +364,7 @@ async def _handle_flow_message(bot, event, chat_id, user_id, normalized, flow,
 
     if normalized in {"رسانه ها", "رسانهها", "رسانه"}:
         state = await service.inspect(bot, chat_id, flow["target"], logger=logger)
-        await _emit(event, texts.media_panel(state.group_allowed), logger=logger)
+        await _emit(event, texts.media_panel(state.allowed), logger=logger)
         return True
 
     if row is None:
@@ -374,7 +377,9 @@ async def _handle_flow_message(bot, event, chat_id, user_id, normalized, flow,
         # «ارسال رسانه» و ردیف‌های رسانه‌ای: به‌جای پرسشِ روشن/خاموش، فهرستِ
         # رسانه‌ها (قالب ۱) نشان داده می‌شود تا خودِ آیتم انتخاب شود.
         if scope == "group" or label == texts.USER_MEDIA_LABEL:
-            await _emit(event, texts.media_panel(state.group_allowed), logger=logger)
+            # وضعیتِ مؤثرِ همین کاربر (گروه ∧ محدودیتِ فردی) — نه فقط گروه؛
+            # وگرنه محدودیتی که ادمین دستی روی کاربر گذاشته دیده نمی‌شود.
+            await _emit(event, texts.media_panel(state.allowed), logger=logger)
             return True
         if _group_locked(state, flags):
             await _emit_locked(event, label, logger=logger)
