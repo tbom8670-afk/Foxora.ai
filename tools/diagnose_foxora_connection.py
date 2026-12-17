@@ -140,7 +140,10 @@ def main(argv=None):
         from splusthon import SoroushClient
         from modules import connection_guard
         def factory():
-            kwargs = {"flood_sleep_threshold": 0}
+            from modules.direct_ip_ws import DirectIPWebSocket
+
+            kwargs = {"flood_sleep_threshold": 0,
+                      "connection": DirectIPWebSocket}
             session = StringSession(session_value)
             if values.get("API_ID") and values.get("API_HASH"):
                 client = SoroushClient(session, int(values["API_ID"]), values["API_HASH"], **kwargs)

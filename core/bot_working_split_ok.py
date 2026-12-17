@@ -859,14 +859,20 @@ class SoroushAntiSpamBot:
         # turns it into an immediate exception handled by our own backoff
         # layer (modules/rpc_resilience.py).
         flood_threshold = self._rpc_policy().flood_sleep_threshold_s
+        # اتصال مستقیم به IP سروش‌پلاس (SPLUS_DIRECT_IP) با حفظ کاملِ
+        # SNI/گواهی/Host/Origin — جزئیات: modules/direct_ip_ws.py
+        from modules.direct_ip_ws import DirectIPWebSocket
+
         if api_id and api_hash:
             client = SoroushClient(
                 session, api_id, api_hash,
                 flood_sleep_threshold=flood_threshold,
+                connection=DirectIPWebSocket,
             )
         else:
             client = SoroushClient(
                 session, flood_sleep_threshold=flood_threshold,
+                connection=DirectIPWebSocket,
             )
         try:
             client.flood_sleep_threshold = flood_threshold

@@ -1,5 +1,6 @@
 {
     "bot_mode": "userbot",
+    "direct_ip_enabled": true,
     "session_string": "",
     "api_id": null,
     "api_hash": null,

@@ -119,6 +119,27 @@ docs/FOXORA_PRESERVED_FEATURES.md   نگاشت دقیق قابلیت‌های ح
 
 نگاشت کامل: [`docs/FOXORA_PRESERVED_FEATURES.md`](docs/FOXORA_PRESERVED_FEATURES.md)
 
+## ⚡ اتصال مستقیم به IP سرور سروش (کاهش تأخیر)
+
+اتصال WebSocket از `im-server.splus.ir:443/apiws` به‌صورت مستقیم به
+`185.60.137.29:443` می‌رود، بدونِ آنکه **SNI**، **اعتبارسنجی گواهی SSL**،
+هدر **Host** و هدر **Origin** تغییری کنند (جزئیات در:
+`modules/direct_ip_ws.py`).
+
+* خاموش/روشن: `SPLUS_DIRECT_IP=0|1` در `.env` یا کلید `direct_ip_enabled`
+  در `config/config.json` (پیش‌فرض: روشن)
+* IP دلخواه: `SPLUS_DIRECT_IP_ADDR` (پیش‌فرض `185.60.137.29`)
+* اگر اتصالِ IP ناموفق شود، برنامه **خودکار به دامنهٔ اصلی برمی‌گردد** و
+  بعد از `SPLUS_DIRECT_IP_RETRY_S` ثانیه (پیش‌فرض ۳۰۰) دوباره IP را امتحان
+  می‌کند.
+* فقط میزبانِ connection server پین می‌شود؛ media/CDN DC هرگز.
+* سشن، توکن‌ها، پروتکل، مسیر و منطق دستور‌ها دست‌نخورده‌اند.
+
+```bash
+python3 tests/test_direct_ip_ws.py        # ۸۰ بررسی (TLS/WS/fallback/پیام)
+python3 tools/test_direct_ip_live.py      # تست زنده (نیاز به سشن و شبکه)
+```
+
 ## تست
 
 ```bash

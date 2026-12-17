@@ -399,10 +399,13 @@ async def deliver_with_fresh_client(
     api_id = os.environ.get("API_ID") or config.get("api_id")
     api_hash = os.environ.get("API_HASH") or config.get("api_hash")
     session = StringSession(session_string)
+    from modules.direct_ip_ws import DirectIPWebSocket
+
     client = (
-        SoroushClient(session, api_id, api_hash)
+        SoroushClient(session, api_id, api_hash,
+                      connection=DirectIPWebSocket)
         if api_id and api_hash
-        else SoroushClient(session)
+        else SoroushClient(session, connection=DirectIPWebSocket)
     )
     await asyncio.wait_for(client.connect(), timeout=60.0)
     try:
