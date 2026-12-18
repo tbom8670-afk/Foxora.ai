@@ -34,10 +34,10 @@ def is_support_group_owner(chat_id, user) -> bool:
 
 
 def can_assign_registered_owner(actor, target=None) -> bool:
-    """Keep the stored group owner immutable through support-facing flows.
+    """Whether the fixed support ID may use the group-scoped «ثبت مالک» command.
 
-    Retains the old two-argument helper signature for callers/tests, but
-    support cannot assign *any* registered owner. Only the global owner path
-    may change groups.json owner_id.
+    The caller must still verify that this is a group chat and use the global
+    owner check for the global-owner path. This permission does not authorize
+    «لغو مالک» or an ownership transfer.
     """
-    return not is_support(actor)
+    return is_support(actor)

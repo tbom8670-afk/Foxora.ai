@@ -3779,10 +3779,13 @@ async def handle_fast_owner_command(bot, event, text=None):
         return await finish(True)
 
     if text == "ثبت مالک":
-        if not owner:
-            message = ("❌ شناسهٔ مالک ثبت‌شده فقط توسط مالک سراسری تغییر می‌کند"
-                       if support else "❌ فقط مالک اصلی ربات اجازه ثبت مالک گروه را دارد")
-            await event.reply(message)
+        can_register_group_owner = (
+            owner or (support and support_access.can_assign_registered_owner(user_id))
+        )
+        if not can_register_group_owner:
+            await event.reply(
+                "❌ فقط مالک سراسری یا پشتیبان گروه اجازه ثبت مالک گروه را دارد"
+            )
             return await finish(True)
         if not getattr(event, "reply_to", None):
             await event.reply(
@@ -10644,8 +10647,17 @@ async def handle_new_message(bot, event):
 
         if clean_text == "ثبت مالک":
             _log_command_route(bot, clean_text, "ثبت مالک", "group_owner.set")
-            if not is_global_owner(getattr(sender, "id", None)):
-                await event.reply("❌ فقط مالک اصلی ربات اجازه ثبت مالک گروه را دارد")
+            _owner_actor_id = getattr(sender, "id", None)
+            from modules import support_access
+            _support_can_register = (
+                not getattr(event, "is_private", False)
+                and support_access.is_support_group_owner(chat_id, _owner_actor_id)
+                and support_access.can_assign_registered_owner(_owner_actor_id)
+            )
+            if not (is_global_owner(_owner_actor_id) or _support_can_register):
+                await event.reply(
+                    "❌ فقط مالک سراسری یا پشتیبان گروه اجازه ثبت مالک گروه را دارد"
+                )
                 return
 
             if not event.reply_to:

@@ -72,7 +72,7 @@ def test_report_decision_accepts_support_but_keeps_report_owner():
     assert result["decided_by"] == str(SUPPORT)
 
 
-def test_support_cannot_transfer_or_reassign_the_stored_group_owner():
+def test_support_can_register_directly_but_transfer_command_stays_restricted():
     from modules import owner_transfer
 
     changed = []
@@ -84,7 +84,7 @@ def test_support_cannot_transfer_or_reassign_the_stored_group_owner():
         ok, reason = owner_transfer._commit_transfer(CHAT, SUPPORT, STRANGER)
     assert (ok, reason) == (False, "support_cannot_change_owner")
     assert changed == []
-    assert not support_access.can_assign_registered_owner(SUPPORT, STRANGER)
+    assert support_access.can_assign_registered_owner(SUPPORT, STRANGER)
 
 
 def test_non_support_user_does_not_get_the_virtual_owner_role():
@@ -97,7 +97,7 @@ if __name__ == "__main__":
     for test in (
         test_support_has_group_owner_authority_without_changing_owner_identity,
         test_report_decision_accepts_support_but_keeps_report_owner,
-        test_support_cannot_transfer_or_reassign_the_stored_group_owner,
+        test_support_can_register_directly_but_transfer_command_stays_restricted,
         test_non_support_user_does_not_get_the_virtual_owner_role,
     ):
         test()

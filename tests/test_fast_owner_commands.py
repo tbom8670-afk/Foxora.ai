@@ -346,14 +346,14 @@ def test_support_identity_is_numeric_and_group_scoped():
           support_access.is_support_group_owner(CHAT, support_id))
     check("support identity alone is not a private/global owner",
           not support_access.is_support_group_owner(None, support_id))
-    check("support cannot assign any stored group owner",
-          not support_access.can_assign_registered_owner(support_id, 424242))
-    check("non-support actor keeps existing owner-change path",
-          support_access.can_assign_registered_owner(424242, 515151))
+    check("support may invoke group owner registration",
+          support_access.can_assign_registered_owner(support_id, 424242))
+    check("helper does not grant support registration to strangers",
+          not support_access.can_assign_registered_owner(424242, 515151))
 
 
 def test_support_group_setup_commands():
-    print("\n### دسترسی گروهی پشتیبانی، بدون تغییر مالک ثبت‌شده")
+    print("\n### دسترسی گروهی پشتیبانی و ثبت مالک جدید")
     tmp = ROOT / "config" / "_test_fast_owner_groups.json"
     original = _isolate_groups(tmp)
     original_owner_check = handler.is_global_owner
@@ -403,22 +403,23 @@ def test_support_group_setup_commands():
         check("group registration preserves registered owner",
               group_storage.get_group_owner(CHAT) == registered_owner.id)
 
-        replacement_owner = User(4243, name="مالک جایگزین", username="new_owner")
+        replacement_owner = User(4243, name="مالک جدید", username="new_owner")
         owner_bot = _bot(Client(reply_sender=replacement_owner))
         ev = Event("ثبت مالک", support, reply_sender=replacement_owner)
         handled = asyncio.run(handler.handle_fast_owner_command(owner_bot, ev, "ثبت مالک"))
-        check("support cannot replace the registered owner",
-              handled and group_storage.get_group_owner(CHAT) == registered_owner.id
-              and any("فقط توسط مالک سراسری" in item for item in ev.replies))
-        check("support owner-change command does no target lookup",
-              owner_bot.client.get_messages_calls == [])
+        check("support can register another user as group owner",
+              handled and group_storage.get_group_owner(CHAT) == replacement_owner.id
+              and any("ثبت شد" in item for item in ev.replies),
+              f"owner={group_storage.get_group_owner(CHAT)} replies={ev.replies}")
+        check("support registration resolves the replied-to target once",
+              len(owner_bot.client.get_messages_calls) == 1)
 
         ev = Event("غیر فعال", support)
         handled = asyncio.run(handler.handle_fast_owner_command(bot, ev, "غیر فعال"))
         check("support can deactivate the group as group owner",
               handled and not group_storage.is_active(CHAT))
-        check("deactivation preserves registered owner",
-              group_storage.get_group_owner(CHAT) == registered_owner.id)
+        check("deactivation preserves the newly registered owner",
+              group_storage.get_group_owner(CHAT) == replacement_owner.id)
     finally:
         handler.is_global_owner = original_owner_check
         _restore_groups(original)
@@ -443,8 +444,8 @@ def test_non_owner_keeps_same_replies():
         check("group not saved", group_storage.is_active(CHAT) is False)
         ev_owner = Event("ثبت مالک", stranger, reply_sender=User(1))
         asyncio.run(handler.handle_fast_owner_command(bot, ev_owner, "ثبت مالک"))
-        check("ثبت مالک denied",
-              any("فقط مالک اصلی ربات اجازه ثبت مالک گروه را دارد" in item
+        check("ثبت مالک denied for strangers",
+              any("فقط مالک سراسری یا پشتیبان گروه اجازه ثبت مالک گروه را دارد" in item
                   for item in ev_owner.replies), f"-> {ev_owner.replies}")
     finally:
         _restore_groups(original)
