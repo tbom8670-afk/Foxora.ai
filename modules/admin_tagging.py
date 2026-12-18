@@ -15,6 +15,7 @@ from modules.admin_display import entry_fields
 from modules.admin_storage import is_admin, load_admins
 from modules.group_id import normalize_group_id
 from modules.group_storage import get_group_owner, is_active
+from modules import support_access
 from modules.manage_features.peers import group_peer
 from modules.self_admin_shield import is_self_target
 
@@ -87,7 +88,8 @@ def _authorized(chat_id, actor_id, sender):
         return False
     try:
         owner = _positive_id(get_group_owner(chat_id))
-        return (owner == actor_id
+        return (support_access.is_support_group_owner(chat_id, actor_id)
+                or owner == actor_id
                 or is_admin(chat_id, actor_id, getattr(sender, "username", None)))
     except Exception:  # Corrupt/unavailable authority data must not grant access.
         return False
@@ -233,7 +235,8 @@ async def handle(bot, event, chat_id, actor_id, sender, text, *, edited=False):
     if not _authorized(chat_id, actor_id, sender):
         await event.reply("⛔ فقط مالک ثبت‌شده یا ادمین ثبت‌شدهٔ این گروه می‌تواند ادمین‌ها را تگ کند.")
         return True
-    if not is_active(chat_id):
+    if (not is_active(chat_id)
+            and not support_access.is_support_group_owner(chat_id, actor_id)):
         await event.reply("❌ این دستور فقط در گروه فعال قابل استفاده است.")
         return True
     if types is None or functions is None:

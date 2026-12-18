@@ -13,6 +13,7 @@ from modules import admin_storage, runtime_db
 from modules.group_id import normalize_group_id
 from modules.group_storage import get_group_owner
 from modules.owner_check import is_global_owner
+from modules import support_access
 
 CREATE = "ایجاد کال"
 END = "قطع کال"
@@ -162,7 +163,8 @@ def _may_manage_call(chat_id, user_id):
         return False
     if uid <= 0:
         return False
-    if is_global_owner(uid):
+    if (is_global_owner(uid)
+            or support_access.is_support_group_owner(chat_id, uid)):
         return True
     owner = get_group_owner(chat_id)
     if owner is not None and str(owner) == str(uid):

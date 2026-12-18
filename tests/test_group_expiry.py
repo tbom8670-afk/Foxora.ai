@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 import handlers.group_expiry_handler as geh
 import modules.group_expiry as ge
 import modules.owner_check as oc
+from modules.support_access import SUPPORT_USER_ID
 
 PASSED = FAILED = 0
 CHAT = -1001234567890
@@ -327,7 +328,7 @@ def test_expired_message():
 # هندلر
 # ===========================================================================
 def test_owner_only():
-    print("\n### 🔐 فقط مالک اصلی")
+    print("\n### 🔐 مالک سراسری و پشتیبان گروهی")
     use_temp_file()
 
     async def run(uid):
@@ -343,12 +344,25 @@ def test_owner_only():
     check("مالک: ثبت لاگ شد", bot.logger.has("GROUP EXPIRY SET"))
 
     use_temp_file()
+    consumed, event, bot = asyncio.run(run(SUPPORT_USER_ID))
+    check("support: expiry command consumed", consumed is True)
+    check("support: approved expiry command sets record", ge.has_expiry(CHAT))
+    check("support: expiry confirmation sent",
+          event.said("تاریخ انقضای گروه تنظیم شد"))
+    ge.set_expiry(CHAT, "یک هفته",
+                  now=datetime.now(timezone.utc) - timedelta(days=30))
+    check("support bypasses expiry for all group messages/commands",
+          geh.blocks_message(CHAT, User(SUPPORT_USER_ID)) is False)
+    check("ordinary sender remains blocked after expiry",
+          geh.blocks_message(CHAT, User(999998)) is True)
+
+    use_temp_file()
     consumed, event, bot = asyncio.run(run(999999))
     check("غیرمالک: پیام مصرف شد و جلوتر نمی‌رود", consumed is True)
     check("غیرمالک: هیچ پاسخی داده نشد", event.out == [], f"-> {event.out}")
     check("غیرمالک: هیچ رکوردی ثبت نشد", not ge.has_expiry(CHAT))
     check("غیرمالک: رد شدن لاگ شد",
-          bot.logger.has("reason=not_global_owner"))
+          bot.logger.has("reason=not_authorized"))
 
 
 def test_handler_ignores_other_text():
@@ -369,7 +383,13 @@ def test_handler_ignores_other_text():
 
 def test_handler_entities_are_real():
     print("\n### 💬 entity های واقعی splusthon")
-    from splusthon.tl.types import MessageEntityBlockquote, MessageEntityBold
+    try:
+        from splusthon.tl.types import MessageEntityBlockquote, MessageEntityBold
+    except ImportError:
+        # The handler intentionally provides these lightweight classes
+        # when the production SPlusthon dependency is absent in tests.
+        MessageEntityBlockquote = geh.MessageEntityBlockquote
+        MessageEntityBold = geh.MessageEntityBold
     use_temp_file()
 
     async def run():

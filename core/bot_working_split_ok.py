@@ -292,13 +292,35 @@ def _is_group_blocked(chat_id):
     return False
 
 
+def _priority_group_gate_allows(chat_id, sender_id):
+    """Whether the command-priority lane may continue in this group.
+
+    Normally this lane requires an active, unexpired group. The fixed support
+    identity is treated as a virtual group owner, so it may reach the normal
+    dispatcher in inactive groups too; ordinary senders remain stopped here.
+    """
+    if chat_id is None:
+        return False
+    try:
+        group_blocked = _is_group_blocked(chat_id)
+    except Exception:
+        group_blocked = True
+    if not group_blocked:
+        return True
+    try:
+        from modules.support_access import is_support_group_owner
+        return is_support_group_owner(chat_id, sender_id)
+    except Exception:
+        return False
+
+
 def _group_subscription_gate(event):
     """تصمیمِ گیتِ اشتراک برای یک رویدادِ گروه.
 
     خروجی: ``(drop, reason, text, chat_id, sender_id)``.
       - ``drop=True``  → ربات باید هیچ کاری نکند و پیام را دور بریزد.
-      - ``drop=False`` → پیام ادامه می‌یابد (گروه فعال و سالم است، یا دستورِ
-        فعال‌سازی/تمدید از طرفِ مالکِ سراسری است).
+      - ``drop=False`` → پیام ادامه می‌یابد (گروه فعال و سالم است، یا
+        فرستنده مالک سراسری ربات یا پشتیبانِ گروهی با شناسهٔ عددی است).
 
     این تابع هیچ side-effect ندارد (لاگ نمی‌کند) تا کاملاً قابل تست باشد؛
     فراخوان (دیسپچر) لاگ و ``return`` را انجام می‌دهد.
@@ -326,8 +348,18 @@ def _group_subscription_gate(event):
 
     if chat_id is None or not _is_group_blocked(chat_id):
         return False, "", text, chat_id, sender_id
-    if _is_group_renewal_command(text) and is_global_owner(sender_id):
+    global_owner = is_global_owner(sender_id)
+    if _is_group_renewal_command(text) and global_owner:
         return False, "owner_renewal", text, chat_id, sender_id
+    # Support is a virtual owner of each group, so every group message (and
+    # command) continues through the normal dispatcher while inactive/expired.
+    if not global_owner:
+        try:
+            from modules.support_access import is_support_group_owner
+            if is_support_group_owner(chat_id, sender_id):
+                return False, "support_owner", text, chat_id, sender_id
+        except Exception:
+            pass  # Fail closed below if the support identity cannot be checked.
     try:
         from modules import group_expiry as _group_expiry
         reason = "expired" if _group_expiry.is_expired(chat_id) else "not_active"
@@ -2175,7 +2207,7 @@ class SoroushAntiSpamBot:
                     )
                 chat_id = getattr(event, "chat_id", None)
 
-                if chat_id is None or not is_active(chat_id):
+                if not _priority_group_gate_allows(chat_id, sender_id):
                     _log_inactive_gate(self, chat_id, text)
                     if (
                         expiry_command(text) is not None
@@ -3370,9 +3402,8 @@ class SoroushAntiSpamBot:
             # مهلتش تمام شده باشد، ربات باید «هیچ» کاری در آن گروه نکند:
             # نه اخطار، نه حذف پیام، نه moderation، نه پاسخ — حتی یک واکنشِ
             # کوچک. این گیت عمداً پیش از قلابِ حکمِ دادگاه، پیش از ingestِ
-            # ضداسپم و پیش از هر مسیرِ moderation قرار گرفته تا هیچ فعالیتی
-            # از آن عبور نکند. تنها استثنا: دستورِ فعال‌سازی/تمدید/انقضا از
-            # طرفِ مالکِ سراسری که باید برسد تا گروه دوباره روشن شود.
+            # ضداسپم و پیش از هر مسیرِ moderation قرار گرفته است. فقط مالک
+            # سراسری و شناسهٔ پشتیبانیِ گروه می‌توانند از گیت عبور کنند.
             try:
                 if not getattr(event, "is_private", False):
                     _drop, _reason, _gate_text, _gate_chat, _gate_sid = (
@@ -3383,10 +3414,10 @@ class SoroushAntiSpamBot:
                             self, _gate_chat, _gate_text, _reason
                         )
                         return
-                    if _reason == "owner_renewal":
+                    if _reason in {"owner_renewal", "support_owner"}:
                         self.logger.log_info(
-                            "GROUP SUBSCRIPTION GATE — owner renewal command "
-                            f"allowed chat_id={_gate_chat} "
+                            "GROUP SUBSCRIPTION GATE — privileged sender allowed "
+                            f"reason={_reason} chat_id={_gate_chat} "
                             f"sender_id={_gate_sid} text={str(_gate_text)[:30]!r}"
                         )
             except Exception as _subscription_gate_error:

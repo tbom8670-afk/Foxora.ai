@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from splusthon.tl import functions, types
 from modules.admin_storage import is_admin
 from modules.group_storage import get_group_owner, is_active
+from modules import support_access
 from modules.admin_tools import is_global_owner
 from modules.group_id import normalize_group_id
 from modules.manage_features.peers import group_peer
@@ -98,11 +99,18 @@ def authorized(chat_id, user_id, username=None):
             return False
     except (ValueError, TypeError):
         return False
+    if support_access.is_support_group_owner(chat_id, user_id):
+        return True
     owner = get_group_owner(chat_id)
     return ((owner is not None and not isinstance(owner, bool)
              and str(owner) == str(user_id))
             or is_admin(chat_id, user_id, username))
 
+
+
+def _active_for_actor(chat_id, user_id):
+    return (is_active(chat_id)
+            or support_access.is_support_group_owner(chat_id, user_id))
 
 
 def restricted(chat_id, user_id, phrase):
@@ -282,6 +290,8 @@ def protection_reason(bot, chat_id, actor, user, role):
         return 'bot_self'
     if is_global_owner(uid):
         return 'global_owner'
+    if support_access.is_support_group_owner(chat_id, uid):
+        return 'support_group_owner'
     if str(uid) == str(get_group_owner(chat_id)):
         return 'registered_owner'
     if is_admin(chat_id, uid, getattr(user, 'username', None)):
@@ -325,6 +335,7 @@ _REASON_TEXT = {
     'bot_self': 'خود ربات',
     'global_owner': 'مالک سراسری',
     'registered_owner': 'مالک ثبت‌شده',
+    'support_group_owner': 'پشتیبان گروه',
     'registered_admin': 'ادمین ثبت‌شده',
     'vip': 'VIP',
     'role_identity_mismatch': 'عدم تطابق شناسه و نقش',
@@ -350,7 +361,8 @@ async def _job(bot, event, chat_id, actor, username, phrase, limit, control):
             raise ValueError('verified bot identity unavailable')
         def stopped():
             return (control['cancel'] or not authorized(chat_id, actor, username)
-                    or not is_active(chat_id) or restricted(chat_id, actor, phrase)
+                    or not _active_for_actor(chat_id, actor)
+                    or restricted(chat_id, actor, phrase)
                     or time.monotonic() - started >= MAX_JOB_SECONDS)
         peer, members = await snapshot(bot, chat_id, limit, stopped)
         for user, role in members:
@@ -433,7 +445,8 @@ async def _preview_job(bot, event, chat_id, actor, username, phrase, control):
     state = _state(bot)
     def stopped():
         return (control['cancel'] or not authorized(chat_id, actor, username)
-                or not is_active(chat_id) or restricted(chat_id, actor, phrase))
+                or not _active_for_actor(chat_id, actor)
+                or restricted(chat_id, actor, phrase))
     try:
         _peer, members = await snapshot(bot, chat_id, 100, stopped)
         if stopped():
@@ -501,7 +514,7 @@ async def handle(bot, event, chat_id, user_id, sender, text):
         state['flows'].pop(key, None)
         await event.reply(DENIED)
         return True
-    if not is_active(chat_id):
+    if not _active_for_actor(chat_id, user_id):
         state['flows'].pop(key, None)
         await event.reply('❌ گروه فعال نیست؛ عملیات انجام نشد.')
         return True

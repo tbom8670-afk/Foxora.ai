@@ -3684,6 +3684,10 @@ async def handle_fast_owner_command(bot, event, text=None):
         f"user_id={user_id}",
     )
     owner = is_global_owner(user_id)
+    from modules import support_access
+    support = (not getattr(event, "is_private", False)
+               and support_access.is_support_group_owner(chat_id, user_id))
+    group_owner_access = owner or support
     # These five commands bypass handle_new_message in the core fast lane.
     # Install their photo here, before the original reply, in BOTH entry paths.
     # Activation uses send_activation_message's own formatted-media sender.
@@ -3709,11 +3713,11 @@ async def handle_fast_owner_command(bot, event, text=None):
         return True
 
     if text == "فعال":
-        need_title = bool(owner and chat_id is not None and not is_active(chat_id))
+        need_title = bool(group_owner_access and chat_id is not None and not is_active(chat_id))
         _chat, chat_id, title = await _fast_owner_chat(
             event, need_title=need_title
         )
-        if owner and chat_id is not None and not is_active(chat_id):
+        if group_owner_access and chat_id is not None and not is_active(chat_id):
             activate_group(chat_id, title)
             _command_timing_log(
                 bot, f"COMMAND SAVED command={text} chat_id={chat_id}"
@@ -3723,7 +3727,7 @@ async def handle_fast_owner_command(bot, event, text=None):
         return await finish(False)
 
     if text == "غیر فعال":
-        if owner:
+        if group_owner_access:
             _chat, chat_id, title = await _fast_owner_chat(
                 event, need_title=True
             )
@@ -3739,7 +3743,7 @@ async def handle_fast_owner_command(bot, event, text=None):
         return await finish(False)
 
     if text == "فعال سازی":
-        if not owner:
+        if not group_owner_access:
             await event.reply("❌ فقط مالک ربات اجازه این دستور را دارد")
             return await finish(True)
         _chat, chat_id, title = await _fast_owner_chat(event, need_title=True)
@@ -3751,7 +3755,7 @@ async def handle_fast_owner_command(bot, event, text=None):
         return await finish(True)
 
     if text == "ثبت گروه":
-        if not owner:
+        if not group_owner_access:
             await event.reply("❌ فقط مالک ربات اجازه ثبت گروه دارد")
             return await finish(True)
         try:
@@ -3765,7 +3769,7 @@ async def handle_fast_owner_command(bot, event, text=None):
             # مالک اصلی = مالک بومی خودِ گروه (نه فرستندهٔ دستور)؛ بدون
             # username → نام نمایشی. خطوط بدون فاصلهٔ خالی.
             _owner_display = await _group_main_owner_display(
-                bot, _chat, _sender, chat_id=chat_id)
+                bot, _chat, _sender if owner else None, chat_id=chat_id)
             await event.reply(
                 f"↻- گروه\n\u200f「 {title} 」ثبت شد ☑️\n"
                 f"**مالک ربات** : ❨ {_owner_display}❩"
@@ -3776,9 +3780,9 @@ async def handle_fast_owner_command(bot, event, text=None):
 
     if text == "ثبت مالک":
         if not owner:
-            await event.reply(
-                "❌ فقط مالک اصلی ربات اجازه ثبت مالک گروه را دارد"
-            )
+            message = ("❌ شناسهٔ مالک ثبت‌شده فقط توسط مالک سراسری تغییر می‌کند"
+                       if support else "❌ فقط مالک اصلی ربات اجازه ثبت مالک گروه را دارد")
+            await event.reply(message)
             return await finish(True)
         if not getattr(event, "reply_to", None):
             await event.reply(
@@ -4247,7 +4251,9 @@ def _log_command_route(bot, text, matched_command, handler):
 
 
 def _can_manage_group_admins(bot, chat_id, user_id, username):
-    if is_global_owner(user_id):
+    from modules import support_access
+    if (is_global_owner(user_id)
+            or support_access.is_support_group_owner(chat_id, user_id)):
         return True
 
     group_owner_id = get_group_owner(chat_id)
@@ -4312,9 +4318,12 @@ def _has_group_management_permission(bot, chat_id, user_id, username):
     # revocation or ownership change. Keep snapshots below for diagnostics
     # and existing bounded runtime cleanup, not as an authorization source.
 
+    from modules import support_access
     group_owner_id = get_group_owner(chat_id)
     if is_global_owner(user_id):
         result, source = True, "global_owner"
+    elif support_access.is_support_group_owner(chat_id, user_id):
+        result, source = True, "support_group_owner"
     elif group_owner_id is not None and str(user_id) == str(group_owner_id):
         result, source = True, "registered_group_owner"
     elif is_admin(chat_id, user_id, username):
@@ -6911,9 +6920,11 @@ async def handle_new_message(bot, event):
                             chat_id, sender, "تست عضویت کانال"
                         )
                         return
-                    if not is_global_owner(user_id) and str(user_id) != str(
-                        get_group_owner(chat_id)
-                    ):
+                    from modules import support_access
+                    if (not is_global_owner(user_id)
+                            and not support_access.is_support_group_owner(
+                                chat_id, user_id)
+                            and str(user_id) != str(get_group_owner(chat_id))):
                         await _owner_permission_denied_reply(bot, event, chat_id)
                         return
                     if force_join_action == "register":
@@ -8565,7 +8576,9 @@ async def handle_new_message(bot, event):
         if clean_text in ("سایت بازی", "سایت", "لینک بازی", "/game", "/site"):
             from modules import group_storage
 
-            if not group_storage.is_active(chat_id):
+            from modules import support_access
+            if (not group_storage.is_active(chat_id)
+                    and not support_access.is_support_group_owner(chat_id, user_id)):
                 await event.reply(
                     "❌ روباه در این گروه فعال نیست.\n"
                     "برای استفاده از سایت بازی، ابتدا روباه باید با دستور «فعال» در گروه فعال‌سازی شود."
@@ -10263,8 +10276,13 @@ async def handle_new_message(bot, event):
             try:
                 sender = await event.get_sender()
                 print("OWNER DEBUG:", getattr(sender, "username", None), getattr(sender, "id", None), getattr(sender, "first_name", None))
-                if not is_global_owner(getattr(sender, "id", None)):
-                    await event.reply("❌ فقط مالک ربات اجازه این دستور را دارد")
+                _sender_id = getattr(sender, "id", None)
+                from modules import support_access
+                if not (is_global_owner(_sender_id)
+                        or (not event.is_private
+                            and support_access.is_support_group_owner(
+                                chat_id, _sender_id))):
+                    await event.reply("❌ فقط مالک یا پشتیبان گروه اجازه این دستور را دارد")
                     return
 
                 chat = await event.get_chat()
@@ -10327,7 +10345,10 @@ async def handle_new_message(bot, event):
         )
 
         if clean_text in ("برسی اخراجی ها", "بررسی اخراجی ها", "ریست اخراجی ها"):
-            if str(user_id) != str(get_group_owner(chat_id)) and not is_global_owner(user_id):
+            from modules import support_access
+            if (str(user_id) != str(get_group_owner(chat_id))
+                    and not is_global_owner(user_id)
+                    and not support_access.is_support_group_owner(chat_id, user_id)):
                 await _owner_permission_denied_reply(bot, event, chat_id)
                 return
             from modules import server_removed_test as _removed
@@ -10668,9 +10689,14 @@ async def handle_new_message(bot, event):
             _log_command_route(bot, clean_text, "ثبت گروه", "group_registration")
 
             try:
-                if not is_global_owner(getattr(sender, "id", None)):
+                _sender_id = getattr(sender, "id", None)
+                from modules import support_access
+                if not (is_global_owner(_sender_id)
+                        or (not event.is_private
+                            and support_access.is_support_group_owner(
+                                chat_id, _sender_id))):
                     await event.reply(
-                        "❌ فقط مالک ربات اجازه ثبت گروه دارد"
+                        "❌ فقط مالک یا پشتیبان گروه اجازه ثبت گروه دارد"
                     )
                     return
 
@@ -10687,7 +10713,8 @@ async def handle_new_message(bot, event):
                 # مالک اصلی = مالک بومی خودِ گروه (نه فرستندهٔ دستور)؛ بدون
                 # username → نام نمایشی. خطوط بدون فاصلهٔ خالی.
                 _owner_display = await _group_main_owner_display(
-                    bot, chat, sender, chat_id=gid)
+                    bot, chat, sender if is_global_owner(_sender_id) else None,
+                    chat_id=gid)
                 await event.reply(
                     f"↻- گروه\n\u200f「 {title} 」ثبت شد ☑️\n"
                     f"**مالک ربات** : ❨ {_owner_display}❩"

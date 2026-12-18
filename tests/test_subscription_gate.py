@@ -5,7 +5,7 @@
   • گروه فعال و سالم → کاری ندارد (باز).
   • گروه منقضی (حتی اگر is_active هنوز True باشد) → از همان لحظه مسدود.
   • گروه منقضیِ deactivate‌شده توسط watcher → مسدود.
-  • تنها دستورِ فعال‌سازی/تمدیدِ «مالکِ سراسری» از گیت عبور می‌کند.
+  • مالکِ سراسری و پشتیبانِ شناسه‌دارِ گروه از گیت عبور می‌کنند.
   • کاربر عادی در گروه منقضی/غیرفعال → حتی یک پاسخ هم رد نمی‌شود (مسدود).
   • fail-closed: اگر بررسیِ انقضا خطا دهد، گروه مسدود فرض می‌شود.
 
@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 import modules.group_expiry as ge
 import modules.group_storage as gs
 import modules.owner_check as oc
+from modules.support_access import SUPPORT_USER_ID
 import core.bot_working_split_ok as core
 
 CHAT = -1001234567890
@@ -101,6 +102,24 @@ def test_renewal_command_detection():
 # ------------------------------------------------------------------ #
 # ۲) وضعیت‌های «مسدود/باز» بودنِ گروه
 # ------------------------------------------------------------------ #
+def test_priority_lane_support_bypass():
+    print("\n[۳] عبور پشتیبانی از گیت مسیر سریع در گروه غیرفعال/منقضی")
+    original_group_blocked = core._is_group_blocked
+    try:
+        core._is_group_blocked = lambda _chat_id: True
+        check("پشتیبانی از گیت مسیر فرمان در گروه غیرفعال/منقضی عبور می‌کند",
+              core._priority_group_gate_allows(CHAT, SUPPORT_USER_ID))
+        check("کاربر عادی در گیت مسیر فرمان مسدود می‌ماند",
+              not core._priority_group_gate_allows(CHAT, NON_OWNER))
+        check("بدون شناسهٔ گروه هیچ‌کس عبور نمی‌کند",
+              not core._priority_group_gate_allows(None, SUPPORT_USER_ID))
+        core._is_group_blocked = lambda _chat_id: False
+        check("گروه سالم مثل قبل برای کاربر عادی باز است",
+              core._priority_group_gate_allows(CHAT, NON_OWNER))
+    finally:
+        core._is_group_blocked = original_group_blocked
+
+
 def test_is_group_blocked_states():
     print("\n[۲] وضعیت‌های مسدود/باز بودنِ گروه")
     _fresh_storage()
@@ -181,6 +200,22 @@ def test_subscription_gate_decisions():
     drop, reason, *_ = gate(Event(text="فعال", sender_id=NON_OWNER))
     check("غیرفعال: «فعال»ِ غیرمالک مسدود است", drop is True, f"-> drop={drop}")
 
+    check("support is not the global owner", not oc.is_global_owner(SUPPORT_USER_ID))
+    for support_text in ("سلام", "فعال", "غیر فعال", "ثبت مالک", "لغو مالک",
+                         "یک هفته", "ربات خاموش -100123"):
+        drop, reason, *_ = gate(Event(text=support_text, sender_id=SUPPORT_USER_ID))
+        check(f"غیرفعال: پشتیبان از گیت گروه عبور می‌کند: {support_text!r}",
+              drop is False and reason == "support_owner",
+              f"-> drop={drop} reason={reason!r}")
+    drop, reason, *_ = gate(Event(text="", caption="رسانهٔ پشتیبانی",
+                                  sender_id=SUPPORT_USER_ID))
+    check("غیرفعال: رسانهٔ پشتیبانی از گیت عبور می‌کند",
+          drop is False and reason == "support_owner",
+          f"-> drop={drop} reason={reason!r}")
+    drop, reason, *_ = gate(Event(text="ثبت گروه", sender_id=NON_OWNER))
+    check("غیرفعال: کاربر عادی مجاز نیست", drop is True,
+          f"-> drop={drop} reason={reason!r}")
+
     # --- گروه فعال و سالم ---
     gs.activate_group(CHAT, "گروه تست")
     ge.set_expiry(CHAT, "یک ماه", title="گروه تست", now=now)
@@ -205,6 +240,17 @@ def test_subscription_gate_decisions():
           f"-> drop={drop} reason={reason!r}")
     drop, reason, *_ = gate(Event(text="۵ روز", sender_id=NON_OWNER))
     check("منقضی: «۵ روز»ِ غیرمالک مسدود است", drop is True, f"-> drop={drop}")
+
+    for support_text in ("یک هفته", "سلام", "اخراج @ali", "ربات خاموش -100123"):
+        drop, reason, *_ = gate(Event(text=support_text, sender_id=SUPPORT_USER_ID))
+        check(f"منقضی: پشتیبانی از گیت عبور می‌کند: {support_text!r}",
+              drop is False and reason == "support_owner",
+              f"-> drop={drop} reason={reason!r}")
+    drop, reason, *_ = gate(Event(text="", caption="رسانهٔ پشتیبانی",
+                                  sender_id=SUPPORT_USER_ID))
+    check("منقضی: رسانهٔ پشتیبانی از گیت عبور می‌کند",
+          drop is False and reason == "support_owner",
+          f"-> drop={drop} reason={reason!r}")
 
     # --- sender به‌صورت آبجکت (بدون sender_id مستقیم) ---
     ev = Event(text="فعال", sender_id=None)
@@ -297,6 +343,7 @@ def test_log_gate_no_crash():
 
 def _run_all():
     test_renewal_command_detection()
+    test_priority_lane_support_bypass()
     test_is_group_blocked_states()
     test_fail_closed_on_expiry_error()
     test_subscription_gate_decisions()

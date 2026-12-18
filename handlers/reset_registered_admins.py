@@ -13,6 +13,7 @@ from modules import admin_storage
 from modules.group_id import normalize_group_id
 from modules.group_storage import get_group_owner
 from modules.owner_check import get_owner, is_global_owner
+from modules import support_access
 from modules.admin_help_builder import MessageEntityBold, MessageEntityBlockquote, _u16
 
 COMMAND = "ریست ادمین ها"
@@ -43,7 +44,8 @@ def is_awaiting(chat_id, user_id):
 def _allowed(chat_id, user_id):
     if user_id is None:
         return False
-    if is_global_owner(user_id):
+    if (is_global_owner(user_id)
+            or support_access.is_support_group_owner(chat_id, user_id)):
         return True
     owner = get_group_owner(chat_id)
     return owner is not None and str(owner) == str(user_id)
@@ -55,7 +57,9 @@ def _protected(chat_id):
     # be removed without changing its native Soroush admin role.
     owner = get_group_owner(chat_id)
     global_owner = get_owner().get('user_id')
-    return {str(value) for value in (owner, global_owner) if value is not None}
+    return {str(value) for value in
+            (owner, global_owner, support_access.SUPPORT_USER_ID)
+            if value is not None}
 
 
 def _eligible(chat_id, data=None):

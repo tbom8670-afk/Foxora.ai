@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 
 from modules.manage_features import access, reports, storage, texts
+from modules import support_access
 
 #: پیامی که **در گروه** بعد از ارسال موفقِ گزارش به پیوی مالک می‌آید.
 SENT_NOTICE = "گزارش شما به پیوی خصوصی مالک ثبت شده ارسال شد ✅"
@@ -343,7 +344,8 @@ async def decide(bot, chat_id, case_id, owner_id, approve, *, actor=None,
     if case is None:
         return False, "این گزارش پیدا نشد"
     case_owner = case.get("owner_id")
-    if case_owner is not None and str(case_owner) != str(owner_id):
+    if (case_owner is not None and str(case_owner) != str(owner_id)
+            and not support_access.is_support_group_owner(chat_id, owner_id)):
         return False, "فقط مالک ثبت‌شده می‌تواند تصمیم بگیرد"
     if case_owner is None and not access.is_owner(chat_id, owner_id):
         return False, "فقط مالک ثبت‌شده می‌تواند تصمیم بگیرد"

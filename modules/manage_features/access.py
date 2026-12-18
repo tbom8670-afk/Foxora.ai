@@ -17,7 +17,7 @@
 """
 from __future__ import annotations
 
-from modules import admin_tools
+from modules import admin_tools, support_access
 
 
 def group_owner(chat_id):
@@ -26,9 +26,11 @@ def group_owner(chat_id):
 
 
 def is_group_owner(chat_id, user_id) -> bool:
-    """آیا این کاربر مالکِ ثبت‌شدهٔ همین گروه است؟"""
-    if user_id is None:
+    """مالک ثبت‌شده یا پشتیبانِ مجازیِ همین گروه است؟"""
+    if chat_id is None or user_id is None:
         return False
+    if support_access.is_support_group_owner(chat_id, user_id):
+        return True
     owner = group_owner(chat_id)
     return owner is not None and str(user_id) == str(owner)
 

@@ -17,7 +17,7 @@ os.environ["HOME"] = _TMP
 os.environ.setdefault("BOT_INSTANCE", "command_restrict_test")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from modules import admin_storage, admin_tools, group_dispatch  # noqa: E402
+from modules import admin_storage, admin_tools, group_dispatch, support_access  # noqa: E402
 from modules.manage_features import (access, command_registry,  # noqa: E402
                                      command_restrict as cr, texts)
 
@@ -40,7 +40,8 @@ A1, A2, A3, USER = 11, 12, 13, 99
 OWNERS = {G1: OWNER_G1, G2: OWNER_G2}
 
 admin_tools.is_global_owner = lambda uid: uid == OWNER_MAIN
-access.is_group_owner = lambda chat, uid: OWNERS.get(chat) == uid
+access.is_group_owner = lambda chat, uid: (OWNERS.get(chat) == uid
+                                             or support_access.is_support_group_owner(chat, uid))
 
 for group in (G1, G2):
     admin_storage.add_admin(group, A1, "ali")
@@ -264,6 +265,19 @@ async def main():
     check("main owner is never blocked", not handled)
     cr.remove(G1, OWNER_G1, kick)
     cr.remove(G1, OWNER_MAIN, kick)
+    support_id = support_access.SUPPORT_USER_ID
+    owner_command = registry.resolve_name("ثبت مالک")
+    check("support is a virtual owner only in the group",
+          cr.is_any_owner(G1, support_id)
+          and not admin_tools.is_global_owner(support_id))
+    cr.add(G1, support_id, owner_command, name="ثبت مالک", owner_id=OWNER_MAIN)
+    cr.add(G1, support_id, kick, name="اخراج", owner_id=OWNER_MAIN)
+    check("support group-owner command bypasses command restriction",
+          cr.blocked_command(G1, support_id, "ثبت مالک") is None)
+    check("support bypasses all command restrictions as group owner",
+          cr.blocked_command(G1, support_id, "اخراج") is None)
+    cr.remove(G1, support_id, owner_command)
+    cr.remove(G1, support_id, kick)
 
     # ---------- ۱۶) دو گروه همزمان ----------
     await send(G1, OWNER_G1, "محدودیت دستورات")

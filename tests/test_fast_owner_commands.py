@@ -36,6 +36,7 @@ import handlers.message_handler as handler
 from modules.group_dispatch import PRIORITY_ADMIN, classify_priority
 from modules.owner_check import get_owner
 import modules.group_storage as group_storage
+from modules import support_access
 
 PASSED = FAILED = 0
 CHAT = -88001122
@@ -325,6 +326,106 @@ def test_register_owner_is_direct():
             tmp.unlink()
 
 
+
+def _support():
+    return User(support_access.SUPPORT_USER_ID, name="پشتیبان", username="support_fox")
+
+
+def test_support_identity_is_numeric_and_group_scoped():
+    print("\n### پشتیبان فقط با شناسهٔ عددی، مالک مجازیِ گروه است")
+    support_id = support_access.SUPPORT_USER_ID
+    check("numeric support id accepted", support_access.is_support(support_id))
+    check("numeric-string support id accepted",
+          support_access.is_support(str(support_id)))
+    check("support username is informational",
+          not support_access.is_support(User(999003, username="support_fox")))
+    check("support id works with a different username",
+          support_access.is_support(User(support_id, username="not_support")))
+    check("support is not global owner", not handler.is_global_owner(support_id))
+    check("support is a virtual owner in a group",
+          support_access.is_support_group_owner(CHAT, support_id))
+    check("support identity alone is not a private/global owner",
+          not support_access.is_support_group_owner(None, support_id))
+    check("support cannot assign any stored group owner",
+          not support_access.can_assign_registered_owner(support_id, 424242))
+    check("non-support actor keeps existing owner-change path",
+          support_access.can_assign_registered_owner(424242, 515151))
+
+
+def test_support_group_setup_commands():
+    print("\n### دسترسی گروهی پشتیبانی، بدون تغییر مالک ثبت‌شده")
+    tmp = ROOT / "config" / "_test_fast_owner_groups.json"
+    original = _isolate_groups(tmp)
+    original_owner_check = handler.is_global_owner
+
+    def owner_except_support(user):
+        value = getattr(user, "id", user)
+        if str(value) == str(support_access.SUPPORT_USER_ID):
+            return False
+        return original_owner_check(user)
+
+    handler.is_global_owner = owner_except_support
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        support = _support()
+        bot = _bot()
+        registered_owner = User(4242, name="مالک ثبت‌شده", username="local_owner")
+        group_storage.set_group_owner(CHAT, registered_owner.id)
+
+        ev = Event("فعال", support, title="فعال‌سازی با پشتیبانی")
+        handled = asyncio.run(handler.handle_fast_owner_command(bot, ev, "فعال"))
+        check("support can activate with «فعال»", handled and group_storage.is_active(CHAT))
+        check("activation preserves registered owner",
+              group_storage.get_group_owner(CHAT) == registered_owner.id)
+
+        groups = group_storage.load_groups()
+        group_key = group_storage._group_key(groups, CHAT)
+        groups[group_key] = {**groups.get(group_key, {}), "active": False,
+                             "title": "گروه تست"}
+        group_storage.save_groups(groups)
+        ev = Event("فعال سازی", support, title="فعال‌سازی با پشتیبانی")
+        handled = asyncio.run(handler.handle_fast_owner_command(bot, ev, "فعال سازی"))
+        check("support can activate with «فعال سازی»",
+              handled and group_storage.is_active(CHAT))
+
+        groups = group_storage.load_groups()
+        group_key = group_storage._group_key(groups, CHAT)
+        groups[group_key] = {**groups.get(group_key, {}), "active": False,
+                             "title": "گروه تست"}
+        group_storage.save_groups(groups)
+        ev = Event("ثبت گروه", support, title="ثبت گروه توسط پشتیبانی")
+        handled = asyncio.run(handler.handle_fast_owner_command(bot, ev, "ثبت گروه"))
+        check("support can register the current group",
+              handled and group_storage.is_active(CHAT))
+        check("group title saved", group_storage.load_groups().get(str(CHAT), {}).get("title")
+              == "ثبت گروه توسط پشتیبانی")
+        check("group registration preserves registered owner",
+              group_storage.get_group_owner(CHAT) == registered_owner.id)
+
+        replacement_owner = User(4243, name="مالک جایگزین", username="new_owner")
+        owner_bot = _bot(Client(reply_sender=replacement_owner))
+        ev = Event("ثبت مالک", support, reply_sender=replacement_owner)
+        handled = asyncio.run(handler.handle_fast_owner_command(owner_bot, ev, "ثبت مالک"))
+        check("support cannot replace the registered owner",
+              handled and group_storage.get_group_owner(CHAT) == registered_owner.id
+              and any("فقط توسط مالک سراسری" in item for item in ev.replies))
+        check("support owner-change command does no target lookup",
+              owner_bot.client.get_messages_calls == [])
+
+        ev = Event("غیر فعال", support)
+        handled = asyncio.run(handler.handle_fast_owner_command(bot, ev, "غیر فعال"))
+        check("support can deactivate the group as group owner",
+              handled and not group_storage.is_active(CHAT))
+        check("deactivation preserves registered owner",
+              group_storage.get_group_owner(CHAT) == registered_owner.id)
+    finally:
+        handler.is_global_owner = original_owner_check
+        _restore_groups(original)
+        if tmp.exists():
+            tmp.unlink()
+
+
 def test_non_owner_keeps_same_replies():
     print("\n### کاربر عادی همان پیام خطای قبلی را می‌گیرد")
     tmp = ROOT / "config" / "_test_fast_owner_groups.json"
@@ -497,6 +598,8 @@ if __name__ == "__main__":
     test_lane_is_admin_not_normal()
     test_register_group_is_direct()
     test_register_owner_is_direct()
+    test_support_identity_is_numeric_and_group_scoped()
+    test_support_group_setup_commands()
     test_non_owner_keeps_same_replies()
     test_handle_new_message_skips_heavy_path()
     test_private_is_not_consumed()

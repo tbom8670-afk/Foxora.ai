@@ -22,6 +22,7 @@ import time
 import uuid
 
 from modules.manage_features import storage
+from modules import support_access
 from modules.manage_features.queue import PerGroupQueue
 
 try:
@@ -309,7 +310,8 @@ def approve(bot, chat_id, case_id, *, actor_id, actor=None, threshold=None,
     # فقط مالکِ ثبت‌شدهٔ همین گروه تصمیم می‌گیرد (ادمین عادی و مالک سراسریِ
     # بی‌ربط نه) — همان کسی که کارت «مالک محترم» را دریافت کرده است.
     owner_id = case.get("owner_id")
-    if owner_id is not None and str(actor_id) != str(owner_id):
+    if (owner_id is not None and str(actor_id) != str(owner_id)
+            and not support_access.is_support_group_owner(chat_id, actor_id)):
         raise NotOwnerDecision("only the registered owner can decide")
 
     # مهر زدن قبل از اعمال: اگر دو کلیک هم‌زمان برسد، فقط یکی اخطار می‌دهد.
@@ -398,7 +400,8 @@ def reject(chat_id, case_id, *, actor_id, actor=None, logger=None):
     if str(actor_id) == str(case.get("reporter_id")):
         raise SelfDecision("reporter cannot decide its own case")
     owner_id = case.get("owner_id")
-    if owner_id is not None and str(actor_id) != str(owner_id):
+    if (owner_id is not None and str(actor_id) != str(owner_id)
+            and not support_access.is_support_group_owner(chat_id, actor_id)):
         raise NotOwnerDecision("only the registered owner can decide")
 
     if admin_tools is not None and actor is not None:

@@ -117,9 +117,11 @@ def _is_registered_operator(chat_id, user_id, username=None) -> bool:
     try:
         from modules.admin_storage import is_admin
         from modules.group_storage import get_group_owner
+        from modules import support_access
         owner_id = get_group_owner(chat_id)
         return (
-            (owner_id is not None and str(owner_id) == str(user_id))
+            support_access.is_support_group_owner(chat_id, user_id)
+            or (owner_id is not None and str(owner_id) == str(user_id))
             or is_admin(chat_id, user_id, username)
         )
     except Exception:

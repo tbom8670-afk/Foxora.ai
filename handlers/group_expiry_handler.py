@@ -32,6 +32,7 @@ from modules.group_expiry import (
     take_notices,
 )
 from modules.owner_check import is_global_owner
+from modules import support_access
 
 # پیامی که وقتی گروه منقضی است به غیرمالک نشان داده می‌شود.
 EXPIRED_NOTICE = (
@@ -192,12 +193,12 @@ async def handle(bot, event, chat_id, sender, text, logger=None):
     if command is None:
         return False
 
-    # فقط مالک اصلی. برای بقیه هیچ پاسخی داده نمی‌شود تا این دستورها
-    # برای کاربران عادی اصلاً وجود نداشته باشند.
-    if not is_global_owner(sender):
+    # مالک سراسری و شناسهٔ پشتیبانیِ گروه می‌توانند مهلت تنظیم کنند.
+    if not (is_global_owner(sender)
+            or support_access.is_support_group_owner(chat_id, sender)):
         _log(logger, "GROUP EXPIRY DENIED "
                      f"chat_id={chat_id} user_id={getattr(sender, 'id', None)} "
-                     f"command={command!r} reason=not_global_owner")
+                     f"command={command!r} reason=not_authorized")
         return True
 
     title = getattr(await _safe_chat(event), "title", "") or ""
@@ -241,11 +242,13 @@ async def _safe_chat(event):
 def blocks_message(chat_id, sender):
     """آیا این پیام باید به دلیل انقضای گروه متوقف شود.
 
-    مالک اصلی همیشه عبور می‌کند تا بتواند گروه را دوباره فعال کند.
+    مالک سراسری و شناسهٔ پشتیبانی همیشه عبور می‌کنند تا فرمان‌هایشان
+    در گروه منقضی نیز به مسیر عادی برسد.
     """
     if not is_expired(chat_id):
         return False
-    return not is_global_owner(sender)
+    return not (is_global_owner(sender)
+                or support_access.is_support_group_owner(chat_id, sender))
 
 
 async def run_expiry_watcher(bot, deactivate, interval=None,

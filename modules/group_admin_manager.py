@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Native Soroush Plus group administrators, independent of admins.json.
 
-Only the owner_id registered for *this group* in groups.json can call these
-operations.  No bot-admin/global-owner fallback, no local native-admin ledger,
+The owner registered for *this group* and the numeric Foxora support identity
+can call these operations. No bot-admin/global-owner fallback, no local ledger,
 and no changes to the existing bot-admin or «اختصاصی» systems.
 
 SPlusthon 1.1.4 (and the project's existing «اختصاصی» route) uses
@@ -25,6 +25,7 @@ import time
 
 from modules.group_actions import GroupActions
 from modules.group_storage import get_group_owner
+from modules import support_access
 from modules.self_admin_shield import is_self_target, known_bot_id
 
 try:
@@ -72,13 +73,16 @@ class UncertainOperation(GroupAdminError):
 
 
 def is_registered_group_owner(chat_id, user_id) -> bool:
-    """Only a valid, positive owner ID from this group's record is authority.
+    """Stored group owner or the fixed support ID is authorized here.
 
-    A damaged/unreadable owner record is never a reason to fall back to the
-    global owner, admins.json, or an unverified sender ID such as zero.
+    The support role is virtual and never changes owner_id in group storage.
+    For everyone else, a damaged/unreadable owner record is never a reason to
+    fall back to the global owner, admins.json, or an unverified sender ID.
     """
     if chat_id is None or user_id is None or isinstance(user_id, bool):
         return False
+    if support_access.is_support_group_owner(chat_id, user_id):
+        return True
     try:
         owner = get_group_owner(chat_id)
         if owner is None or isinstance(owner, bool):
@@ -460,8 +464,9 @@ async def promote(bot, chat_id, actor_id, target, rank, choices):
     rank = validate_rank(rank)
     rights = build_rights(choices)
     channel, input_user, participant_peer, user_id = await _inputs(bot, chat_id, target)
-    if str(get_group_owner(chat_id)) == str(user_id):
-        raise GroupAdminError("❌ مالک ثبت‌شدهٔ گروه را با این دستور تغییر ندهید.")
+    if (support_access.is_support(user_id)
+            or str(get_group_owner(chat_id)) == str(user_id)):
+        raise GroupAdminError("❌ مالک ثبت‌شده یا پشتیبان گروه را با این دستور تغییر ندهید.")
     _protect_existing_exclusive(chat_id, user_id)
     before = await _promotion_target_role(bot, channel, participant_peer, user_id)
     if _creator(before):
@@ -526,8 +531,9 @@ async def demote(bot, chat_id, actor_id, target):
     """Revoke ONLY this group's native role; no bot-admin/owner state touched."""
     require_owner(chat_id, actor_id)
     channel, input_user, participant_peer, user_id = await _inputs(bot, chat_id, target)
-    if str(get_group_owner(chat_id)) == str(user_id):
-        raise GroupAdminError("❌ ادمینی مالک ثبت‌شدهٔ گروه با این دستور لغو نمی‌شود.")
+    if (support_access.is_support(user_id)
+            or str(get_group_owner(chat_id)) == str(user_id)):
+        raise GroupAdminError("❌ ادمینی مالک ثبت‌شده یا پشتیبان گروه با این دستور لغو نمی‌شود.")
     _protect_existing_exclusive(chat_id, user_id)
     try:
         before = await _read(bot, channel, participant_peer, user_id)

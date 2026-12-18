@@ -31,6 +31,7 @@ _TEHRAN = TEHRAN
 
 from modules.admin_storage import is_admin
 from modules.group_storage import get_group_owner
+from modules import support_access
 from modules.owner_check import get_owner
 from modules.user_display import format_user
 from modules.group_id import CHANNEL_ID_OFFSET, normalize_group_id
@@ -55,8 +56,9 @@ def display_name(user):
 
 
 def has_admin_permission(chat_id, user_id, username=None):
-    """مالک اصلی ربات، مالک گروه، یا ادمینِ ثبت‌شدهٔ گروه."""
-    if is_global_owner(user_id):
+    """مالک سراسری، پشتیبانِ گروهی، مالک گروه، یا ادمین ثبت‌شده."""
+    if is_global_owner(user_id) or support_access.is_support_group_owner(
+            chat_id, user_id):
         return True
     owner = get_group_owner(chat_id)
     if owner is not None and str(user_id) == str(owner):
@@ -65,8 +67,9 @@ def has_admin_permission(chat_id, user_id, username=None):
 
 
 def has_zero_permission(chat_id, user_id):
-    """«صفر» فقط برای مالک اصلی ربات و مالک گروه؛ نه ادمینِ عادی."""
-    if is_global_owner(user_id):
+    """«صفر» فقط برای مالک سراسری، پشتیبان، یا مالک گروه."""
+    if is_global_owner(user_id) or support_access.is_support_group_owner(
+            chat_id, user_id):
         return True
     owner = get_group_owner(chat_id)
     return owner is not None and str(user_id) == str(owner)

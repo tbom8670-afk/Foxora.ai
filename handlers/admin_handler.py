@@ -2,6 +2,7 @@ from modules.group_banned_words_control import enable, disable
 from modules.admin_storage import is_admin
 from modules.group_storage import get_group_owner
 from modules.owner_check import is_global_owner
+from modules import support_access
 
 
 async def _can_manage_commands(bot, event, admin_id, chat_id):
@@ -10,6 +11,7 @@ async def _can_manage_commands(bot, event, admin_id, chat_id):
     group_owner_id = get_group_owner(chat_id)
     return (
         is_global_owner(admin_id)
+        or support_access.is_support_group_owner(chat_id, admin_id)
         or (group_owner_id is not None and str(admin_id) == str(group_owner_id))
         or is_admin(chat_id, admin_id, username)
     )

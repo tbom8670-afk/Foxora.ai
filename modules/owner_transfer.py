@@ -15,6 +15,7 @@ from datetime import date
 
 from modules.atomic_write import write_json
 from modules.group_storage import get_group_owner, set_group_owner
+from modules import support_access
 from modules.runtime_paths import runtime_config_file
 
 try:
@@ -227,6 +228,8 @@ def _commit_transfer(chat_id, old_owner, target_id):
     """سهمیه را ماندگار ثبت کند و فقط owner_id گروه را تغییر دهد."""
     with _LOCK:
         data = _load()
+        if support_access.is_support(old_owner):
+            return False, "support_cannot_change_owner"
         old_row = _user_row(data, chat_id, old_owner)
         _user_row(data, chat_id, target_id)
         if str(get_group_owner(chat_id)) != str(old_owner):
@@ -275,6 +278,12 @@ async def handle(bot, event, chat_id, user_id, text):
     clean = " ".join(str(text or "").replace("\u200c", " ").split())
     current_owner = get_group_owner(chat_id)
     session = _session(chat_id, user_id)
+
+    if support_access.is_support_group_owner(chat_id, user_id):
+        if clean == TRANSFER_COMMAND or session is not None:
+            _PENDING.pop(_key(chat_id, user_id), None)
+            await _reply(event, "شناسهٔ مالک ثبت‌شده فقط از مسیر مالک سراسری تغییر می‌کند.")
+            return True
 
     if clean == TRANSFER_COMMAND:
         _PENDING.pop(_key(chat_id, user_id), None)
