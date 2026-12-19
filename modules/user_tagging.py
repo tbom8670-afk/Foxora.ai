@@ -188,37 +188,45 @@ async def _tag_users(bot, event, chat_id, count):
         if not members:
             await event.reply("🦊 کاربری برای تگ‌کردن پیدا نشد.")
             return
-        prefix = "👥 کاربران گروه:\n"
-        parts = [prefix]
-        entities = []
-        cursor = _u16(prefix)
-        for index, user in enumerate(members):
-            if index:
-                separator = "، "
-                parts.append(separator)
-                cursor += _u16(separator)
-            username = str(getattr(user, "username", "") or "").strip().lstrip("@")
-            if username and re.fullmatch(r"[A-Za-z0-9_]{3,32}", username):
-                label = "@" + username
-                entity = types.MessageEntityMention(offset=cursor, length=_u16(label))
-            else:
-                label = " ".join(str(value) for value in (
-                    getattr(user, "first_name", None), getattr(user, "last_name", None))
-                    if value).strip() or "کاربر"
-                input_user = utils.get_input_user(user)
-                entity = types.InputMessageEntityMentionName(
-                    offset=cursor, length=_u16(label), user_id=input_user)
-            parts.append(label)
-            entities.append(entity)
-            cursor += _u16(label)
-        message = "".join(parts)
-        if cursor > 3800:
-            await event.reply("⚠️ فهرست انتخابی در یک پیام جا نمی‌شود. لطفاً تعداد کمتری را انتخاب کنید.")
-            return
-        await asyncio.wait_for(
-            event.respond(message, formatting_entities=entities), timeout=20)
+        sent_count = 0
+        for batch_start in range(0, len(members), 100):
+            batch = members[batch_start:batch_start + 100]
+            first_no = batch_start + 1
+            last_no = batch_start + len(batch)
+            prefix = f"👥 کاربران {first_no} تا {last_no}:\n"
+            parts = [prefix]
+            entities = []
+            cursor = _u16(prefix)
+            for index, user in enumerate(batch):
+                if index:
+                    separator = "، "
+                    parts.append(separator)
+                    cursor += _u16(separator)
+                username = str(getattr(user, "username", "") or "").strip().lstrip("@")
+                if username and re.fullmatch(r"[A-Za-z0-9_]{3,32}", username):
+                    label = "@" + username
+                    entity = types.MessageEntityMention(offset=cursor, length=_u16(label))
+                else:
+                    label = " ".join(str(value) for value in (
+                        getattr(user, "first_name", None), getattr(user, "last_name", None))
+                        if value).strip() or "کاربر"
+                    input_user = utils.get_input_user(user)
+                    entity = types.InputMessageEntityMentionName(
+                        offset=cursor, length=_u16(label), user_id=input_user)
+                parts.append(label)
+                entities.append(entity)
+                cursor += _u16(label)
+            message = "".join(parts)
+            if cursor > 3800:
+                await event.reply(
+                    f"⚠️ بستهٔ {first_no} تا {last_no} در یک پیام جا نمی‌شود؛ ارسال متوقف شد.")
+                return
+            await asyncio.wait_for(
+                event.respond(message, formatting_entities=entities), timeout=20)
+            sent_count += len(batch)
         _LAST[key] = time.monotonic()
-        await event.reply(f"✅ {len(members)} کاربر در یک پیام تگ شدند.")
+        await event.reply(
+            f"✅ {sent_count} کاربر در {((sent_count + 99) // 100)} پیامِ حداکثر ۱۰۰تایی تگ شدند.")
     except Exception as error:
         try:
             bot.logger.log_error(f"USER TAG failed group={key}: {error!r}")
