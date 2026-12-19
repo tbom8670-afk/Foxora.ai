@@ -114,25 +114,51 @@ async def handle(bot, event, chat_id, actor_id, sender, text, *, edited=False):
             if len(members) >= count: break
         if not members:
             await event.reply("🦊 کاربری برای تگ‌کردن پیدا نشد."); return True
-        sem=asyncio.Semaphore(SEND_CONCURRENCY)
-        async def send(user):
-            uid=_id(getattr(user,"id",None)); username=str(getattr(user,"username","") or "").strip()
-            first=" ".join(str(x) for x in (getattr(user,"first_name",None),getattr(user,"last_name",None)) if x).strip()
-            label="@"+username if username else (first or "کاربر")
-            try:
-                async with sem:
-                    if username:
-                        await asyncio.wait_for(event.respond("👤 "+label), timeout=SEND_TIMEOUT)
-                    else:
-                        inp=utils.get_input_user(user)
-                        ent=types.InputMessageEntityMentionName(offset=3,length=len(label.encode('utf-16-le'))//2,user_id=inp)
-                        await asyncio.wait_for(event.respond("👤 "+label, formatting_entities=[ent]), timeout=SEND_TIMEOUT)
-                    return True
-            except Exception: return False
-        # One real mention per message; no oversized post or silent platform truncation.
-        results=await asyncio.gather(*(send(u) for u in members))
-        sent=sum(results); _LAST[key]=time.monotonic()
-        await event.reply(f"✅ از {len(members)} کاربر، {sent} نفر تگ شدند." + ("\n⚠️ فهرست دریافت‌شده ناقص یا ارسال برخی تگ‌ها ناموفق بود." if len(members)<count or sent<len(members) else ""))
+        # همهٔ افراد در یک پیام واحد؛ هر نام entity منشن واقعی خودش را دارد.
+        prefix = "👥 کاربران گروه:\n"
+        parts = [prefix]
+        entities = []
+        cursor = len(prefix.encode("utf-16-le")) // 2
+        for index, user in enumerate(members):
+            if index:
+                separator = "، "
+                parts.append(separator)
+                cursor += len(separator.encode("utf-16-le")) // 2
+            username = str(getattr(user, "username", "") or "").strip().lstrip("@")
+            if username and re.fullmatch(r"[A-Za-z0-9_]{3,32}", username):
+                label = "@" + username
+                entity = types.MessageEntityMention(
+                    offset=cursor, length=len(label.encode("utf-16-le")) // 2)
+            else:
+                label = " ".join(str(value) for value in (
+                    getattr(user, "first_name", None), getattr(user, "last_name", None))
+                    if value).strip() or "کاربر"
+                try:
+                    input_user = utils.get_input_user(user)
+                    entity = types.InputMessageEntityMentionName(
+                        offset=cursor, length=len(label.encode("utf-16-le")) // 2,
+                        user_id=input_user)
+                except Exception as error:
+                    raise ValueError("شناسهٔ منشنِ یکی از اعضا در دسترس نیست") from error
+            parts.append(label)
+            entities.append(entity)
+            cursor += len(label.encode("utf-16-le")) // 2
+        message = "".join(parts)
+        # سقف محافظه‌کارانهٔ متن برای جلوگیری از ردشدن پیام توسط API.
+        if cursor > 3800:
+            await event.reply("⚠️ فهرست انتخابی در یک پیام جا نمی‌شود. تعداد کمتری مثل «تگ کاربران ۱۰۰» را انتخاب کنید.")
+            return True
+        try:
+            await asyncio.wait_for(
+                event.respond(message, formatting_entities=entities), timeout=20)
+        except Exception as error:
+            try: bot.logger.log_error(f"USER TAG single-message send failed group={key}: {error!r}")
+            except Exception: pass
+            await event.reply("❌ ارسال پیام یکپارچهٔ تگ‌ها ناموفق بود؛ هیچ پیام جداگانه‌ای ارسال نشد.")
+            return True
+        sent = len(members)
+        _LAST[key] = time.monotonic()
+        await event.reply(f"✅ {sent} کاربر در یک پیام تگ شدند.")
         return True
     except Exception as exc:
         try: bot.logger.log_error(f"USER TAG failed group={key}: {exc!r}")
