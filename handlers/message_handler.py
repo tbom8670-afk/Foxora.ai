@@ -67,7 +67,7 @@ from handlers import group_admin_handler as native_group_admin
 # ⚙️ پنل مدیریت گروه: فقط مالک ثبت‌شدهٔ همان گروه.
 from handlers import group_panel_handler as group_panel
 # 🦊 منشنِ یک‌بارهٔ ادمین‌های واقعی و ثبت‌شدهٔ همین گروه.
-from modules import admin_tagging
+from modules import admin_tagging, user_tagging
 # ⏳ تاریخ انقضای گروه — قابلیتی کاملاً مستقل با مسیر پردازش جدا.
 from handlers.group_expiry_handler import (
     EXPIRED_NOTICE as GROUP_EXPIRED_NOTICE,
@@ -2026,7 +2026,7 @@ _OWNER_ONLY_NATIVE_SKIP = frozenset({
     "ثبت گروه", "حذف گروه",
     "ثبت مالک", "لغو مالک", "برکناری مالک",
     "ادمین گروه", "لغو ادمین گروه",  # only groups.json owner_id, no native bypass
-    "تگ ادمین ها",  # groups.json owner_id or admins.json; never native-only
+    "تگ ادمین ها", "تگ کاربران", "تگ کاربران ۱۰۰", "تگ کاربران ۲۰۰", "تگ کاربران ۳۰۰",  # independent group tagging
 })
 
 
@@ -7537,6 +7537,12 @@ async def handle_new_message(bot, event):
                 bot, event, chat_id, user_id, sender, clean_text,
                 edited=is_edited_message)
             return
+        # مستقل از تگ ادمین‌ها؛ عضوها در دسته‌های ۱۰۰/۲۰۰/۳۰۰ نفره تگ می‌شوند.
+        if not event.is_private and clean_text.startswith(user_tagging.COMMAND):
+            if await user_tagging.handle(
+                    bot, event, chat_id, user_id, sender, clean_text,
+                    edited=is_edited_message):
+                return
 
         # ------------------------------------------------------------------
         # ⏳ «مهلت گروه» — نمایش مهلت باقی‌ماندهٔ همین گروه به مالک/ادمین.
