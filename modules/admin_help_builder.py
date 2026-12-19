@@ -644,7 +644,7 @@ def build_section_messages(section_no, max_quotes=MAX_QUOTES_PER_MESSAGE,
             if section == section_no]
     if section_no == 2:
         body.append(_row("👥 برای تگ کردن کاربران گروه بنویسید",
-                         ["تگ کاربران", "تگ کاربران ۱۰۰", "تگ کاربران ۲۰۰", "تگ کاربران ۳۰۰"],
+                         ["تگ کاربران"],
                          bold_cmds=True, quote=True))
         # ⚙️ بلوکِ «تغییر اختیارات یک کاربر»: توضیحِ Bold + دو دستور در یک
         # نقل‌قولِ دوخطی و هر دستور جداگانه Bold (همان قاعدهٔ n2 در این ماژول).

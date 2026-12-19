@@ -2026,7 +2026,7 @@ _OWNER_ONLY_NATIVE_SKIP = frozenset({
     "ثبت گروه", "حذف گروه",
     "ثبت مالک", "لغو مالک", "برکناری مالک",
     "ادمین گروه", "لغو ادمین گروه",  # only groups.json owner_id, no native bypass
-    "تگ ادمین ها", "تگ کاربران", "تگ کاربران ۱۰۰", "تگ کاربران ۲۰۰", "تگ کاربران ۳۰۰",  # independent group tagging
+    "تگ ادمین ها", "تگ کاربران",  # independent group tagging
 })
 
 
