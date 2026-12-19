@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Group-wide member tagging in bounded batches, isolated from admin tagging."""
+"""Two-step, one-message tagging of a bounded number of group members."""
 from __future__ import annotations
-import asyncio, re, time
+import asyncio
+import re
+import time
 from modules.group_id import normalize_group_id
 from modules.group_storage import get_group_owner, is_active
 from modules.admin_storage import is_admin
@@ -14,12 +16,13 @@ except ImportError:
     functions = types = utils = None
 
 COMMAND = "تگ کاربران"
+CHOICES = (100, 200, 300, 400, 500)
+SELECTION_TTL = 600
+PAGE_SIZE = 100
 _BUSY = set()
 _LAST = {}
-PAGE_SIZE = 100
-MAX_USERS = 300
-SEND_CONCURRENCY = 12
-SEND_TIMEOUT = 12
+_PENDING = {}
+COOLDOWN = 60
 
 
 def _id(value):
@@ -30,12 +33,38 @@ def _id(value):
         return None
 
 
+def _authorized(chat_id, actor, sender):
+    actor = _id(actor)
+    try:
+        return bool(actor and (support_access.is_support_group_owner(chat_id, actor)
+            or _id(get_group_owner(chat_id)) == actor
+            or is_admin(chat_id, actor, getattr(sender, "username", None))))
+    except Exception:
+        return False
+
+
+def _u16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _parse_choice(text):
+    normalized = str(text or "").strip().translate(str.maketrans(
+        "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    if not normalized.isdigit():
+        return None
+    value = int(normalized)
+    if value in CHOICES:
+        return value
+    if 1 <= value <= len(CHOICES):
+        return CHOICES[value - 1]
+    return None
+
+
 async def _fetch_users(bot, chat_id, limit):
-    """Fetch recent members with the protocol filter and map participant IDs to users."""
+    """Fetch recent members with the protocol filter and map IDs to users."""
     peer = await asyncio.wait_for(
         bot.client.get_input_entity(group_peer(bot, chat_id)), timeout=8)
     if getattr(peer, "channel_id", None) is None:
-        # Basic chats are handled by the client helper; channels require raw pages.
         return list(await asyncio.wait_for(
             bot.client.get_participants(
                 peer, limit=limit, filter=types.ChannelParticipantsRecent()),
@@ -67,103 +96,134 @@ async def _fetch_users(bot, chat_id, limit):
     return found
 
 
-def _authorized(chat_id, actor, sender):
-    actor = _id(actor)
-    try:
-        return bool(actor and (support_access.is_support_group_owner(chat_id, actor)
-            or _id(get_group_owner(chat_id)) == actor
-            or is_admin(chat_id, actor, getattr(sender, "username", None))))
-    except Exception:
-        return False
+def _selection_message():
+    title = "👥 برای تگ کردن کاربران بنویسید"
+    prompt = "چه تعداد کاربر تگ شوند؟"
+    options = [f"◾ {i} - {count} نفر اول" for i, count in enumerate(CHOICES, 1)]
+    text = title + "\n\n" + prompt + "\n" + "\n".join(options)
+    title_start = 0
+    prompt_start = _u16(title + "\n\n")
+    options_start = _u16(title + "\n\n" + prompt + "\n")
+    options_text = "\n".join(options)
+    entities = [
+        types.MessageEntityBold(offset=title_start, length=_u16(title)),
+        types.MessageEntityBold(offset=prompt_start, length=_u16(prompt)),
+        types.MessageEntityBlockquote(offset=options_start, length=_u16(options_text)),
+    ]
+    return text, entities
+
 
 async def handle(bot, event, chat_id, actor_id, sender, text, *, edited=False):
+    """The command ONLY shows a choice list; it never begins tagging."""
     normalized = " ".join(str(text or "").replace("\u200c", " ").replace("ي", "ی").split())
-    match = re.fullmatch(r"تگ کاربران(?:\s+([0-9۰-۹]{1,3}))?", normalized)
-    if not match or getattr(event, "is_private", False):
+    if normalized != COMMAND or getattr(event, "is_private", False):
         return False
-    if edited: return True
+    if edited:
+        return True
     if not _authorized(chat_id, actor_id, sender):
         await event.reply("⛔ فقط مالک ثبت‌شده یا ادمین ثبت‌شدهٔ گروه می‌تواند کاربران را تگ کند.")
         return True
     if not is_active(chat_id) and not support_access.is_support_group_owner(chat_id, actor_id):
         await event.reply("❌ این دستور فقط در گروه فعال قابل استفاده است.")
         return True
-    if types is None or utils is None:
+    if types is None or functions is None or utils is None:
         await event.reply("❌ کتابخانهٔ سروش‌پلاس برای تگ‌کردن در دسترس نیست.")
         return True
-    digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
-    count = int((match.group(1) or "100").translate(digits))
-    if count not in (100, 200, 300):
-        await event.reply("برای انتخاب تعداد، بنویسید: تگ کاربران ۱۰۰ یا تگ کاربران ۲۰۰ یا تگ کاربران ۳۰۰")
+    key = normalize_group_id(chat_id)
+    _PENDING[key] = (_id(actor_id), time.monotonic() + SELECTION_TTL)
+    message, entities = _selection_message()
+    await event.reply(message, formatting_entities=entities)
+    return True
+
+
+async def handle_selection(bot, event, chat_id, actor_id, sender, text):
+    """Consume a valid numeric choice only while this chat has an open menu."""
+    if getattr(event, "is_private", False):
+        return False
+    key = normalize_group_id(chat_id)
+    pending = _PENDING.get(key)
+    if pending is None:
+        return False
+    owner, deadline = pending
+    if time.monotonic() >= deadline:
+        _PENDING.pop(key, None)
+        return False
+    count = _parse_choice(text)
+    if count is None:
+        return False
+    if _id(actor_id) != owner:
+        return False
+    _PENDING.pop(key, None)
+    if not _authorized(chat_id, actor_id, sender):
+        await event.reply("⛔ فقط مالک ثبت‌شده یا ادمین ثبت‌شدهٔ گروه می‌تواند کاربران را تگ کند.")
         return True
-    key = normalize_group_id(chat_id); now = time.monotonic()
+    if not is_active(chat_id) and not support_access.is_support_group_owner(chat_id, actor_id):
+        await event.reply("❌ این دستور فقط در گروه فعال قابل استفاده است.")
+        return True
+    await _tag_users(bot, event, chat_id, count)
+    return True
+
+
+async def _tag_users(bot, event, chat_id, count):
+    key = normalize_group_id(chat_id)
+    now = time.monotonic()
     if key in _BUSY:
-        await event.reply("⏳ تگ کاربران این گروه در صف سریع در حال انجام است."); return True
-    if now - _LAST.get(key, -9999) < 60:
-        await event.reply("⏳ لطفاً ۶۰ ثانیه بعد دوباره تلاش کنید."); return True
+        await event.reply("⏳ تگ کاربران این گروه در صف سریع در حال انجام است.")
+        return
+    if now - _LAST.get(key, -9999) < COOLDOWN:
+        await event.reply("⏳ لطفاً ۶۰ ثانیه بعد دوباره تلاش کنید.")
+        return
     _BUSY.add(key)
     try:
-        # Explicitly fetch the member list, not admins or registered members.
-        peer = await bot.client.get_input_entity(group_peer(bot, chat_id))
+        members = []
+        seen = set()
         participants = await _fetch_users(bot, chat_id, count)
-        members=[]; seen=set()
         for user in participants:
             uid = _id(getattr(user, "id", None))
             if uid and uid not in seen and not getattr(user, "bot", False):
-                seen.add(uid); members.append(user)
-            if len(members) >= count: break
+                seen.add(uid)
+                members.append(user)
+            if len(members) >= count:
+                break
         if not members:
-            await event.reply("🦊 کاربری برای تگ‌کردن پیدا نشد."); return True
-        # همهٔ افراد در یک پیام واحد؛ هر نام entity منشن واقعی خودش را دارد.
+            await event.reply("🦊 کاربری برای تگ‌کردن پیدا نشد.")
+            return
         prefix = "👥 کاربران گروه:\n"
         parts = [prefix]
         entities = []
-        cursor = len(prefix.encode("utf-16-le")) // 2
+        cursor = _u16(prefix)
         for index, user in enumerate(members):
             if index:
                 separator = "، "
                 parts.append(separator)
-                cursor += len(separator.encode("utf-16-le")) // 2
+                cursor += _u16(separator)
             username = str(getattr(user, "username", "") or "").strip().lstrip("@")
             if username and re.fullmatch(r"[A-Za-z0-9_]{3,32}", username):
                 label = "@" + username
-                entity = types.MessageEntityMention(
-                    offset=cursor, length=len(label.encode("utf-16-le")) // 2)
+                entity = types.MessageEntityMention(offset=cursor, length=_u16(label))
             else:
                 label = " ".join(str(value) for value in (
                     getattr(user, "first_name", None), getattr(user, "last_name", None))
                     if value).strip() or "کاربر"
-                try:
-                    input_user = utils.get_input_user(user)
-                    entity = types.InputMessageEntityMentionName(
-                        offset=cursor, length=len(label.encode("utf-16-le")) // 2,
-                        user_id=input_user)
-                except Exception as error:
-                    raise ValueError("شناسهٔ منشنِ یکی از اعضا در دسترس نیست") from error
+                input_user = utils.get_input_user(user)
+                entity = types.InputMessageEntityMentionName(
+                    offset=cursor, length=_u16(label), user_id=input_user)
             parts.append(label)
             entities.append(entity)
-            cursor += len(label.encode("utf-16-le")) // 2
+            cursor += _u16(label)
         message = "".join(parts)
-        # سقف محافظه‌کارانهٔ متن برای جلوگیری از ردشدن پیام توسط API.
         if cursor > 3800:
-            await event.reply("⚠️ فهرست انتخابی در یک پیام جا نمی‌شود. تعداد کمتری مثل «تگ کاربران ۱۰۰» را انتخاب کنید.")
-            return True
-        try:
-            await asyncio.wait_for(
-                event.respond(message, formatting_entities=entities), timeout=20)
-        except Exception as error:
-            try: bot.logger.log_error(f"USER TAG single-message send failed group={key}: {error!r}")
-            except Exception: pass
-            await event.reply("❌ ارسال پیام یکپارچهٔ تگ‌ها ناموفق بود؛ هیچ پیام جداگانه‌ای ارسال نشد.")
-            return True
-        sent = len(members)
+            await event.reply("⚠️ فهرست انتخابی در یک پیام جا نمی‌شود. لطفاً تعداد کمتری را انتخاب کنید.")
+            return
+        await asyncio.wait_for(
+            event.respond(message, formatting_entities=entities), timeout=20)
         _LAST[key] = time.monotonic()
-        await event.reply(f"✅ {sent} کاربر در یک پیام تگ شدند.")
-        return True
-    except Exception as exc:
-        try: bot.logger.log_error(f"USER TAG failed group={key}: {exc!r}")
-        except Exception: pass
-        await event.reply("❌ دریافت فهرست کاربران یا تگ‌کردن ناموفق بود؛ گروه ممکن است فهرست کامل اعضا را ارائه نکند.")
-        return True
+        await event.reply(f"✅ {len(members)} کاربر در یک پیام تگ شدند.")
+    except Exception as error:
+        try:
+            bot.logger.log_error(f"USER TAG failed group={key}: {error!r}")
+        except Exception:
+            pass
+        await event.reply("❌ دریافت فهرست کاربران یا ارسال تگ یکپارچه ناموفق بود؛ هیچ پیام جداگانه‌ای ارسال نشد.")
     finally:
         _BUSY.discard(key)

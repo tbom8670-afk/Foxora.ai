@@ -9456,6 +9456,15 @@ async def handle_new_message(bot, event):
         # بازی جرعت حقیقت
         clean_text = message_text.strip()
 
+        # 🦊 انتخاب تعداد تگ کاربران؛ انتخابِ منوی فعال پیش از منوی عمومی مصرف می‌شود.
+        try:
+            if await user_tagging.handle_selection(
+                    bot, event, chat_id, user_id, sender, clean_text):
+                return
+        except Exception as _tag_choice_error:
+            bot.logger.log_error(f"USER TAG CHOICE FAILED: {_tag_choice_error!r}")
+            return
+
         # 🧭 انتخاب بخش از منوی «لیست ادمینی»: عدد ۱ تا ۱۰ (فارسی یا
         # انگلیسی)، با ریپلای یا بدون آن، فقط تا ۱۰ دقیقه بعد از ارسال منوی
         # همان چت. بعد از انقضا عدد دیگر مصرف نمی‌شود و مثل هر پیام عادی
