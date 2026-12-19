@@ -8,10 +8,10 @@ from modules.admin_storage import is_admin
 from modules import support_access
 from modules.manage_features.peers import group_peer
 try:
-    from splusthon.tl import types
+    from splusthon.tl import functions, types
     from splusthon import utils
 except ImportError:
-    types = utils = None
+    functions = types = utils = None
 
 COMMAND = "تگ کاربران"
 _BUSY = set()
@@ -28,6 +28,43 @@ def _id(value):
         return value if value > 0 else None
     except (TypeError, ValueError):
         return None
+
+
+async def _fetch_users(bot, chat_id, limit):
+    """Fetch recent members with the protocol filter and map participant IDs to users."""
+    peer = await asyncio.wait_for(
+        bot.client.get_input_entity(group_peer(bot, chat_id)), timeout=8)
+    if getattr(peer, "channel_id", None) is None:
+        # Basic chats are handled by the client helper; channels require raw pages.
+        return list(await asyncio.wait_for(
+            bot.client.get_participants(
+                peer, limit=limit, filter=types.ChannelParticipantsRecent()),
+            timeout=20))
+    channel = utils.get_input_channel(peer)
+    found, seen, offset = [], set(), 0
+    while len(found) < limit:
+        page_limit = min(PAGE_SIZE, limit - len(found))
+        response = await asyncio.wait_for(bot.client(functions.channels.GetParticipantsRequest(
+            channel=channel, filter=types.ChannelParticipantsRecent(),
+            offset=offset, limit=page_limit, hash=0)), timeout=12)
+        roles = getattr(response, "participants", None) or []
+        users = getattr(response, "users", None) or []
+        by_id = {_id(getattr(user, "id", None)): user for user in users
+                 if _id(getattr(user, "id", None)) is not None}
+        if not roles:
+            break
+        for role in roles:
+            uid = _id(getattr(role, "user_id", None))
+            user = by_id.get(uid)
+            if uid and user is not None and uid not in seen:
+                seen.add(uid)
+                found.append(user)
+                if len(found) >= limit:
+                    break
+        offset += len(roles)
+        if len(roles) < page_limit:
+            break
+    return found
 
 
 def _authorized(chat_id, actor, sender):
@@ -68,7 +105,7 @@ async def handle(bot, event, chat_id, actor_id, sender, text, *, edited=False):
     try:
         # Explicitly fetch the member list, not admins or registered members.
         peer = await bot.client.get_input_entity(group_peer(bot, chat_id))
-        participants = await asyncio.wait_for(bot.client.get_participants(peer, limit=count), timeout=20)
+        participants = await _fetch_users(bot, chat_id, count)
         members=[]; seen=set()
         for user in participants:
             uid = _id(getattr(user, "id", None))
