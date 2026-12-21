@@ -40,6 +40,8 @@ from modules.broadcast_state import (
 )
 from modules.group_id import normalize_group_id
 from modules.owner_check import is_global_owner
+from modules import support_operator as _support_operator
+from modules.support_operator import broadcast_state_key
 
 
 PROMPT = "📣 متن تبلیغ را ارسال کنید."
@@ -63,8 +65,8 @@ _CANCEL_WORDS = frozenset({"لغو", "❌ لغو"})
 
 
 def _state_key(owner_id):
-    """کلید session تبلیغات؛ جدا از session اطلاع‌رسانی همان مالک."""
-    return f"ads:{owner_id}"
+    """کلید session تبلیغات؛ جدا از session اطلاع‌رسانی همان حساب."""
+    return f"ads:{broadcast_state_key(owner_id)}"
 
 
 def match_ads_trigger(text):
@@ -134,7 +136,7 @@ async def _collect_private_audience(bot):
                 continue
             if user_id == int(getattr(bot, "bot_account_id", 0) or 0):
                 continue
-            if is_global_owner(user_id):
+            if _support_operator.is_owner_or_support_operator(user_id, is_global_owner):
                 continue
             audience[key] = (user_id, entity if entity is not None else user_id)
     except Exception as error:
@@ -215,7 +217,7 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
     ``origin_key``: کلید گروه وقتی دستور از داخل گروه شروع شده؛ ``None``
     یعنی مسیر پیوی — دقیقاً قرارداد مسیر گروهی اطلاع‌رسانی.
     """
-    if not is_global_owner(owner_id):
+    if not _support_operator.is_owner_or_support_operator(owner_id, is_global_owner):
         return False
     raw_text = getattr(getattr(event, "message", None), "message", None) or text or ""
     text = normalize_command_text(text if text is not None else raw_text)
@@ -249,7 +251,7 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
             if ad_text is None:
                 return False
             # همان قفل سراسری اطلاع‌رسانی: دو ارسال همگانی هم‌زمان نه.
-            if not acquire_broadcast_slot(owner_id):
+            if not acquire_broadcast_slot(broadcast_state_key(owner_id)):
                 await _ads_reply(
                     bot, event, "⏳ یک ارسال همگانی در حال انجام است."
                 )
@@ -270,7 +272,7 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
                     f"AD BROADCAST FINISHED owner_id={owner_id}"
                 )
             finally:
-                release_broadcast_slot(owner_id)
+                release_broadcast_slot(broadcast_state_key(owner_id))
                 clear(key)
             return True
 
@@ -315,6 +317,8 @@ async def handle_group_ads(bot, event, owner_id, text):
 
     chat_key = str(normalize_group_id(getattr(event, "chat_id", None)))
     normalized = normalize_command_text(text)
+    if not _support_operator.is_owner_or_support_operator(owner_id, is_global_owner):
+        return False
     if match_ads_trigger(normalized) is not None:
         return await handle_private_ads(
             bot, event, owner_id, text, origin_key=chat_key

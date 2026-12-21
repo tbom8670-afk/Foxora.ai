@@ -118,7 +118,9 @@ def test_audience_from_dialogs_excludes_non_users():
     assert [user_id for user_id, _ in audience] == [11, 22]
 
 
-def test_non_owner_gets_nothing():
+def test_non_owner_gets_nothing(monkeypatch):
+    monkeypatch.setattr(ads._support_operator, "is_owner_or_support_operator",
+                        lambda user_id, owner_check=None, support_check=None: False)
     bot = _bot([_dialog(11)])
     event = FakeEvent("ارسال تبلیغات", user_id=12345)
     assert asyncio.run(

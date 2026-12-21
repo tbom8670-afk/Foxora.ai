@@ -37,6 +37,7 @@ from modules.broadcast_state import (
 )
 from modules.group_id import normalize_group_id
 from modules.group_storage import is_active, load_groups
+from modules.support_operator import broadcast_state_key
 
 
 PROMPT = "📢 متن اطلاع‌رسانی یا عکس با کپشن را ارسال کنید."
@@ -330,6 +331,8 @@ async def handle_private_broadcast(bot, event, owner_id, text, origin_key=None):
     # entity دست‌نخورده بمانند.
     text = normalize_command_text(text if text is not None else raw_text)
     entities = _extract_message_entities(event)
+    # نشست اپراتور پشتیبانی از نشست مالک سراسری جداست.
+    owner_id = broadcast_state_key(owner_id)
     state = get(owner_id)
     _log_phase(
         bot,
@@ -414,7 +417,7 @@ async def handle_private_broadcast(bot, event, owner_id, text, origin_key=None):
             # قفل سراسری: حتی اگر رویداد «تایید» دوباره تحویل داده شود (تپ
             # دوباره، replay بعد از reconnect یا هر مسیر دیگر)، ارسال دوم
             # هم‌زمان شروع نمی‌شود.
-            if not acquire_broadcast_slot(owner_id):
+            if not acquire_broadcast_slot(broadcast_state_key(owner_id)):
                 _log_phase(
                     bot,
                     "BROADCAST REJECTED",
@@ -457,7 +460,7 @@ async def handle_private_broadcast(bot, event, owner_id, text, origin_key=None):
                 )
                 _log_phase(bot, "BROADCAST FINISHED", owner_id)
             finally:
-                release_broadcast_slot(owner_id)
+                release_broadcast_slot(broadcast_state_key(owner_id))
                 clear(owner_id)
             return True
 
@@ -540,7 +543,7 @@ async def handle_group_broadcast(bot, event, owner_id, text):
         return await handle_private_broadcast(
             bot, event, owner_id, text, origin_key=chat_key
         )
-    state = get(owner_id)
+    state = get(broadcast_state_key(owner_id))
     if state and str(state.get("origin") or "") == chat_key:
         # ادامهٔ session همین گروه: بدنهٔ اطلاعیه یا تایید/لغو.
         return await handle_private_broadcast(bot, event, owner_id, text)

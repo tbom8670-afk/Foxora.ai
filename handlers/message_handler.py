@@ -7209,7 +7209,9 @@ async def handle_new_message(bot, event):
         # قبل از هر هندلر دیگری چک می‌شود تا بدنهٔ اطلاعیه (متن آزاد) توسط
         # بازی/حافظه/جستجو بلعیده نشود. برای بقیهٔ کاربران فقط یک مقایسهٔ
         # ارزان is_global_owner است.
-        if not getattr(event, "is_private", False) and is_global_owner(user_id):
+        from modules.support_access import is_support as _is_support_operator
+        _can_group_broadcast = is_global_owner(user_id) or _is_support_operator(user_id)
+        if not getattr(event, "is_private", False) and _can_group_broadcast:
             try:
                 from handlers.broadcast_handler import handle_group_broadcast
                 if await handle_group_broadcast(bot, event, user_id, message_text):

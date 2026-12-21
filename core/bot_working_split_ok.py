@@ -14,6 +14,7 @@ from modules import ConfigManager, SpamDetector, BotLogger, UserTracker, AdminAc
 from modules.jorat_haghighat import get_jorat, get_haghighat
 from modules.font_converter import make_fonts
 from modules.owner_check import get_owner, is_global_owner, normalize_username
+from modules.support_access import is_support
 from modules.owner_private import remember_owner_peer
 from modules.group_expiry import match_command as expiry_command
 from modules.group_expiry import sync_records as sync_expiry_records
@@ -2420,6 +2421,8 @@ class SoroushAntiSpamBot:
                         private_sender = await event.get_sender()
                     private_sender_id = getattr(private_sender, "id", None)
                     private_is_owner = is_global_owner(private_sender_id)
+                    # 📣 اپراتور پشتیبانی اجازهٔ «اطلاع رسانی» و «ارسال تبلیغات» دارد.
+                    private_can_broadcast = private_is_owner or is_support(private_sender_id)
                     normalized_trigger_text = normalize_broadcast_trigger(raw_text)
                     matched_trigger = match_broadcast_trigger(raw_text)
                     private_state = get_broadcast_state(private_sender_id)
@@ -2460,7 +2463,7 @@ class SoroushAntiSpamBot:
                     # handler. The handler performs its own normalization and
                     # exact trigger/state decision. An outer boolean matcher
                     # must never prevent a valid spelling from reaching it.
-                    if private_is_owner and (private_trigger or private_state):
+                    if private_can_broadcast and (private_trigger or private_state):
                         handled = await handle_private_broadcast(
                             self, event, private_sender_id, raw_text
                         )
@@ -2486,7 +2489,7 @@ class SoroushAntiSpamBot:
                         )
                     # 📣 «ارسال تبلیغات» مالک: همان قرارداد اطلاع‌رسانی،
                     # فقط وقتی دستور تبلیغات یا session آن فعال است.
-                    if private_is_owner and (
+                    if private_can_broadcast and (
                         match_ads_trigger(raw_text) is not None
                         or has_ads_session(private_sender_id)
                     ):
@@ -2669,6 +2672,7 @@ class SoroushAntiSpamBot:
                     private_sender = await event.get_sender()
                     private_sender_id = getattr(private_sender, "id", None)
                     private_is_owner = is_global_owner(private_sender_id)
+                    private_can_broadcast = private_is_owner or is_support(private_sender_id)
                     private_has_state = bool(get_broadcast_state(private_sender_id))
                     private_is_broadcast = is_broadcast_command(text)
                     self.logger.log_info(
@@ -2680,7 +2684,7 @@ class SoroushAntiSpamBot:
                         f"state_present={private_has_state}\n"
                         f"owner_check={private_is_owner}"
                     )
-                    if private_is_owner and (private_is_broadcast or private_has_state):
+                    if private_can_broadcast and (private_is_broadcast or private_has_state):
                         self.logger.log_info(
                             "BROADCAST COMMAND RECEIVED "
                             f"owner_id={private_sender_id} text={text!r}"
@@ -2700,7 +2704,7 @@ class SoroushAntiSpamBot:
                             f"owner_id={private_sender_id} text={text!r}"
                         )
                     # 📣 مسیر سریع «ارسال تبلیغات» مالک، کنار اطلاع‌رسانی.
-                    if private_is_owner and (
+                    if private_can_broadcast and (
                         match_ads_trigger(text) is not None
                         or has_ads_session(private_sender_id)
                     ):
@@ -3040,6 +3044,7 @@ class SoroushAntiSpamBot:
                     # silently stop the notification workflow.
                     sender_id = getattr(sender, "id", None)
                     _owner_ok = is_global_owner(sender_id)
+                    _can_broadcast = _owner_ok or is_support(sender_id)
                     if text == "پینگ":
                         from modules.ping_command import handle_ping
                         await handle_ping(event, sender_id, text)
@@ -3078,7 +3083,7 @@ class SoroushAntiSpamBot:
                             )
                         return
 
-                    if _owner_ok:
+                    if _can_broadcast:
                         self.logger.log_info(
                             "BROADCAST COMMAND RECEIVED "
                             f"owner_id={sender_id} text={text!r} event_out={event.out}"
