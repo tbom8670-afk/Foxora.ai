@@ -12247,7 +12247,7 @@ async def handle_new_message(bot, event):
             from modules import list_cleanup
             await list_cleanup.start(
                 bot, event, chat_id, user_id, sender, "ban",
-                resolved_chat=resolved_permission_chat)
+                resolved_chat=resolved_permission_chat, background=True)
             return
 
         # ===== گزارش فعالیت ادمین =====

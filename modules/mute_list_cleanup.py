@@ -44,12 +44,14 @@ class Counts:
     stopped: bool = False
     cancelled: bool = False
     error: bool = False
+    # برچسبِ ردیفِ اولِ قالب؛ برای «پاک لیست اخراج» «بن شده ها» می‌شود.
+    label: str = 'سکوت شده ها'
 
 
 def render(c):
     """Exactly five adjacent lines, native bold and header/footer quotes."""
     lines = [
-        f'● تعداد سکوت شده ها : {number(c.total)}',
+        f'● تعداد {c.label} : {number(c.total)}',
         f'☴ آزاد شده: {number(c.released)}',
         f'☴ بـررسی‌شده: {number(c.checked)}/{number(c.total)}',
         f'☴ در حـال آزاد شدن : {number(c.active)}',

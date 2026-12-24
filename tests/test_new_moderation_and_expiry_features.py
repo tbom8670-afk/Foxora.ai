@@ -370,7 +370,7 @@ def test_removed_name_mute_bounded_name_kick_and_existing_lists(tmp_path, monkey
         # ۳. اجرای «پاک لیست سکوت»
         event_clear_mute = FakeEvent(chat_id, owner, "پاک لیست سکوت")
         await handle_new_message(bot, event_clear_mute)
-        job = getattr(bot, '_mute_cleanup_task', None)
+        job = getattr(bot, '_list_cleanup_task', None)
         if job is not None:
             await job
         assert any("● تعداد سکوت شده ها : 𝟮" in r for r in event_clear_mute.replies)
@@ -406,10 +406,17 @@ def test_removed_name_mute_bounded_name_kick_and_existing_lists(tmp_path, monkey
         await handle_new_message(bot, event_list_kick)
         assert any("لیست کاربر اخراج شده توسط روباه" in r for r in event_list_kick.replies)
 
-        # ۶. اجرای «پاک لیست اخراج»
+        # ۶. اجرای «پاک لیست اخراج» (قالبِ زنده، مثل پاک لیست سکوت)
+        # کلاینتِ ساده؛ PagedClient فقط برای اسکنِ اخراجِ نام است و برای
+        # هر شناسه‌ای یک InputPeerChannel برمی‌گرداند.
+        bot.client = FakeClient(participants)
         event_clear_kick = FakeEvent(chat_id, owner, "پاک لیست اخراج")
         await handle_new_message(bot, event_clear_kick)
-        assert any("پاکسازی انجام شد تعداد = (" in r and "۲ نفر ) ✓" in r for r in event_clear_kick.replies)
+        job = getattr(bot, '_list_cleanup_task', None)
+        if job is not None:
+            await job
+        assert any("● تعداد بن شده ها : 𝟮" in r for r in event_clear_kick.replies)
+        assert {uid for _, uid in bot.admin_actions.unbanned} == {3001, 3002}
         assert bs.get_banned_list(chat_id) == []
 
     asyncio.run(_runner())

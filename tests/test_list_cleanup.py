@@ -94,18 +94,16 @@ def test_bounded_parallel_single_peer_and_batched_saves(setup, kind):
     seed(kind, range(1, 31))
     result = asyncio.run(lc.start(bot, event, 1, 77, None, kind))
     assert result == dict(released=30, failed=0, skipped=0)
-    assert s.maximum == (1 if kind == 'mute' else 3) and s.active == 0
+    assert s.maximum == 1 and s.active == 0
     assert s.resolutions == 1 and s.saves == 10
     assert len(s.runtime) == 30
     assert all(kw == {'persist': False} for _, _, kw in s.runtime)
     assert remaining(kind) == set()
-    if kind == 'mute':
-        assert len(s.replies) == 1
-        assert '● تعداد سکوت شده ها : 𝟯𝟬' in s.replies[0]
-        assert '☴ آزاد شده: 𝟯𝟬' in s.edits[-1]
-        assert s.edits[-1].endswith('پاکسازی انجام شد✅')
-    else:
-        assert 'شروع' in s.replies[0] and '۳۰ نفر' in s.replies[-1]
+    header = '● تعداد سکوت شده ها' if kind == 'mute' else '● تعداد بن شده ها'
+    assert len(s.replies) == 1
+    assert f'{header} : 𝟯𝟬' in s.replies[0]
+    assert '☴ آزاد شده: 𝟯𝟬' in s.edits[-1]
+    assert s.edits[-1].endswith('پاکسازی انجام شد✅')
     assert not bot._list_cleanup_running
     assert all(c[2].get('strict_ack') is True for c in s.calls) if kind == 'mute' else all(c[2]['update_storage'] is False for c in s.calls)
 
@@ -155,9 +153,11 @@ def test_flood_stops_without_retry_or_discard(setup, kind):
     bot, event, s = setup
     seed(kind, range(1, 10)); s.flood = {1}
     result = asyncio.run(lc.start(bot, event, 1, 77, None, kind))
-    assert result == dict(released=(0 if kind == 'mute' else 2), failed=(1 if kind == 'mute' else 7), skipped=0)
-    assert [uid for _, uid, _ in s.calls] == ([1] if kind == 'mute' else [1, 2, 3])
-    assert remaining(kind) == (set(range(1, 10)) if kind == 'mute' else {1, 4, 5, 6, 7, 8, 9})
+    # هر دو پاکسازی حالا ترتیبی‌اند: بنِ اول که فلود داد، همین‌جا متوقف
+    # می‌شود و هیچ درخواستِ دیگری زده نمی‌شود.
+    assert result == dict(released=0, failed=1, skipped=0)
+    assert [uid for _, uid, _ in s.calls] == [1]
+    assert remaining(kind) == set(range(1, 10))
 
 
 def test_duplicate_lock_and_send_failure_do_not_break_cleanup(setup):
@@ -242,8 +242,9 @@ def test_cancel_commits_inflight_batch_and_unlocks(setup, kind):
         with pytest.raises(asyncio.CancelledError):
             await job
     asyncio.run(run())
-    assert remaining(kind) == (set(range(2, 10)) if kind == 'mute' else {4, 5, 6, 7, 8, 9})
-    assert len(s.calls) == (1 if kind == 'mute' else 3) and s.active == 0
+    # هر دو پاکسازی حالا ترتیبی‌اند: فقط درخواستِ در جریان تمام می‌شود.
+    assert remaining(kind) == set(range(2, 10))
+    assert len(s.calls) == 1 and s.active == 0
     assert not bot._list_cleanup_running
 
 

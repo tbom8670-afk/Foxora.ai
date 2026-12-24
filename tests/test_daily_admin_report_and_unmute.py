@@ -266,7 +266,7 @@ def test_list_and_clear_formatting(tmp_path, monkeypatch):
         # تست پاک لیست سکوت
         event_clear_mute = FakeEvent(chat_id, owner, "پاک لیست سکوت")
         await handle_new_message(bot, event_clear_mute)
-        job = getattr(bot, '_mute_cleanup_task', None)
+        job = getattr(bot, '_list_cleanup_task', None)
         if job is not None:
             await job
         assert any("● تعداد سکوت شده ها : 𝟯" in r for r in event_clear_mute.replies)
@@ -288,10 +288,14 @@ def test_list_and_clear_formatting(tmp_path, monkeypatch):
         assert any(isinstance(e, MessageEntityBold) for e in entities_kick)
         assert any(isinstance(e, MessageEntityBlockquote) for e in entities_kick)
 
-        # تست پاک لیست اخراج
+        # تست پاک لیست اخراج (قالبِ زنده، مثل پاک لیست سکوت)
         event_clear_kick = FakeEvent(chat_id, owner, "پاک لیست اخراج")
         await handle_new_message(bot, event_clear_kick)
-        assert any("پاکسازی انجام شد تعداد = ( ۲ نفر ) ✓" in r for r in event_clear_kick.replies)
+        job = getattr(bot, '_list_cleanup_task', None)
+        if job is not None:
+            await job
+        assert any("● تعداد بن شده ها : 𝟮" in r for r in event_clear_kick.replies)
+        assert {uid for _, uid in bot.admin_actions.unbanned} == {201, 202}
         assert bs.get_banned_list(chat_id) == []
 
     asyncio.run(_runner())

@@ -29,7 +29,7 @@ def test_background_job_survives_dispatcher_deadline_and_releases_one_by_one(set
         assert dispatcher.submit(1, command, priority=PRIORITY_ADMIN, kind='admin')
         try:
             await dispatcher.join(timeout=.5)
-            job = bot._mute_cleanup_task
+            job = bot._list_cleanup_task
             assert job is not None and not job.done()
             assert dispatcher.stats['timed_out'] == 0
             assert (await job)['released'] == 8
@@ -165,10 +165,17 @@ def test_private_delivery_only_current_global_owner_no_public_fallback(setup, mo
     summary = diag.Summary(); summary.add('resolve_user', ValueError('private secret'))
     result = asyncio.run(REAL_DELIVER(bot, 1, live.Counts(total=1, failed=1), summary))
     assert result is (mode == 'normal')
-    assert len(calls) == (1 if mode in {'normal', 'send_failed'} else 0)
+    # «normal»: یک ارسال به مالک اصلی + یک کپی به هم‌مالکِ پشتیبانی؛
+    # هیچ fallback عمومی وجود ندارد.
+    assert len(calls) == (2 if mode == 'normal'
+                          else (1 if mode == 'send_failed' else 0))
     if calls:
         assert calls[0][0].user_id == 700 and calls[0][2]['parse_mode'] is None
         assert 'private secret' not in calls[0][1]
+    if mode == 'normal':
+        from modules.support_access import SUPPORT_USER_ID as _support_id
+        assert calls[1][0].user_id == _support_id
+        assert 'private secret' not in calls[1][1]
     assert not s.replies
 
 
