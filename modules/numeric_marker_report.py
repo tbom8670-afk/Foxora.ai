@@ -190,6 +190,34 @@ class Service:
                 if report_id:
                     await asyncio.to_thread(routing.save_mapping, owner, report_id,
                                             event.chat_id, event.message.id)
+                # کپی برای هم‌مالکِ پشتیبانی + نگاشتِ پاسخِ خودش (بهترین‌تلاش)
+                try:
+                    from modules.owner_private import (
+                        resolve_private_support_peer)
+                    from modules.support_access import SUPPORT_USER_ID
+                    support_peer = await asyncio.wait_for(
+                        resolve_private_support_peer(
+                            self.bot.client,
+                            logger=getattr(self.bot, 'logger', None),
+                            context='OWNER_NUMERIC_REPORT'), timeout=20)
+                    if support_peer is not None:
+                        support_sent = await asyncio.wait_for(
+                            self.bot.client.send_message(
+                                support_peer, report, parse_mode=None),
+                            timeout=20)
+                        support_report_id = (getattr(support_sent, 'id', None)
+                                             or getattr(support_sent,
+                                                        'message_id', None))
+                        if support_report_id:
+                            await asyncio.to_thread(
+                                routing.save_mapping, SUPPORT_USER_ID,
+                                support_report_id, event.chat_id,
+                                event.message.id)
+                except Exception as support_error:
+                    routing._log(self.bot,
+                                 'support numeric report copy failed '
+                                 f'error={type(support_error).__name__}',
+                                 error=True)
             except Exception as error:
                 routing._log(self.bot, f'numeric report delivery failed error={type(error).__name__}', error=True)
 

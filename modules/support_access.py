@@ -1,8 +1,9 @@
-"""Group-scoped virtual owner role for Foxora support.
+"""Foxora support identity: the constant numeric co-owner.
 
 Authentication is the exact numeric Soroush user ID below, never a username.
-This role applies in group chats only and is intentionally separate from the
-bot's global-owner identity and from the owner_id stored for each group.
+``modules.owner_check`` treats this ID as a second global owner (full owner
+parity, reports included); ``is_support_group_owner`` additionally keeps the
+group-scoped virtual-owner role available.
 """
 from __future__ import annotations
 

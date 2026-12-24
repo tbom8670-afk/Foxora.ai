@@ -77,6 +77,15 @@ async def deliver(bot, chat_id, result, report):
         try:
             sent = await asyncio.wait_for(bot.client.send_message(
                 peer, report.text(chat_id, result), parse_mode=None), 15)
+            if sent is not None and sent is not False:
+                try:
+                    from modules.owner_private import send_report_to_support
+                    await send_report_to_support(
+                        bot.client, report.text(chat_id, result),
+                        logger=getattr(bot, 'logger', None),
+                        context='FULL_PURGE_DIAGNOSTICS', send_timeout=15)
+                except Exception:
+                    pass
             return sent is not None and sent is not False
         finally:
             DISPATCH_ACTIVE_VAR.reset(token)

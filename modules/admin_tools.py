@@ -1228,13 +1228,8 @@ def get_global_owner_id():
 
 
 def is_global_owner(user_id) -> bool:
-    """مالکِ سراسری ربات؟ (پوشش امن روی همان منبع واحد پروژه)"""
+    """مالک سراسری یا هم‌مالکِ پشتیبانی؟ (همان منبع واحد پروژه)"""
     if user_id is None:
         return False
-    owner = get_global_owner_id()
-    if owner is None:
-        return False
-    try:
-        return int(user_id) == int(owner)
-    except (TypeError, ValueError):
-        return False
+    from modules.owner_check import is_global_owner as _is_global_owner
+    return _is_global_owner(user_id)

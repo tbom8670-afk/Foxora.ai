@@ -399,6 +399,27 @@ async def send_perf_report_to_owner(bot: Any, *, context: str = "PERF_REPORT",
         except Exception as error:
             if logger is not None:
                 logger.log_error(f"PERF REPORT send failed {error!r}")
+    # کپیِ گزارش برای هم‌مالکِ پشتیبانی (بهترین‌تلاش؛ مسیرِ مالک را نمی‌شکند)
+    try:
+        from modules.owner_private import resolve_private_support_peer
+        support_target = await resolve_private_support_peer(
+            client, logger=logger, context=context)
+        if support_target is not None:
+            for piece in _chunk(report):
+                try:
+                    support_result = client.send_message(support_target, piece)
+                    if inspect.isawaitable(support_result):
+                        await asyncio.wait_for(support_result,
+                                               timeout=send_timeout)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    break
+    except asyncio.CancelledError:
+        raise
+    except Exception as support_error:
+        if logger is not None:
+            logger.log_error(f"PERF REPORT support copy failed {support_error!r}")
     if logger is not None and sent_any:
         try:
             logger.log_info("PERF REPORT SENT TO OWNER PV "

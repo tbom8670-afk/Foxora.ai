@@ -26,6 +26,7 @@ from modules.owner_private import (
     OwnerPrivateResolveError,
     peer_user_id,
     resolve_private_owner_peer,
+    resolve_private_support_peer,
 )
 from modules.runtime_paths import (
     INSTANCE_NAME,
@@ -311,6 +312,15 @@ async def deliver_pending_reports(
 
     target = await _resolve_private_owner(client, logger)
     owner_id = peer_user_id(target)
+    # کپیِ گزارش‌ها برای هم‌مالکِ پشتیبانی — بهترین‌تلاش، بدون وضعیتِ جداگانه؛
+    # هرگز مسیرِ مالک اصلی را نمی‌شکند و چیزی را دوباره‌کاری نمی‌کند.
+    support_target = None
+    try:
+        support_target = await resolve_private_support_peer(
+            client, logger=logger, context="WATCHDOG_CRASH")
+    except Exception as support_error:
+        _log(logger, "info",
+             f"WATCHDOG SUPPORT PRIVATE RESOLVE SKIPPED error={support_error!r}")
     delivered = 0
 
     for snapshot in list(state["pending"]):
@@ -353,6 +363,17 @@ async def deliver_pending_reports(
         state["sent"][fingerprint] = time.time()
         state["suppressed"].pop(fingerprint, None)
         save_state(state, state_path)
+        if support_target is not None:
+            try:
+                for chunk in chunks:
+                    support_result = client.send_message(support_target, chunk)
+                    if inspect.isawaitable(support_result):
+                        await asyncio.wait_for(support_result,
+                                               timeout=send_timeout)
+            except Exception as support_error:
+                _log(logger, "error",
+                     "WATCHDOG SUPPORT REPORT FAILED "
+                     f"incident={incident_id} error={support_error!r}")
         delivered += 1
         _log(
             logger,

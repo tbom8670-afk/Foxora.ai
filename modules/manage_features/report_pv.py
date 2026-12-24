@@ -323,6 +323,32 @@ async def deliver(bot, chat_id, case, event=None, logger=None) -> bool:
     remember(owner_id, chat_id, case_id, message_id)
     _log(bot, f"sent chat={chat_id} case={case_id} owner={owner_id} "
               f"message={message_id}")
+    # کپیِ کارت برای هم‌مالکِ پشتیبانی تا بتواند تایید/لغو کند (بهترین‌تلاش).
+    from modules.support_access import SUPPORT_USER_ID
+    if str(owner_id) != str(SUPPORT_USER_ID):
+        try:
+            from modules.owner_private import resolve_private_support_peer
+            support_peer = await resolve_private_support_peer(
+                bot.client, logger=getattr(bot, "logger", None),
+                context="REPORT PV")
+        except Exception as support_error:
+            support_peer = None
+            _log(bot, f"support card resolve failed error={support_error!r}")
+        if support_peer is not None:
+            try:
+                support_sent = await asyncio.wait_for(
+                    send(support_peer, text, **kwargs), timeout=SEND_TIMEOUT)
+                support_message_id = (getattr(support_sent, "id", None)
+                                      or getattr(support_sent,
+                                                 "message_id", None))
+                if support_message_id:
+                    remember(SUPPORT_USER_ID, chat_id, case_id,
+                             support_message_id)
+                    _log(bot, f"support card copied chat={chat_id} "
+                              f"case={case_id} message={support_message_id}")
+            except Exception as support_error:
+                _log(bot, f"support card copy failed error={support_error!r}",
+                     error=True)
     return True
 
 
@@ -344,8 +370,10 @@ async def decide(bot, chat_id, case_id, owner_id, approve, *, actor=None,
     if case is None:
         return False, "این گزارش پیدا نشد"
     case_owner = case.get("owner_id")
+    from modules.owner_check import is_global_owner as _is_global_owner
     if (case_owner is not None and str(case_owner) != str(owner_id)
-            and not support_access.is_support_group_owner(chat_id, owner_id)):
+            and not support_access.is_support_group_owner(chat_id, owner_id)
+            and not _is_global_owner(owner_id)):
         return False, "فقط مالک ثبت‌شده می‌تواند تصمیم بگیرد"
     if case_owner is None and not access.is_owner(chat_id, owner_id):
         return False, "فقط مالک ثبت‌شده می‌تواند تصمیم بگیرد"

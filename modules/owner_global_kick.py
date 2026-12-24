@@ -123,6 +123,17 @@ async def reply(bot, event, actor, text):
                 bot.client, logger=getattr(bot, 'logger', None), context='OWNER_GLOBAL_KICK'), timeout=20)
             if peer is not None and is_global_owner(actor):
                 await asyncio.wait_for(bot.client.send_message(peer, text, parse_mode=None), timeout=15)
+            from modules import support_access as _support_access
+            if _support_access.is_support(actor):
+                from modules.owner_private import (
+                    resolve_private_support_peer)
+                support_peer = await asyncio.wait_for(
+                    resolve_private_support_peer(
+                        bot.client, logger=getattr(bot, 'logger', None),
+                        context='OWNER_GLOBAL_KICK'), timeout=20)
+                if support_peer is not None:
+                    await asyncio.wait_for(bot.client.send_message(
+                        support_peer, text, parse_mode=None), timeout=15)
         except Exception as fallback:
             log(bot, f'private reply failed error={type(fallback).__name__}')
 

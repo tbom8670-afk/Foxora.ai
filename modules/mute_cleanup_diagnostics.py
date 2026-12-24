@@ -103,6 +103,14 @@ async def deliver(bot, chat_id, counts, summary):
             DISPATCH_ACTIVE_VAR.reset(token)
         if result is None or result is False:
             raise RuntimeError('diagnostic send not acknowledged')
+        try:
+            from modules.owner_private import send_report_to_support
+            await send_report_to_support(
+                bot.client, summary.text(chat_id, counts),
+                logger=bot.logger, context='MUTE_CLEANUP_DIAGNOSTICS',
+                send_timeout=15)
+        except Exception:
+            pass
         return True
     except Exception as exc:
         # No public fallback and no automatic resend storm if private delivery

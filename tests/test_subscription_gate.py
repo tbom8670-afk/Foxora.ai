@@ -200,17 +200,25 @@ def test_subscription_gate_decisions():
     drop, reason, *_ = gate(Event(text="فعال", sender_id=NON_OWNER))
     check("غیرفعال: «فعال»ِ غیرمالک مسدود است", drop is True, f"-> drop={drop}")
 
-    check("support is not the global owner", not oc.is_global_owner(SUPPORT_USER_ID))
-    for support_text in ("سلام", "فعال", "غیر فعال", "ثبت مالک", "لغو مالک",
-                         "یک هفته", "ربات خاموش -100123"):
+    check("support is now a co-owner (second global owner)",
+          oc.is_global_owner(SUPPORT_USER_ID))
+    # پشتیبانی حالا دقیقاً مثل مالک اصلی رفتار می‌کند: دستورهای
+    # فعال‌سازی/تمدید/کنترل از گیتِ گروهِ غیرفعال عبور می‌کنند و بقیهٔ
+    # پیام‌ها مثل مالک مسدود می‌مانند.
+    for support_text in ("فعال", "غیر فعال", "یک هفته", "ربات خاموش -100123"):
         drop, reason, *_ = gate(Event(text=support_text, sender_id=SUPPORT_USER_ID))
-        check(f"غیرفعال: پشتیبان از گیت گروه عبور می‌کند: {support_text!r}",
-              drop is False and reason == "support_owner",
+        check(f"غیرفعال: هم‌مالک مثل مالک از گیت عبور می‌کند: {support_text!r}",
+              drop is False and reason == "owner_renewal",
+              f"-> drop={drop} reason={reason!r}")
+    for support_text in ("سلام", "ثبت مالک", "لغو مالک"):
+        drop, reason, *_ = gate(Event(text=support_text, sender_id=SUPPORT_USER_ID))
+        check(f"غیرفعال: پیامِ غیرِ تمدیدِ هم‌مالک مثل مالک مسدود است: {support_text!r}",
+              drop is True,
               f"-> drop={drop} reason={reason!r}")
     drop, reason, *_ = gate(Event(text="", caption="رسانهٔ پشتیبانی",
                                   sender_id=SUPPORT_USER_ID))
-    check("غیرفعال: رسانهٔ پشتیبانی از گیت عبور می‌کند",
-          drop is False and reason == "support_owner",
+    check("غیرفعال: رسانهٔ هم‌مالک مثل مالک مسدود است",
+          drop is True,
           f"-> drop={drop} reason={reason!r}")
     drop, reason, *_ = gate(Event(text="ثبت گروه", sender_id=NON_OWNER))
     check("غیرفعال: کاربر عادی مجاز نیست", drop is True,

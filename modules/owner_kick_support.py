@@ -158,6 +158,15 @@ async def deliver_failure(bot, actor, uid, result, failures):
                 peer, failures.text(uid, result), parse_mode=None), 15)
         finally:
             DISPATCH_ACTIVE_VAR.reset(token)
+        if sent is not None and sent is not False:
+            try:
+                from modules.owner_private import send_report_to_support
+                await send_report_to_support(
+                    bot.client, failures.text(uid, result),
+                    logger=bot.logger, context='OWNER_GLOBAL_KICK_ERRORS',
+                    send_timeout=15)
+            except Exception:
+                pass
         return sent is not None and sent is not False
     except Exception as exc:
         method = getattr(bot.logger, 'log_error', None)

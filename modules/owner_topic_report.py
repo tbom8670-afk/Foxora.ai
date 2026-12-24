@@ -144,14 +144,16 @@ def _reply_id(event):
 def _owner_private(event, sender_id):
     if not is_global_owner(sender_id):
         return False
-    owner = get_owner().get('user_id')
+    # هم مالک اصلی و هم هم‌مالکِ پشتیبانی حقِ پاسخِ «هشدار:» از پیوی خود را دارد.
+    from modules.support_access import SUPPORT_USER_ID
+    allowed = {str(get_owner().get('user_id')), str(SUPPORT_USER_ID)}
     msg = getattr(event, 'message', None)
     peer = getattr(msg, 'peer_id', None)
     peer_user = getattr(peer, 'user_id', None)
     if peer_user is not None:
-        return str(peer_user) == str(owner)
+        return str(peer_user) in allowed
     return (getattr(event, 'is_private', False)
-            and str(getattr(event, 'chat_id', '')) == str(owner))
+            and str(getattr(event, 'chat_id', '')) in allowed)
 
 
 async def handle_owner_reply(bot, event):
@@ -290,6 +292,28 @@ async def _deliver(bot, event, owner_id, chat_id, message_id, text, sender_id):
             if not report_id:
                 raise RuntimeError('report sent but returned message ID missing')
             await asyncio.to_thread(save_mapping, owner_id, report_id, chat_id, message_id)
+            # کپی برای هم‌مالکِ پشتیبانی + نگاشتِ پاسخِ خودش (بهترین‌تلاش)
+            try:
+                from modules.owner_private import resolve_private_support_peer
+                from modules.support_access import SUPPORT_USER_ID
+                support_peer = await asyncio.wait_for(resolve_private_support_peer(
+                    bot.client, logger=getattr(bot, 'logger', None),
+                    context='OWNER_TOPIC_REPORT'), timeout=20)
+                if support_peer is not None and str(owner_id) != str(SUPPORT_USER_ID):
+                    support_sent = await asyncio.wait_for(
+                        bot.client.send_message(support_peer, payload,
+                                                formatting_entities=entities),
+                        timeout=20)
+                    support_report_id = (getattr(support_sent, 'id', None)
+                                         or getattr(support_sent,
+                                                    'message_id', None))
+                    if support_report_id:
+                        await asyncio.to_thread(save_mapping, SUPPORT_USER_ID,
+                                                support_report_id, chat_id,
+                                                message_id)
+            except Exception as support_error:
+                _log(bot, f'support report copy failed error={type(support_error).__name__}',
+                     error=True)
             _log(bot, f'delivered group={chat_id} message={message_id} report={report_id}')
     except Exception as error:
         _log(bot, f'delivery failed group={chat_id} message={message_id} error={type(error).__name__}', error=True)

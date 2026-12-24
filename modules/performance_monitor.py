@@ -335,6 +335,13 @@ class SlowProcessMonitor:
             result = self.client.send_message(target, text)
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=self.send_timeout)
+            try:
+                from modules.owner_private import send_report_to_support
+                await send_report_to_support(
+                    self.client, text, context=context,
+                    send_timeout=self.send_timeout)
+            except Exception:
+                pass
             return True
         except asyncio.CancelledError:
             raise

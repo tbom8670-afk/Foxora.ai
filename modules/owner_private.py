@@ -17,11 +17,16 @@ from typing import Any, List, Optional
 from modules.atomic_write import write_json
 from modules.owner_check import get_owner
 from modules.runtime_paths import runtime_config_file
+from modules.support_access import SUPPORT_USER_ID
 
 
 PEER_FILE = runtime_config_file("owner_peer.json", migrate=False)
 _PEER_CACHE = {}
 _PERSISTED_ACCESS_HASH = {}
+# هم‌مالکِ پشتیبانی: نشانی و کشِ اختصاصی خودش تا هرگز با مالک اصلی قاطی نشود.
+SUPPORT_PEER_FILE = runtime_config_file("support_peer.json", migrate=False)
+_SUPPORT_PEER_CACHE = {}
+_SUPPORT_PERSISTED_ACCESS_HASH = {}
 
 
 class OwnerPrivateResolveError(RuntimeError):
@@ -91,31 +96,57 @@ def current_owner_user_id() -> int:
     return owner_id
 
 
-async def _persist_owner_peer(
-    owner_id: int,
+def current_support_user_id() -> int:
+    """شناسهٔ ثابت هم‌مالکِ پشتیبانی (همیشه پیکربندی‌شده)."""
+    return int(SUPPORT_USER_ID)
+
+
+async def _persist_user_peer(
+    peer_file: Any,
+    persisted_map: dict,
+    user_id: int,
     access_hash: int,
     logger: Any = None,
 ) -> None:
     payload = {
         "version": 1,
-        "owner_id": int(owner_id),
+        "owner_id": int(user_id),
         "access_hash": int(access_hash),
         "updated_at": time.time(),
     }
     try:
-        await asyncio.to_thread(write_json, PEER_FILE, payload, indent=2)
+        await asyncio.to_thread(write_json, peer_file, payload, indent=2)
         try:
-            PEER_FILE.chmod(0o600)
+            peer_file.chmod(0o600)
         except OSError:
             pass
-        _PERSISTED_ACCESS_HASH[int(owner_id)] = int(access_hash)
+        persisted_map[int(user_id)] = int(access_hash)
     except Exception as error:
         _log(
             logger,
             "error",
             "OWNER PRIVATE PEER PERSIST FAILED "
-            f"owner_id={owner_id} error={error!r}",
+            f"owner_id={user_id} error={error!r}",
         )
+
+
+async def _persist_owner_peer(
+    owner_id: int,
+    access_hash: int,
+    logger: Any = None,
+) -> None:
+    await _persist_user_peer(
+        PEER_FILE, _PERSISTED_ACCESS_HASH, owner_id, access_hash, logger)
+
+
+async def _persist_support_peer(
+    support_id: int,
+    access_hash: int,
+    logger: Any = None,
+) -> None:
+    await _persist_user_peer(
+        SUPPORT_PEER_FILE, _SUPPORT_PERSISTED_ACCESS_HASH,
+        support_id, access_hash, logger)
 
 
 def _access_hash(peer: Any) -> Optional[int]:
@@ -133,21 +164,29 @@ async def remember_owner_peer(
     sender: Any = None,
     logger: Any = None,
 ) -> bool:
-    """Capture the current owner's real user peer from an incoming event.
+    """Capture the primary owner's (and support co-owner's) real user peer.
 
     SPlusthon user-bots cannot resolve an arbitrary numeric user with
     ``access_hash=0``.  Incoming owner messages carry the real User/InputPeer
     and access hash, which is safe to cache and persist for later background
-    reports.
+    reports.  The support co-owner's peer is captured the same way, so the
+    report copies reach its own private chat.
     """
     owner_id = current_owner_user_id()
+    targets = (
+        ("owner", owner_id, _PEER_CACHE, _PERSISTED_ACCESS_HASH,
+         _persist_owner_peer),
+        ("support", current_support_user_id(), _SUPPORT_PEER_CACHE,
+         _SUPPORT_PERSISTED_ACCESS_HASH, _persist_support_peer),
+    )
     sender_id = getattr(sender, "id", None)
     if sender_id is None and event is not None:
         sender_id = getattr(event, "sender_id", None)
     try:
-        if int(sender_id) != owner_id:
-            return False
+        sender_value = int(sender_id)
     except (TypeError, ValueError):
+        return False
+    if sender_value not in {user_id for _, user_id, *_ in targets}:
         return False
 
     candidates = []
@@ -179,45 +218,60 @@ async def remember_owner_peer(
                     f"error={error!r}",
                 )
 
-    for method, candidate in candidates:
-        try:
-            target = _validated_user_peer(candidate, owner_id, method)
-            access_hash = _access_hash(target)
-            if access_hash is None:
-                continue
-            previous = _access_hash(_PEER_CACHE.get(owner_id))
-            _PEER_CACHE[owner_id] = target
-            if previous != access_hash or _PERSISTED_ACCESS_HASH.get(owner_id) != access_hash:
-                asyncio.create_task(
-                    _persist_owner_peer(owner_id, access_hash, logger),
-                    name="persist-owner-private-peer",
-                )
-            _log(
-                logger,
-                "info",
-                "OWNER PRIVATE PEER CAPTURED "
-                f"owner_id={owner_id} method={method} "
-                f"peer_type={target.__class__.__name__}",
-            )
-            return True
-        except Exception:
+    owner_captured = False
+    for label, user_id, cache, persisted, persist in targets:
+        if sender_value != user_id:
             continue
-    return False
+        for method, candidate in candidates:
+            try:
+                target = _validated_user_peer(candidate, user_id, method)
+                access_hash = _access_hash(target)
+                if access_hash is None:
+                    continue
+                previous = _access_hash(cache.get(user_id))
+                cache[user_id] = target
+                if previous != access_hash or persisted.get(user_id) != access_hash:
+                    asyncio.create_task(
+                        persist(user_id, access_hash, logger),
+                        name=f"persist-{label}-private-peer",
+                    )
+                _log(
+                    logger,
+                    "info",
+                    f"{label.upper()} PRIVATE PEER CAPTURED "
+                    f"owner_id={user_id} method={method} "
+                    f"peer_type={target.__class__.__name__}",
+                )
+                if label == "owner":
+                    owner_captured = True
+                break
+            except Exception:
+                continue
+    return owner_captured
 
 
-def _persisted_owner_peer(owner_id: int) -> Any:
+def _persisted_user_peer(peer_file: Any, persisted_map: dict, user_id: int) -> Any:
     try:
         import json
         from splusthon import types
 
-        data = json.loads(PEER_FILE.read_text(encoding="utf-8"))
-        if int(data.get("owner_id")) != int(owner_id):
+        data = json.loads(peer_file.read_text(encoding="utf-8"))
+        if int(data.get("owner_id")) != int(user_id):
             return None
         access_hash = int(data["access_hash"])
-        _PERSISTED_ACCESS_HASH[int(owner_id)] = access_hash
-        return types.InputPeerUser(int(owner_id), access_hash)
+        persisted_map[int(user_id)] = access_hash
+        return types.InputPeerUser(int(user_id), access_hash)
     except (ImportError, OSError, KeyError, TypeError, ValueError):
         return None
+
+
+def _persisted_owner_peer(owner_id: int) -> Any:
+    return _persisted_user_peer(PEER_FILE, _PERSISTED_ACCESS_HASH, owner_id)
+
+
+def _persisted_support_peer(support_id: int) -> Any:
+    return _persisted_user_peer(
+        SUPPORT_PEER_FILE, _SUPPORT_PERSISTED_ACCESS_HASH, support_id)
 
 
 async def _dialog_owner_peer(client: Any, owner_id: int) -> Any:
@@ -249,50 +303,53 @@ async def _dialog_owner_peer(client: Any, owner_id: int) -> Any:
     return None
 
 
-async def resolve_private_owner_peer(
+async def _resolve_private_user_peer(
     client: Any,
+    user_id: int,
     *,
+    role: str,
+    cache: dict,
+    persisted_map: dict,
+    peer_file: Any,
     logger: Any = None,
     context: str = "OWNER_REPORT",
 ) -> Any:
-    """Return only a concrete private-user peer for the current ``get_owner()``.
+    """Return only a concrete private-user peer for ``user_id``.
 
     Resolution order is deliberately user-only:
 
-    1. owner peer captured from a real incoming message;
-    2. persisted owner peer/access hash;
+    1. peer captured from a real incoming message;
+    2. persisted peer/access hash;
     3. logged-in self peer, only when its ID matches;
     4. SPlusthon memory/session caches and private dialogs;
-    5. explicit ``PeerUser(owner_id)`` network fallback with full error log.
+    5. explicit ``PeerUser(user_id)`` network fallback with full error log.
 
     The final fallback may internally use ``GetUsersRequest``.  If it fails,
-    the complete traceback, owner ID and method are logged as requested.
+    the complete traceback, user ID and method are logged as requested.
     """
-    # Do not accept an owner ID from callers.  This prevents stale runtime or
-    # legacy call sites from injecting a former owner into report delivery.
-    configured_owner_id = current_owner_user_id()
     attempts: List[str] = []
 
     # Best path for a separate owner account: a real peer captured from an
     # owner message, containing the access hash that numeric IDs do not have.
     for method, candidate in (
-        ("captured_owner_peer", _PEER_CACHE.get(configured_owner_id)),
-        ("persisted_owner_peer", _persisted_owner_peer(configured_owner_id)),
+        ("captured_owner_peer", cache.get(user_id)),
+        ("persisted_owner_peer",
+         _persisted_user_peer(peer_file, persisted_map, user_id)),
     ):
         try:
-            target = _validated_user_peer(candidate, configured_owner_id, method)
+            target = _validated_user_peer(candidate, user_id, method)
             _log(
                 logger,
                 "info",
-                f"{context} OWNER PRIVATE RESOLVED "
-                f"owner_id={configured_owner_id} method={method} "
+                f"{context} {role} PRIVATE RESOLVED "
+                f"owner_id={user_id} method={method} "
                 f"peer_type={target.__class__.__name__}",
             )
             return target
         except Exception as error:
             attempts.append(_attempt_text(method, error))
 
-    # Self is valid only when the configured owner is the logged-in account.
+    # Self is valid only when the target account is the logged-in account.
     method = "get_me(input_peer=True)"
     get_me = getattr(client, "get_me", None)
     if callable(get_me):
@@ -300,12 +357,12 @@ async def resolve_private_owner_peer(
             candidate = get_me(input_peer=True)
             if inspect.isawaitable(candidate):
                 candidate = await candidate
-            target = _validated_user_peer(candidate, configured_owner_id, method)
+            target = _validated_user_peer(candidate, user_id, method)
             _log(
                 logger,
                 "info",
-                f"{context} OWNER PRIVATE RESOLVED "
-                f"owner_id={configured_owner_id} method={method} "
+                f"{context} {role} PRIVATE RESOLVED "
+                f"owner_id={user_id} method={method} "
                 f"peer_type={target.__class__.__name__}",
             )
             return target
@@ -317,19 +374,19 @@ async def resolve_private_owner_peer(
     # Cache-only path: never makes GetUsersRequest and never guesses chat type.
     method = "memory_entity_cache(user_id)"
     try:
-        cache = getattr(client, "_mb_entity_cache", None)
-        if cache is None:
+        cache_obj = getattr(client, "_mb_entity_cache", None)
+        if cache_obj is None:
             raise OwnerPrivateResolveError("memory entity cache unavailable")
-        entry = cache.get(configured_owner_id)
+        entry = cache_obj.get(user_id)
         if entry is None:
             raise OwnerPrivateResolveError("owner absent from memory entity cache")
         candidate = entry._as_input_peer()
-        target = _validated_user_peer(candidate, configured_owner_id, method)
+        target = _validated_user_peer(candidate, user_id, method)
         _log(
             logger,
             "info",
-            f"{context} OWNER PRIVATE RESOLVED "
-            f"owner_id={configured_owner_id} method={method} "
+            f"{context} {role} PRIVATE RESOLVED "
+            f"owner_id={user_id} method={method} "
             f"peer_type={target.__class__.__name__}",
         )
         return target
@@ -345,15 +402,15 @@ async def resolve_private_owner_peer(
         resolver = getattr(session, "get_input_entity", None)
         if not callable(resolver):
             raise OwnerPrivateResolveError("session entity cache unavailable")
-        candidate = resolver(types.PeerUser(configured_owner_id))
+        candidate = resolver(types.PeerUser(user_id))
         if inspect.isawaitable(candidate):
             candidate = await candidate
-        target = _validated_user_peer(candidate, configured_owner_id, method)
+        target = _validated_user_peer(candidate, user_id, method)
         _log(
             logger,
             "info",
-            f"{context} OWNER PRIVATE RESOLVED "
-            f"owner_id={configured_owner_id} method={method} "
+            f"{context} {role} PRIVATE RESOLVED "
+            f"owner_id={user_id} method={method} "
             f"peer_type={target.__class__.__name__}",
         )
         return target
@@ -365,21 +422,22 @@ async def resolve_private_owner_peer(
     # another message.
     method = "get_dialogs(private_user_id)"
     try:
-        candidate = await _dialog_owner_peer(client, configured_owner_id)
-        target = _validated_user_peer(candidate, configured_owner_id, method)
+        candidate = await _dialog_owner_peer(client, user_id)
+        target = _validated_user_peer(candidate, user_id, method)
         access_hash = _access_hash(target)
         if access_hash is not None:
-            _PEER_CACHE[configured_owner_id] = target
-            if _PERSISTED_ACCESS_HASH.get(configured_owner_id) != access_hash:
+            cache[user_id] = target
+            if persisted_map.get(user_id) != access_hash:
                 asyncio.create_task(
-                    _persist_owner_peer(configured_owner_id, access_hash, logger),
+                    _persist_user_peer(peer_file, persisted_map, user_id,
+                                       access_hash, logger),
                     name="persist-owner-private-peer",
                 )
         _log(
             logger,
             "info",
-            f"{context} OWNER PRIVATE RESOLVED "
-            f"owner_id={configured_owner_id} method={method} "
+            f"{context} {role} PRIVATE RESOLVED "
+            f"owner_id={user_id} method={method} "
             f"peer_type={target.__class__.__name__}",
         )
         return target
@@ -396,15 +454,15 @@ async def resolve_private_owner_peer(
         resolver = getattr(client, "get_input_entity", None)
         if not callable(resolver):
             raise OwnerPrivateResolveError("client resolver unavailable")
-        candidate = resolver(types.PeerUser(configured_owner_id))
+        candidate = resolver(types.PeerUser(user_id))
         if inspect.isawaitable(candidate):
             candidate = await candidate
-        target = _validated_user_peer(candidate, configured_owner_id, method)
+        target = _validated_user_peer(candidate, user_id, method)
         _log(
             logger,
             "info",
-            f"{context} OWNER PRIVATE RESOLVED "
-            f"owner_id={configured_owner_id} method={method} "
+            f"{context} {role} PRIVATE RESOLVED "
+            f"owner_id={user_id} method={method} "
             f"peer_type={target.__class__.__name__}",
         )
         return target
@@ -414,13 +472,111 @@ async def resolve_private_owner_peer(
         _log(
             logger,
             "error",
-            f"{context} OWNER PRIVATE RESOLVE FAILED "
-            f"owner_id={configured_owner_id} method={method} "
+            f"{context} {role} PRIVATE RESOLVE FAILED "
+            f"owner_id={user_id} method={method} "
             f"error_type={type(error).__name__} error={error!r} "
             f"attempts={' | '.join(attempts)}\n"
             f"traceback={full_traceback}",
         )
         raise OwnerPrivateResolveError(
-            f"could not resolve private owner user_id={configured_owner_id}; "
+            f"could not resolve private {role.lower()} user_id={user_id}; "
             f"last_method={method}; error={error!r}"
         ) from error
+
+
+async def resolve_private_owner_peer(
+    client: Any,
+    *,
+    logger: Any = None,
+    context: str = "OWNER_REPORT",
+) -> Any:
+    """Return only a concrete private-user peer for the current ``get_owner()``."""
+    return await _resolve_private_user_peer(
+        client,
+        current_owner_user_id(),
+        role="OWNER",
+        cache=_PEER_CACHE,
+        persisted_map=_PERSISTED_ACCESS_HASH,
+        peer_file=PEER_FILE,
+        logger=logger,
+        context=context,
+    )
+
+
+async def resolve_private_support_peer(
+    client: Any,
+    *,
+    logger: Any = None,
+    context: str = "SUPPORT_REPORT",
+) -> Any:
+    """Return only a concrete private-user peer for the support co-owner."""
+    return await _resolve_private_user_peer(
+        client,
+        current_support_user_id(),
+        role="SUPPORT",
+        cache=_SUPPORT_PEER_CACHE,
+        persisted_map=_SUPPORT_PERSISTED_ACCESS_HASH,
+        peer_file=SUPPORT_PEER_FILE,
+        logger=logger,
+        context=context,
+    )
+
+
+async def resolve_report_peers(
+    client: Any,
+    *,
+    logger: Any = None,
+    context: str = "OWNER_REPORT",
+) -> List[Any]:
+    """[مالک اصلی، هم‌مالکِ پشتیبانی] برای ارسال گزارش‌ها.
+
+    پشتیبانی بهترین‌تلاش است: اگر پی‌یرِ آن درنیامد، فقط از فهرست حذف
+    می‌شود و مسیرِ مالک اصلی مثل قبل (با همان استثناها) کار می‌کند.
+    """
+    peers = [await resolve_private_owner_peer(client, logger=logger, context=context)]
+    try:
+        peers.append(await resolve_private_support_peer(
+            client, logger=logger, context=context))
+    except Exception as error:
+        _log(logger, "info",
+             f"{context} SUPPORT PRIVATE RESOLVE SKIPPED error={error!r}")
+    return peers
+
+
+async def send_report_to_support(
+    client: Any,
+    text: str,
+    *,
+    logger: Any = None,
+    context: str = "SUPPORT_REPORT",
+    parse_mode: Any = None,
+    send_timeout: float = 20.0,
+) -> bool:
+    """کپیِ گزارش به پیوی هم‌مالکِ پشتیبانی — بهترین‌تلاش، بدون استثنا."""
+    try:
+        peer = await resolve_private_support_peer(
+            client, logger=logger, context=context)
+    except Exception as error:
+        _log(logger, "info",
+             f"{context} SUPPORT PRIVATE RESOLVE SKIPPED error={error!r}")
+        return False
+    try:
+        result = client.send_message(peer, text, parse_mode=parse_mode)
+        if inspect.isawaitable(result):
+            await asyncio.wait_for(result, timeout=send_timeout)
+        return True
+    except TypeError:
+        # کلاینت یا کلاینتِ ساختگی بدون پشتیبانی parse_mode
+        try:
+            result = client.send_message(peer, text)
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(result, timeout=send_timeout)
+            return True
+        except Exception as second_error:
+            _log(logger, "error",
+                 f"{context} SUPPORT SEND FAILED error={second_error!r}")
+            return False
+    except Exception as error:
+        _log(logger, "error",
+             f"{context} SUPPORT SEND FAILED error={error!r}")
+        return False

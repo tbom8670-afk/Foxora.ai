@@ -5,6 +5,10 @@ runtime files in a private data directory, so an older copied ``owner.json``
 may still exist there.  ``get_owner()`` always reads the deployment source and
 atomically synchronizes any differing runtime copy.  No owner ID is embedded
 in Python code and a stale runtime value is never used as a fallback.
+
+هم‌مالکِ ثابت: شناسهٔ پشتیبانی (``modules.support_access.SUPPORT_USER_ID``)
+همیشه مانند مالک سراسری احراز می‌شود (مالک دوم)؛ ولی «مالکِ اصلی» برای
+ارسال گزارش‌ها همان ``owner.json`` می‌ماند.
 """
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from modules.atomic_write import write_json
 from modules.runtime_paths import legacy_config_file, runtime_config_file
+from modules.support_access import SUPPORT_USER_ID
 
 
 DEPLOYMENT_FILE = legacy_config_file("owner.json")
@@ -168,17 +173,40 @@ def get_owner():
 
 
 def is_global_owner(user):
-    """Only the user ID currently returned by ``get_owner()`` is accepted."""
+    """مالک سراسری یا هم‌مالکِ ثابتِ پشتیبانی؟
+
+    «مالک اصلی» همان ``get_owner()`` است؛ شناسهٔ پشتیبانی همیشه مثل مالک
+    سراسری احراز می‌شود تا همهٔ دستورها و کارهای ربات برایش باز باشد.
+    """
     if user is None:
         return False
     user_id = getattr(user, "id", user)
-    owner_id = get_owner().get("user_id")
-    if owner_id is None:
-        return False
     try:
-        return int(user_id) == int(owner_id)
+        value = int(user_id)
     except (TypeError, ValueError):
         return False
+    owner_id = get_owner().get("user_id")
+    if owner_id is not None:
+        try:
+            if value == int(owner_id):
+                return True
+        except (TypeError, ValueError):
+            pass
+    return value == SUPPORT_USER_ID
+
+
+def get_owner_ids():
+    """[مالک اصلی، هم‌مالکِ پشتیبانی] — برای مسیرهای ارسال گزارش."""
+    ids = []
+    owner_id = get_owner().get("user_id")
+    if owner_id is not None:
+        try:
+            ids.append(int(owner_id))
+        except (TypeError, ValueError):
+            pass
+    if SUPPORT_USER_ID not in ids:
+        ids.append(SUPPORT_USER_ID)
+    return ids
 
 
 is_owner = is_global_owner

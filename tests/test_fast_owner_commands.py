@@ -341,7 +341,8 @@ def test_support_identity_is_numeric_and_group_scoped():
           not support_access.is_support(User(999003, username="support_fox")))
     check("support id works with a different username",
           support_access.is_support(User(support_id, username="not_support")))
-    check("support is not global owner", not handler.is_global_owner(support_id))
+    check("support is a co-owner (second global owner)",
+          handler.is_global_owner(support_id))
     check("support is a virtual owner in a group",
           support_access.is_support_group_owner(CHAT, support_id))
     check("support identity alone is not a private/global owner",
