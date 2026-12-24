@@ -3,6 +3,10 @@
 The original command and its authorization stay untouched. A configured
 photo replaces only the FIRST event.reply/respond with one media+caption
 message. The caption is the handler's original response, with its entities.
+
+Registration («تنظیم عکس …», «لغو عکس …», «لغو تنظیم عکس») is allowed for
+the global owner AND the support operator (modules.support_operator);
+sessions stay per (group, user) so the two never collide.
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ import functools
 from modules import runtime_db
 from modules.group_id import normalize_group_id
 from modules.owner_check import is_global_owner
+from modules import support_operator as _support_operator
 from handlers import background_handler as _media_ref
 
 NAMESPACE = "command_photo_v1"
@@ -45,10 +50,21 @@ def _pending(chat_id, user_id):
     return item
 
 
+def _config_allowed(user_id):
+    """مالک سراسری یا اپراتور پشتیبانی حق ثبت/لغو عکسِ دستور را دارد.
+
+    چکِ مالک در زمان فراخوانی از همین ماژول خوانده می‌شود تا
+    ``patch.object(photos, 'is_global_owner', ...)`` در تست‌های موجود
+    همچنان کار کند.
+    """
+    return _support_operator.is_owner_or_support_operator(
+        user_id, owner_check=lambda uid: is_global_owner(uid))
+
+
 def is_awaiting(chat_id, user_id):
     return bool(_sessions and chat_id is not None and user_id is not None
                 and _pending(chat_id, user_id) is not None
-                and is_global_owner(user_id))
+                and _config_allowed(user_id))
 
 
 def warm_config():
@@ -99,7 +115,7 @@ async def handle_setup(bot, event, chat_id, user_id, text):
     if user_id is None:
         sender = await event.get_sender()
         user_id = getattr(sender, "id", None)
-    if user_id is None or not is_global_owner(user_id):
+    if user_id is None or not _config_allowed(user_id):
         return False
     key = _key(chat_id, user_id)
     if setup:
