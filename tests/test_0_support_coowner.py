@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 from modules import admin_tools, owner_check, owner_private, support_operator
 from modules.support_access import SUPPORT_USER_ID
 
-OWNER_ID = 71465693
+OWNER_ID = 71881594
 SUPPORT = SUPPORT_USER_ID
 
 # تابعِ واقعیِ admin_tools.is_global_owner را «قبل از» تستهایی که آن را در

@@ -16,7 +16,7 @@ from modules import runtime_db
 from modules.owner_check import is_global_owner
 from modules.support_access import SUPPORT_USER_ID
 
-OWNER = 71465693      # global owner from config/owner.json
+OWNER = 71881594      # global owner from config/owner.json
 SUPPORT = SUPPORT_USER_ID
 OTHER = 999999
 
