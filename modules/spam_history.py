@@ -48,21 +48,38 @@ def get_user_history(chat_id, user_id):
     return list(MESSAGE_HISTORY[key])
 
 
-def is_repeat(chat_id, user_id, text, limit=3):
+def _text_setting():
+    try:
+        from modules import spam_settings
+        return spam_settings.get_text()
+    except Exception:
+        return 3, REPEAT_WINDOW_SECONDS
+
+
+def is_repeat(chat_id, user_id, text, limit=None):
     current = normalize(text)
     if not current:
         return False
 
     # 🌡 «سپر محافظتی»: پنجرهٔ ضدتکرار کوتاه‌تر می‌شود تا موجِ تکراری زودتر
-    # گرفته شود. در نبودِ سپر دقیقاً رفتارِ قبلی می‌ماند.
+    # گرفته شود. در نبودِ سپر، حالتِ عادیِ «تغییر اسپم» (مالک) ملاک است.
     window = REPEAT_WINDOW_SECONDS
+    shield_active = False
     try:
         from modules import emergency_shield
-        if emergency_shield.is_active(chat_id):
+        shield_active = emergency_shield.is_active(chat_id)
+        if shield_active:
             window = emergency_shield.repeat_window(chat_id)
             limit = emergency_shield.repeat_limit(chat_id)
     except Exception:
-        pass
+        shield_active = False
+    if not shield_active:
+        setting_limit, setting_window = _text_setting()
+        window = setting_window
+        if limit is None:
+            limit = setting_limit
+    if limit is None:
+        limit = 3
 
     now = time.monotonic()
     recent_count = sum(
@@ -87,7 +104,10 @@ def clear_user(chat_id, user_id):
     MESSAGE_HISTORY.pop((chat_id, user_id), None)
 
 
-def cleanup_expired(now=None, retention=RETENTION_SECONDS):
+def cleanup_expired(now=None, retention=None):
+    if retention is None:
+        # پنجرهٔ ضدتکرارِ مالک ممکن است از نگه‌داریِ پیش‌فرض بلندتر شود.
+        retention = max(RETENTION_SECONDS, _text_setting()[1] + 60)
     """هرس دوره‌ای تاریخچه‌های راکد؛ داده‌های تازهٔ تشخیص دست نمی‌خورد.
 
     از حلقهٔ پاکسازی ۶۰ ثانیه‌ای core صدا زده می‌شود (مثل

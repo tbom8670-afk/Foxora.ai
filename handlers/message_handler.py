@@ -163,6 +163,11 @@ from modules.gif_spam_detector import (
     reset_gif_history,
     track_gif,
 )
+from modules.video_spam_detector import (
+    is_video_message,
+    track_video,
+    clear_user as clear_video_user,
+)
 from modules.group_stats import (
     add_kick, add_mute, make_report, add_deleted_count,
     record_members as group_stats_record_members,
@@ -5503,11 +5508,13 @@ async def handle_new_message(bot, event):
             _get_forward_metadata(event.message, event)
         )
         is_gif_media = is_gif_message(event.message)
+        is_video_media = is_video_message(event.message)
         # پیامِ فقط‌رسانه‌ای هیچ مسیر متنی ندارد، ولی باید از دروازهٔ عضویت
         # اجباری رد شود؛ بنابراین به‌جای return فوری، علامت می‌زنیم و بعد از
         # دروازه (که معافیت ادمین/مالک را می‌داند) همان‌جا برمی‌گردیم.
         _media_only_message = (
-            not has_text_content and not is_forwarded_media and not is_gif_media
+            not has_text_content and not is_forwarded_media
+            and not is_gif_media and not is_video_media
         )
 
         # ===== ⏰ تأیید دو مرحله‌ای دستورات خطرناک =====
@@ -6763,6 +6770,16 @@ async def handle_new_message(bot, event):
         # می‌بلعید و «راهنما»/«روباه» هیچ‌وقت به handler نمی‌رسیدند.
         clean_text = normalize_command(message_text)
 
+        # 🎛 «تغییر اسپم» — فقط مالکِ ثبت‌شده؛ بقیهٔ پیام‌ها دست‌نخورده‌اند.
+        try:
+            from modules import spam_settings_panel as _spam_settings_panel
+            if await _spam_settings_panel.handle(
+                    bot, event, chat_id, user_id, clean_text, message_text):
+                return
+        except Exception as _spam_settings_error:
+            bot.logger.log_error(
+                f"SPAM SETTINGS PANEL FAILED error={type(_spam_settings_error).__name__}")
+
         # Bounded display-name bans: claim only this actor/group workflow;
         # no member scan or moderation RPC runs inside the dispatcher.
         if not event.is_private:
@@ -7861,7 +7878,7 @@ async def handle_new_message(bot, event):
                 await event.reply("🧠 حافظه‌ای برای این کاربر ثبت نشده است.")
             return
 
-        if not has_text_content and not is_forwarded_media and not is_gif_media:
+        if not has_text_content and not is_forwarded_media and not is_gif_media and not is_video_media:
             return
 
         if not fast_command and not admin_bypass:
@@ -7869,6 +7886,36 @@ async def handle_new_message(bot, event):
         if not event.is_private and is_gif_media:
             _record_gif_stat(bot, chat_id, user_id, sender)
         if not auto_punish_protected:
+            if is_video_message(event.message):
+                _video_ids, _video_triggered = track_video(
+                    chat_id, user_id, event.message.id)
+                if _video_triggered:
+                    _queue_message_deletes(bot, chat_id, set(_video_ids))
+                    bot.set_spam_lock((chat_id, user_id))
+                    bot.logger.log_info(
+                        "VIDEO SPAM DETECTED "
+                        f"user={user_id} chat_id={chat_id} count={len(_video_ids)}")
+
+                    async def _video_mute_succeeded(_result):
+                        clear_video_user(chat_id, user_id)
+
+                    async def _video_mute_failed(_error):
+                        clear_video_user(chat_id, user_id)
+
+                    bot.moderation_queue.enqueue(
+                        chat_id,
+                        "auto_mute",
+                        user_id=user_id,
+                        timeout_seconds=15,
+                        operation=lambda: bot.admin_actions.mute_user(
+                            chat_id, user_id, 10800, user=sender,
+                        ),
+                        on_success=_video_mute_succeeded,
+                        on_failure=_video_mute_failed,
+                    )
+                    return
+                if not has_text_content:
+                    return
             if is_gif_message(event.message):
                 # مسیر مستقل GIF: ثبت، صف‌بندی و حذف دسته‌ای با تلاش مجدد.
                 repeated_gif_ids, newly_flagged = handle_gif_message(

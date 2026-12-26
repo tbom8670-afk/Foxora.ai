@@ -34,8 +34,16 @@ FLUSH_DELAY = 0.35
 # حداکثر تلاش برای حذف هر دسته.
 MAX_DELETE_ATTEMPTS = 3
 
+def _threshold():
+    try:
+        from modules import spam_settings
+        return spam_settings.get_gif_limit()
+    except Exception:
+        return GIF_THRESHOLD
+
+
 # شمارندهٔ GIFهای پیاپی هر کاربر — فقط برای همین ماژول.
-GIF_COUNTER = defaultdict(lambda: deque(maxlen=GIF_THRESHOLD))
+GIF_COUNTER = defaultdict(lambda: deque(maxlen=_threshold()))
 
 # آخرین GIF هر کلید؛ بدون این، شمارنده تا ری‌استارت می‌ماند.
 _COUNTER_TOUCHED = {}
@@ -95,6 +103,12 @@ def flag_user(chat_id, user_id, duration=FLAG_DURATION):
     _FLAGGED[(chat_id, user_id)] = _now() + duration
 
 
+def reset_counters():
+    """صفرکردنِ همهٔ شمارنده‌های پیاپی؛ حالتِ flagged دست‌نخورده می‌ماند."""
+    GIF_COUNTER.clear()
+    _COUNTER_TOUCHED.clear()
+
+
 def reset_gif_history(chat_id, user_id):
     """فقط شمارنده را صفر می‌کند؛ حالت flagged دست‌نخورده می‌ماند.
 
@@ -128,11 +142,15 @@ def track_gif(chat_id, user_id, message_id):
         _STATS["flagged_hits"] += 1
         return [message_id], False
 
+    threshold = _threshold()
     history = GIF_COUNTER[key]
+    if history.maxlen != threshold:
+        history = deque(history, maxlen=threshold)
+        GIF_COUNTER[key] = history
     history.append(message_id)
     _COUNTER_TOUCHED[key] = _now()
 
-    if len(history) >= GIF_THRESHOLD:
+    if len(history) >= threshold:
         batch = list(history)
         GIF_COUNTER.pop(key, None)
         _COUNTER_TOUCHED.pop(key, None)
