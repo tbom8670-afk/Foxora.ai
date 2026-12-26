@@ -1,4 +1,4 @@
-"""پنلِ «تغییر اسپم» — فقط برای مالکِ ثبت‌شدهٔ سراسری.
+"""پنلِ «تغییر اسپم» — فقط مالکِ سراسری یا مالکِ ثبت‌شدهٔ همان گروه.
 
 همهٔ متن‌های نمایشی عیناً از قالب‌های مالک‌اند و خطِ خالی بینشان نیست؛
 خط‌های نقل‌قولی (بولد+بلاک‌کوت) با entity ساخته می‌شوند.
@@ -9,6 +9,7 @@ import re
 import time
 
 from modules import spam_settings
+from modules.group_storage import get_group_owner
 from modules.owner_check import is_global_owner
 
 try:
@@ -170,11 +171,49 @@ def _reset_video_counters():
         pass
 
 
-async def handle(bot, event, chat_id, user_id, clean_text, message_text=None):
-    """فقط مالک؛ پیامِ نامربوط دست‌نخورده برمی‌گردد (False)."""
-    if not is_global_owner(user_id):
+def _is_registered_group_owner(chat_id, user_id):
+    """مالکِ ثبت‌شدهٔ همین گروه؟ شناسهٔ ذخیره‌شده با فرستنده یکی است."""
+    if user_id is None:
         return False
+    try:
+        owner_id = get_group_owner(chat_id)
+    except Exception:
+        return False
+    if owner_id in (None, ""):
+        return False
+    sender_id = getattr(user_id, "id", user_id)
+    return str(owner_id) == str(sender_id)
+
+
+def _may_manage_spam(chat_id, user_id):
+    """مالکِ سراسری یا مالکِ ثبت‌شدهٔ همین گروه می‌تواند اسپم را تغییر دهد."""
+    return is_global_owner(user_id) or _is_registered_group_owner(chat_id, user_id)
+
+
+def _is_spam_command(norm):
+    return (
+        norm == "تغییر اسپم"
+        or norm in ("تغییر اسپم پیام", "تغییر اسپم گیف", "تغییر اسپم ویدیو")
+        or _TEXT_SET.fullmatch(norm) is not None
+        or _GIF_SET.fullmatch(norm) is not None
+        or _VIDEO_SET.fullmatch(norm) is not None
+    )
+
+
+async def handle(bot, event, chat_id, user_id, clean_text, message_text=None):
+    """فقط مالکِ سراسری یا مالکِ ثبت‌شدهٔ همین گروه؛ پیامِ نامربوط دست‌نخورده برمی‌گردد (False)."""
     norm = _norm(clean_text or message_text or "")
+    pending = _pending_map(bot)
+    pending_expiry = pending.get(str(chat_id))
+    pending_active = pending_expiry is not None and pending_expiry > time.monotonic()
+    if pending_expiry is not None and not pending_active:
+        pending.pop(str(chat_id), None)
+    # احرازِ مالکیت فقط برای پیامِ مربوط به اسپم انجام می‌شود تا پیام‌های
+    # عادیِ بقیهٔ اعضا دست‌نخورده و بدونِ خواندنِ فایلِ گروه‌ها رد شوند.
+    if not pending_active and not _is_spam_command(norm):
+        return False
+    if not _may_manage_spam(chat_id, user_id):
+        return False
 
     match = _TEXT_SET.fullmatch(norm)
     if match:

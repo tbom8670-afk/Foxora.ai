@@ -6775,7 +6775,7 @@ async def handle_new_message(bot, event):
         # می‌بلعید و «راهنما»/«روباه» هیچ‌وقت به handler نمی‌رسیدند.
         clean_text = normalize_command(message_text)
 
-        # 🎛 «تغییر اسپم» — فقط مالکِ ثبت‌شده؛ بقیهٔ پیام‌ها دست‌نخورده‌اند.
+        # 🎛 «تغییر اسپم» — فقط مالکِ سراسری یا مالکِ ثبت‌شدهٔ گروه؛ بقیهٔ پیام‌ها دست‌نخورده‌اند.
         try:
             from modules import spam_settings_panel as _spam_settings_panel
             if await _spam_settings_panel.handle(

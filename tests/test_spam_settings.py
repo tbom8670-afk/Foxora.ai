@@ -107,6 +107,7 @@ def test_non_owner_gets_nothing(monkeypatch):
 
 async def _test_non_owner_gets_nothing_async(monkeypatch):
     monkeypatch.setattr(panel, "is_global_owner", lambda uid: False)
+    monkeypatch.setattr(panel, "get_group_owner", lambda chat_id: None)
     event = FakeEvent()
     handled = await panel.handle(SimpleNamespace(), event, -100, 123, "تغییر اسپم")
     assert handled is False
@@ -202,3 +203,82 @@ async def _test_owner_set_commands_update_normal_mode_async(monkeypatch):
     event = FakeEvent()
     assert await panel.handle(bot, event, -100, OWNER_ID, "سلام") is False
     assert event.replies == []
+
+
+# ---------------------------------------------------------------------------
+def _registered_owner(monkeypatch, owner_id=777):
+    """فرستنده مالکِ سراسری نیست، اما مالکِ ثبت‌شدهٔ همین گروه است."""
+    monkeypatch.setattr(panel, "is_global_owner", lambda uid: False)
+    monkeypatch.setattr(panel, "get_group_owner", lambda chat_id: owner_id)
+
+
+def test_registered_group_owner_can_use_panel(monkeypatch):
+    asyncio.run(_test_registered_group_owner_can_use_panel_async(monkeypatch))
+
+
+async def _test_registered_group_owner_can_use_panel_async(monkeypatch):
+    _registered_owner(monkeypatch)
+    bot = SimpleNamespace()
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "تغییر اسپم") is True
+    assert event.replies[-1][0].splitlines()[0] == "سیستم خودکار اسپم گروه"
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "2") is True
+    assert event.replies[-1][0].splitlines()[0] == "تغییر اسپم گیف"
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "اسپم گیف 5") is True
+    assert settings.get_gif_limit() == 5
+    assert "5 گیف پی در پی" in event.replies[-1][0]
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "۳ پیام × ۴۰ ثانیه") is True
+    assert settings.get_text() == (3, 40)
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "۴ ویدیو × ۲۰ ثانیه") is True
+    assert settings.get_video() == (4, 20)
+
+    # پیامِ معمولیِ مالکِ ثبت‌شده دست نمی‌خورد.
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "سلام") is False
+    assert event.replies == []
+
+
+def test_registered_owner_of_other_group_gets_nothing(monkeypatch):
+    asyncio.run(_test_registered_owner_of_other_group_async(monkeypatch))
+
+
+async def _test_registered_owner_of_other_group_async(monkeypatch):
+    # مالکِ ثبت‌شدهٔ گروهِ دیگر حقِ تغییرِ اسپمِ این گروه را ندارد.
+    _registered_owner(monkeypatch, owner_id=888)
+    bot = SimpleNamespace()
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "تغییر اسپم") is False
+    assert event.replies == []
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 777, "اسپم گیف 2") is False
+    assert event.replies == []
+    assert settings.get_gif_limit() == 6
+
+
+def test_plain_member_gets_nothing(monkeypatch):
+    asyncio.run(_test_plain_member_gets_nothing_async(monkeypatch))
+
+
+async def _test_plain_member_gets_nothing_async(monkeypatch):
+    monkeypatch.setattr(panel, "is_global_owner", lambda uid: False)
+    monkeypatch.setattr(panel, "get_group_owner", lambda chat_id: None)
+    bot = SimpleNamespace()
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 555, "تغییر اسپم") is False
+    assert event.replies == []
+
+    event = FakeEvent()
+    assert await panel.handle(bot, event, -100, 555, "۳ پیام × ۹۹ ثانیه") is False
+    assert settings.get_text() == (3, 30)
