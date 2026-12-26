@@ -661,6 +661,9 @@ def build_section_messages(section_no, max_quotes=MAX_QUOTES_PER_MESSAGE,
         body.extend([
             _row("برای انتقال مالکیت ربات به فرد دیگه بنویسید",
                  ["انتقال مالکیت"], bold_cmds=True, quote=True),
+            # 🚫 «تغییر اسپم»: عنوان Bold و خودِ دستور Bold داخل نقل‌قول.
+            _row("🚫 برای تغییر اسپم خودکار ربات بنویسید",
+                 ["تغییر اسپم"], bold_cmds=True, quote=True),
         ])
     if not body:
         raise AssertionError(f"admin section {section_no} is empty")

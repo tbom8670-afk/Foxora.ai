@@ -473,3 +473,30 @@ def test_member_rights_block_in_admin_section_2():
     # فقط در بخش ۲ می‌آید، نه در بقیهٔ بخش‌ها
     assert not any(title in chunk_text
                    for chunk_text, _entities in build_section_messages(3))
+
+
+def test_spam_settings_block_in_admin_section_7():
+    """«تغییر اسپم»: توضیح Bold و دستورِ زیرش Bold داخل نقل‌قول، فقط بخش ۷."""
+    title = "🚫 برای تغییر اسپم خودکار ربات بنویسید"
+    command = "تغییر اسپم"
+
+    messages = build_section_messages(7)
+    text, entities = next((chunk_text, chunk_entities)
+                          for chunk_text, chunk_entities in messages
+                          if title in chunk_text)
+    assert f"{title}\n{command}" in text
+
+    bolds = [_slice_u16(text, e.offset, e.length) for e in entities
+             if isinstance(e, MessageEntityBold)]
+    quotes = [_slice_u16(text, e.offset, e.length) for e in entities
+              if isinstance(e, MessageEntityBlockquote)]
+
+    assert title in bolds        # توضیح بولد
+    assert command in bolds      # دستور بولد
+    assert command in quotes     # دستور داخل نقل‌قول
+    assert title not in quotes
+
+    # فقط در بخش ۷ می‌آید، نه در لیست کامل و نه در بخش‌های دیگر.
+    assert title not in ADMIN_HELP_TEXT
+    assert not any(title in chunk_text
+                   for chunk_text, _entities in build_section_messages(3))
