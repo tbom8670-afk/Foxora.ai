@@ -11,7 +11,10 @@ from modules.fill_blank import check_fill, get_token as get_fill_token
 from modules.riddles import check_answer
 from modules.group_stats import add_message, get_stats
 from modules.group_storage import activate_group, deactivate_group, is_active
-from modules.owner_check import get_owner, is_global_owner
+from modules.owner_check import (
+    get_owner, is_global_owner, is_support_identity,
+    main_owner_display, main_owner_username,
+)
 from modules.spam_history import save_history_message
 from modules.spam_history import is_repeat
 from modules.fill_blank import (
@@ -3771,13 +3774,11 @@ async def handle_fast_owner_command(bot, event, text=None):
             _command_timing_log(
                 bot, f"COMMAND SAVED command={text} chat_id={chat_id}"
             )
-            # مالک اصلی = مالک بومی خودِ گروه (نه فرستندهٔ دستور)؛ بدون
-            # username → نام نمایشی. خطوط بدون فاصلهٔ خالی.
-            _owner_display = await _group_main_owner_display(
-                bot, _chat, _sender if owner else None, chat_id=chat_id)
+            # مالک ربات همیشه مالکِ اصلیِ سراسری است؛ هم‌مالکِ پشتیبانی
+            # مخفی می‌ماند و نمایش داده نمی‌شود. خطوط بدون فاصلهٔ خالی.
             await event.reply(
                 f"↻- گروه\n\u200f「 {title} 」ثبت شد ☑️\n"
-                f"**مالک ربات** : ❨ {_owner_display}❩"
+                f"**مالک ربات** : ❨ {main_owner_display()}❩"
             )
         except Exception as error:
             await event.reply(f"❌ خطا در ثبت گروه: {error}")
@@ -4279,6 +4280,8 @@ async def _get_owner_display(bot, chat_id):
         if hasattr(bot, "client") and hasattr(bot.client, "get_entity"):
             entity = await bot.client.get_entity(owner_id)
             if entity:
+                if is_support_identity(entity):
+                    return main_owner_display()
                 username = getattr(entity, "username", None)
                 if username and not str(username).isdigit():
                     return "@" + str(username).lstrip("@")
@@ -4289,12 +4292,14 @@ async def _get_owner_display(bot, chat_id):
                     return name
     except Exception:
         pass
+    if is_support_identity(owner_id):
+        return main_owner_display()
     return str(owner_id)
 
 
 async def _owner_permission_denied_reply(bot, event, chat_id):
     owner_label = await _get_owner_display(bot, chat_id)
-    owner_username = get_owner().get("username") or "نامشخص"
+    owner_username = main_owner_username()
     text = (
         f"⛔️فقط مالک اصلی ربات : @{owner_username}\n"
         f"⛔️ و مالک ثبت شده : {owner_label}\n"
@@ -10281,7 +10286,7 @@ async def handle_new_message(bot, event):
                 "برای انتخاب کاربری که بتواند از هوش مصنوعی استفاده کند: روی پیام کاربر ریپلای کنید و بنویسید: مجاز\n"
                 "برای حذف دسترسی: غیر مجاز\n"
                 "برای دیدن افرادی که مجاز هستند: لیست هوش مصنوعی",
-                f"⚠️ صفر کردن تخلفات:\nبا سازنده ربات تماس بگیرید:\n@{get_owner().get('username') or 'نامشخص'}",
+                f"⚠️ صفر کردن تخلفات:\nبا سازنده ربات تماس بگیرید:\n@{main_owner_username()}",
                 # قابلیت‌های مدیریتی جدید
                 "🧾 لاگ مدیریتی:\nبرای دیدن اینکه ادمین‌ها چه کسی و چه پیامی را حذف کردند\n«🧾 \"لاگ مدیریتی\"»",
                 "🗂 سابقه‌ها:\nبرای دیدن سابقهٔ اخراج، سکوت و اخطار کاربران (۲۴ ساعت اخیر)\n«🗂 \"سابقه ها\"»",
@@ -10786,14 +10791,11 @@ async def handle_new_message(bot, event):
                     title
                 )
 
-                # مالک اصلی = مالک بومی خودِ گروه (نه فرستندهٔ دستور)؛ بدون
-                # username → نام نمایشی. خطوط بدون فاصلهٔ خالی.
-                _owner_display = await _group_main_owner_display(
-                    bot, chat, sender if is_global_owner(_sender_id) else None,
-                    chat_id=gid)
+                # مالک ربات همیشه مالکِ اصلیِ سراسری است؛ هم‌مالکِ پشتیبانی
+                # مخفی می‌ماند و نمایش داده نمی‌شود. خطوط بدون فاصلهٔ خالی.
                 await event.reply(
                     f"↻- گروه\n\u200f「 {title} 」ثبت شد ☑️\n"
-                    f"**مالک ربات** : ❨ {_owner_display}❩"
+                    f"**مالک ربات** : ❨ {main_owner_display()}❩"
                 )
 
             except Exception as e:

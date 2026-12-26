@@ -8,7 +8,7 @@ group-scoped virtual-owner role available.
 from __future__ import annotations
 
 SUPPORT_USER_ID = 70355588
-SUPPORT_USERNAME = "support_fox"  # Informational only; never used for auth.
+SUPPORT_USERNAME = "support_fox"  # مخفی: هرگز در متنِ ربات نمایش داده نمی‌شود؛ مالکِ ربات همیشه مالکِ اصلی است.
 
 
 def _numeric_user_id(user):

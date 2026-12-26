@@ -20,7 +20,7 @@ from typing import Any, Dict, Optional
 
 from modules.atomic_write import write_json
 from modules.runtime_paths import legacy_config_file, runtime_config_file
-from modules.support_access import SUPPORT_USER_ID
+from modules.support_access import SUPPORT_USER_ID, SUPPORT_USERNAME
 
 
 DEPLOYMENT_FILE = legacy_config_file("owner.json")
@@ -207,6 +207,47 @@ def get_owner_ids():
     if SUPPORT_USER_ID not in ids:
         ids.append(SUPPORT_USER_ID)
     return ids
+
+
+_MAIN_OWNER_USERNAME_FALLBACK = "osine1"
+
+
+def main_owner_username():
+    """یوزرنیمِ نمایشیِ مالکِ اصلیِ ربات.
+
+    هم‌مالکِ پشتیبانی (مالکِ سراسریِ دوم) مخفی می‌ماند و هرگز به‌جای مالکِ
+    ربات نمایش داده نمی‌شود؛ اگر کانفیگِ مالکِ اصلی هم پشتیبانی را نشان
+    دهد، نمایش همیشه مالکِ اصلی (``osine1``) است.
+    """
+    username = normalize_username(get_owner().get("username"))
+    if username and username != normalize_username(SUPPORT_USERNAME):
+        return username
+    return _MAIN_OWNER_USERNAME_FALLBACK
+
+
+def main_owner_display():
+    """نمایشِ مالکِ اصلیِ ربات (مثلاً ``@osine1``) برای همهٔ متن‌های ربات."""
+    return "@" + main_owner_username()
+
+
+def is_support_identity(user=None, username=None):
+    """آیا این هویت همان هم‌مالکِ مخفیِ پشتیبانی است؟ فقط برای ماسکِ نمایش."""
+    if username is not None and normalize_username(username) == normalize_username(SUPPORT_USERNAME):
+        return True
+    if user is None:
+        return False
+    try:
+        if int(getattr(user, "id", user)) == SUPPORT_USER_ID:
+            return True
+    except (TypeError, ValueError, OverflowError):
+        pass
+    name = normalize_username(getattr(user, "username", None))
+    return bool(name) and name == normalize_username(SUPPORT_USERNAME)
+
+
+def mask_support_owner_display(user, display):
+    """اگر مالکِ نمایشی پشتیبانی باشد، مالکِ اصلی جایگزینش می‌شود."""
+    return main_owner_display() if is_support_identity(user) else display
 
 
 is_owner = is_global_owner

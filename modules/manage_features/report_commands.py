@@ -14,6 +14,7 @@ from __future__ import annotations
 from modules.group_id import normalize_group_id
 from modules.manage_features import access, reports, storage, texts
 from modules.manage_features.queue import PerGroupQueue
+from modules.owner_check import mask_support_owner_display
 
 QUEUE = PerGroupQueue("user_report", max_pending_per_key=32,
                       max_pending_total=512, task_timeout=30.0)
@@ -252,7 +253,9 @@ async def _submit_reason(bot, event, chat_id, user_id, sender, reason,
             owner_user = await bot.client.get_entity(int(owner))
         except Exception:                            # noqa: BLE001
             owner_user = None
-    owner_label = display_of(owner_user) if owner_user is not None else "----"
+    owner_label = (mask_support_owner_display(
+        owner_user, display_of(owner_user))
+        if owner_user is not None else "----")
     target_label = (("@" + case["target_username"])
                     if case.get("target_username")
                     else (case.get("target_name") or "----"))
