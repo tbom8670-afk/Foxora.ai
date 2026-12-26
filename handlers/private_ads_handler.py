@@ -11,6 +11,8 @@
 * فقط مالک سراسری (``is_global_owner``)؛ برای بقیه کاملاً بی‌صداست.
 * متن با همان entityهای پیام مالک ارسال می‌شود تا بولد/نقل‌قول و…
   دقیقاً مثل اطلاع‌رسانی حفظ شود.
+* عکس با کپشن هم پذیرفته می‌شود؛ عکس و کپشن در پیش‌نمایش و ارسال
+  نهایی همیشه یک پیام می‌مانند (دقیقاً مثل اطلاع‌رسانی).
 * ارسال تک‌تک و با مکث انجام می‌شود (حساب کاربری است، نه Bot API)؛
   FloodWait رعایت و هر کاربر حداکثر یک بار دوباره امتحان می‌شود.
   کاربران مسدود/حذف‌شده فقط در شمارندهٔ «ناموفق» می‌آیند.
@@ -23,7 +25,10 @@ import asyncio
 import os
 
 from handlers.broadcast_handler import (
+    _announcement_photo,
     _extract_message_entities,
+    _photo_from_state,
+    _photo_reference,
     _shift_entities,
     _u16_len,
 )
@@ -44,7 +49,7 @@ from modules import support_operator as _support_operator
 from modules.support_operator import broadcast_state_key
 
 
-PROMPT = "📣 متن تبلیغ را ارسال کنید."
+PROMPT = "📣 متن تبلیغ یا عکس با کپشن را ارسال کنید."
 
 PREVIEW_HEADER = (
     "━━━━━━━━━━━━━━\n\n"
@@ -144,8 +149,12 @@ async def _collect_private_audience(bot):
     return list(audience.values())
 
 
-async def _send_ads(bot, text, entities=None):
-    """ارسال تبلیغ به همهٔ مخاطبان پیوی؛ (جمع، موفق، ناموفق)."""
+async def _send_ads(bot, text, entities=None, photo=None):
+    """ارسال تبلیغ به همهٔ مخاطبان پیوی؛ (جمع، موفق، ناموفق).
+
+    با عکس، تبلیغ یک پیامِ رسانه‌ای است: عکس با کپشن و entityهایش
+    می‌رود، دقیقاً مثل اطلاع‌رسانی گروهی.
+    """
     entities = list(entities) if entities else []
     targets = await _collect_private_audience(bot)
     total = len(targets)
@@ -153,17 +162,26 @@ async def _send_ads(bot, text, entities=None):
     failed = 0
     interval = _send_interval_seconds()
     bot.logger.log_info(
-        f"AD BROADCAST SEND START targets={total} text_len={len(text)}"
+        f"AD BROADCAST SEND START targets={total} text_len={len(text)} "
+        f"has_photo={photo is not None}"
     )
     for index, (user_id, target) in enumerate(targets):
         delivered = False
         for attempt in (1, 2):
             try:
-                await bot.client.send_message(
-                    target,
-                    text,
-                    formatting_entities=entities or None,
-                )
+                if photo is not None:
+                    await bot.client.send_file(
+                        target,
+                        photo,
+                        caption=text,
+                        formatting_entities=entities or None,
+                    )
+                else:
+                    await bot.client.send_message(
+                        target,
+                        text,
+                        formatting_entities=entities or None,
+                    )
                 delivered = True
                 break
             except Exception as error:
@@ -211,6 +229,27 @@ def _preview(text, audience_count, entities=None):
     return preview_text, preview_entities
 
 
+async def _photo_preview(bot, event, photo, caption, entities, audience_count):
+    """عکس و کپشنِ تبلیغ یک پیام‌اند؛ شمارش مخاطب و دکمه‌های تایید در پیام جدا می‌آید."""
+    sent = await bot.client.send_file(
+        getattr(event, "chat_id", None), photo, caption=caption,
+        formatting_entities=entities or None,
+    )
+    message_id = getattr(sent, "id", None)
+    if message_id is not None:
+        if not hasattr(bot, "private_ads_bot_message_ids"):
+            bot.private_ads_bot_message_ids = set()
+        bot.private_ads_bot_message_ids.add(message_id)
+    await _ads_reply(
+        bot, event,
+        "📣 پیش‌نمایش تبلیغ (عکس بالا)\n\n"
+        f"👥 مخاطبان پیوی: {audience_count}\n\n"
+        "ارسال شود؟\n\n"
+        "✅ تایید\n"
+        "❌ لغو",
+    )
+
+
 async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
     """workflow تبلیغات؛ True یعنی پیام متعلق به این مسیر بود.
 
@@ -247,6 +286,9 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
             return True
 
         if text in _CONFIRM_WORDS:
+            # عکس پیش از مصرفِ session خوانده می‌شود؛ consume_confirmation
+            # کل session (از جمله عکسِ نگه‌داشته‌شده در حافظه) را پاک می‌کند.
+            photo_payload = get(key) or {}
             ad_text, ad_entities = consume_confirmation(key)
             if ad_text is None:
                 return False
@@ -257,8 +299,25 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
                 )
                 return True
             try:
+                try:
+                    photo = await _photo_from_state(bot, photo_payload)
+                except Exception as error:
+                    bot.logger.log_error(
+                        f"AD BROADCAST PHOTO RECOVERY FAILED: {error!r}"
+                    )
+                    await _ads_reply(
+                        bot, event,
+                        "❌ عکس تبلیغ در دسترس نیست؛ دوباره شروع کنید.",
+                    )
+                    return True
+                if photo_payload.get("media_ref") and photo is None:
+                    await _ads_reply(
+                        bot, event,
+                        "❌ عکس تبلیغ در دسترس نیست؛ دوباره شروع کنید.",
+                    )
+                    return True
                 total, successful, failed = await _send_ads(
-                    bot, ad_text, ad_entities
+                    bot, ad_text, ad_entities, photo=photo
                 )
                 await _ads_reply(
                     bot,
@@ -287,16 +346,49 @@ async def handle_private_ads(bot, event, owner_id, text, origin_key=None):
             return True
 
         # بدنهٔ خام ذخیره می‌شود تا offsetهای entity جابه‌جا نشوند.
-        set_message(key, raw_text, entities)
-        audience = await _collect_private_audience(bot)
-        preview_text, preview_entities = _preview(
-            raw_text, len(audience), entities
+        # عکس هم مثل اطلاع‌رسانی پذیرفته می‌شود و همیشه همراه کپشنش می‌ماند.
+        photo = _announcement_photo(getattr(event, "message", None))
+        if photo is not None and _u16_len(raw_text) > 1024:
+            await _ads_reply(
+                bot, event,
+                "❌ کپشن عکس بیش از ۱۰۲۴ نویسه است؛ متن را کوتاه‌تر کنید.",
+            )
+            return True
+        if photo is not None and _photo_reference(event) is None:
+            await _ads_reply(
+                bot, event,
+                "❌ شناسهٔ عکس مشخص نیست؛ عکس را دوباره بفرستید.",
+            )
+            return True
+        set_message(
+            key, raw_text, entities, media=photo,
+            media_ref=_photo_reference(event) if photo is not None else None,
         )
+        audience = await _collect_private_audience(bot)
         bot.logger.log_info(
             "AD BROADCAST PREVIEW "
-            f"owner_id={owner_id} audience={len(audience)}"
+            f"owner_id={owner_id} audience={len(audience)} "
+            f"has_photo={photo is not None}"
         )
-        await _ads_reply(bot, event, preview_text, preview_entities)
+        if photo is not None:
+            try:
+                await _photo_preview(
+                    bot, event, photo, raw_text, entities, len(audience)
+                )
+            except Exception as error:
+                clear(key)
+                bot.logger.log_error(
+                    f"AD BROADCAST PHOTO PREVIEW FAILED: {error!r}"
+                )
+                await _ads_reply(
+                    bot, event,
+                    "❌ پیش‌نمایش عکس ارسال نشد؛ دوباره شروع کنید.",
+                )
+        else:
+            preview_text, preview_entities = _preview(
+                raw_text, len(audience), entities
+            )
+            await _ads_reply(bot, event, preview_text, preview_entities)
         return True
 
     return True

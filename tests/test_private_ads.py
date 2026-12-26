@@ -42,6 +42,8 @@ class FakeClient:
         self._dialogs = list(dialogs)
         self.fail_ids = set(fail_ids)
         self.sent = []  # (user_id, text, entities)
+        self.photos = []  # (user_id, photo, caption, entities)
+        self.source = None
 
     async def iter_dialogs(self):
         for dialog in self._dialogs:
@@ -54,6 +56,17 @@ class FakeClient:
         self.sent.append((user_id, text, formatting_entities))
         return SimpleNamespace(id=5000 + len(self.sent))
 
+    async def send_file(self, target, photo, caption=None,
+                        formatting_entities=None):
+        user_id = getattr(target, "id", target)
+        if user_id in self.fail_ids:
+            raise RuntimeError("blocked by user")
+        self.photos.append((user_id, photo, caption, formatting_entities))
+        return SimpleNamespace(id=7000 + len(self.photos))
+
+    async def get_messages(self, chat, ids):
+        return self.source
+
 
 def _dialog(user_id, *, is_user=True, bot=False, deleted=False):
     entity = SimpleNamespace(id=user_id, bot=bot, deleted=deleted,
@@ -63,9 +76,11 @@ def _dialog(user_id, *, is_user=True, bot=False, deleted=False):
 
 
 class FakeEvent:
-    def __init__(self, text, user_id=OWNER_ID, chat_id=None):
+    def __init__(self, text, user_id=OWNER_ID, chat_id=None, photo=False,
+                 entities=None):
         self.message = SimpleNamespace(
-            message=text, entities=[], id=100)
+            message=text, entities=entities or [], id=100,
+            photo=object() if photo else None, media=None)
         self.chat_id = OWNER_ID if chat_id is None else chat_id
         self.is_private = chat_id is None
         self.out = False
@@ -219,5 +234,123 @@ def test_group_start_uses_same_workflow():
         assert await ads.handle_group_ads(
             bot, event, OWNER_ID, "تایید") is True
         assert [user_id for user_id, _, _ in bot.client.sent] == [11]
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# 📸 تبلیغ با عکس — عکس و کپشن همیشه یک پیام می‌مانند (مثل اطلاع‌رسانی).
+def test_photo_ad_preview_and_delivery_are_atomic():
+    bot = _bot([_dialog(11)])
+    entity = SimpleNamespace(type="Bold", offset=0, length=2)
+
+    async def scenario():
+        event = FakeEvent("ارسال تبلیغات")
+        assert await ads.handle_private_ads(
+            bot, event, OWNER_ID, "ارسال تبلیغات") is True
+        assert "عکس با کپشن" in event.replies[-1][0]
+
+        image = FakeEvent("تخفیف ویژه", photo=True, entities=[entity])
+        assert await ads.handle_private_ads(
+            bot, image, OWNER_ID, "تخفیف ویژه") is True
+        # پیش‌نمایش: یک پیامِ عکس با کپشن و همان entityها؛ متن جدا نمی‌رود.
+        assert bot.client.photos[0][2] == "تخفیف ویژه"
+        assert bot.client.photos[0][3] == [entity]
+        controls = image.replies[-1][0]
+        assert "عکس بالا" in controls
+        assert "مخاطبان پیوی: 1" in controls
+        assert "✅ تایید" in controls
+        state = broadcast_state.get(ads._state_key(OWNER_ID))
+        assert state["media_ref"] == {"chat_id": OWNER_ID, "message_id": 100}
+
+        event = FakeEvent("تایید")
+        assert await ads.handle_private_ads(bot, event, OWNER_ID, "تایید") is True
+        delivered = [p for p in bot.client.photos if p[0] == 11]
+        assert len(delivered) == 1
+        assert delivered[0][2:] == ("تخفیف ویژه", [entity])
+        assert bot.client.sent == []
+        assert "ارسال موفق: 1" in event.replies[-1][0]
+
+    asyncio.run(scenario())
+
+
+def test_photo_ad_recovers_source_after_restart():
+    bot = _bot([_dialog(11)])
+
+    async def scenario():
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("ارسال تبلیغات"), OWNER_ID, "ارسال تبلیغات") is True
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("عنوان", photo=True), OWNER_ID, "عنوان") is True
+        # شبیه‌سازی ری‌استارت: عکسِ حافظه‌ای نیست، فقط ارجاعِ پیامِ اصلی هست.
+        broadcast_state.get(ads._state_key(OWNER_ID))["media"] = None
+        bot.client.source = SimpleNamespace(
+            message="عنوان", photo=object(), media=None)
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("تایید"), OWNER_ID, "تایید") is True
+        delivered = [p for p in bot.client.photos if p[0] == 11]
+        assert len(delivered) == 1
+        assert delivered[0][2] == "عنوان"
+        assert bot.client.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_unavailable_photo_never_sends_caption_alone():
+    bot = _bot([_dialog(11)])
+
+    async def scenario():
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("ارسال تبلیغات"), OWNER_ID, "ارسال تبلیغات") is True
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("عنوان", photo=True), OWNER_ID, "عنوان") is True
+        broadcast_state.get(ads._state_key(OWNER_ID))["media"] = None
+        bot.client.source = None
+        event = FakeEvent("تایید")
+        assert await ads.handle_private_ads(bot, event, OWNER_ID, "تایید") is True
+        assert "در دسترس نیست" in event.replies[-1][0]
+        assert [p for p in bot.client.photos if p[0] == 11] == []
+        assert bot.client.sent == []
+        assert not ads.has_ads_session(OWNER_ID)
+
+    asyncio.run(scenario())
+
+
+def test_oversized_photo_caption_rejected_before_preview():
+    bot = _bot([_dialog(11)])
+
+    async def scenario():
+        assert await ads.handle_private_ads(
+            bot, FakeEvent("ارسال تبلیغات"), OWNER_ID, "ارسال تبلیغات") is True
+        event = FakeEvent("ا" * 1025, photo=True)
+        assert await ads.handle_private_ads(
+            bot, event, OWNER_ID, "ا" * 1025) is True
+        assert "۱۰۲۴" in event.replies[-1][0]
+        state = broadcast_state.get(ads._state_key(OWNER_ID))
+        assert state["phase"] == "awaiting_message"
+        assert bot.client.photos == []
+
+    asyncio.run(scenario())
+
+
+def test_photo_without_caption_and_group_origin():
+    bot = _bot([_dialog(11)])
+    group_chat = -100555
+
+    async def scenario():
+        event = FakeEvent("ارسال تبلیغات", chat_id=group_chat)
+        assert await ads.handle_group_ads(
+            bot, event, OWNER_ID, "ارسال تبلیغات") is True
+        # عکسِ بدون کپشن از همان گروه پذیرفته می‌شود و پیش‌نمایشش در گروه است.
+        image = FakeEvent("", chat_id=group_chat, photo=True)
+        assert await ads.handle_group_ads(bot, image, OWNER_ID, "") is True
+        assert bot.client.photos[0][0] == group_chat
+        assert bot.client.photos[0][2] == ""
+        event = FakeEvent("تایید", chat_id=group_chat)
+        assert await ads.handle_group_ads(bot, event, OWNER_ID, "تایید") is True
+        delivered = [p for p in bot.client.photos if p[0] == 11]
+        assert len(delivered) == 1
+        assert delivered[0][2] == ""
+        assert bot.client.sent == []
 
     asyncio.run(scenario())
