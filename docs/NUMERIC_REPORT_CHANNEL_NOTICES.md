@@ -1,49 +1,6 @@
-# Numeric profile reports and recurring channel notices
+# Recurring channel notices
 
-## Reporting only
-
-`modules/numeric_marker_report.py` observes group messages before the subscription
-and outgoing-message gates. It does not delete, mute, ban or automatically warn.
-There are no owner, admin, VIP or bot-account role exemptions. Private messages
-and channel-authored posts (rather than real users) are not scanned. Existing
-political-topic reporting and owner-private warning replies are unchanged; a
-message matching both independent rules can produce both reports.
-
-Each observation checks the sender's combined first/last name, biography, and
-message or caption. Unicode compatibility/digit-value folding handles Persian,
-Arabic, full-width, mathematical styles, superscript/subscript and circled
-18/19. Combining decorations, tatweel and invisible format marks are ignored.
-Numeric boundaries prevent 2018, 119 and 190 from matching; this does not guess
-missing digits, replace letters or join ordinary spaces/punctuation.
-
-Only matching fields are included: `کاربر : …`, optional `نام : …`, optional
-`بیوگرافی : …`, optional `پیامش : …`, then always `لینک پیامش : …`.
-A missing username falls back to the stable user ID. Long fields are excerpted
-around an actual match within the service's UTF-16 message limit. Message links
-use the existing `https://splus.ir/c/<channel_id>/<message_id>` convention with
-the **current source message**, even for name/bio-only matches. For genuine
-non-channel chats the pre-existing link helper returns `در دسترس نیست` rather
-than inventing a URL.
-
-Delivery uses the current global owner's validated private-user peer, with an
-authority recheck after resolution. Report mappings contain IDs, not contents,
-and reuse the existing owner reply path. Source content is sent literally with
-`parse_mode=None`, not interpreted as markup.
-
-Biography lookup is background-only and uses `bio_link_service.fetch_about`,
-the shared 45-second profile cache and single-flight RPC infrastructure. At
-most one uncached profile lookup starts per second; three observations can be
-processed concurrently. A missing/inaccessible profile does not imply a match
-or discard known name/text matches. Transient failures back off per user for
-15 seconds; a flood result pauses new uncached lookups for at least 60 seconds.
-Cached profiles remain usable. Service governor policies still apply.
-
-The queue is bounded at 1024 tasks, recent replay keys at 4096 entries / five
-minutes. Overflow is logged rather than allocating unbounded work or blocking
-moderation. Repeated identical message updates are suppressed; changed text or
-caption can be observed again. This is not a background scan of all members:
-profiles are checked when their users send group messages. Profile privacy,
-service errors, backpressure or a process crash can prevent some reports.
+> The former passive 18/19 numeric-marker reporting (`modules/numeric_marker_report.py`) was removed entirely; it no longer observes messages or sends reports.
 
 ## Five-hour channel notice
 
@@ -83,10 +40,9 @@ No new sessions, credentials, login flow or external dependencies are needed.
 
 ## Verification and deployment
 
-Offline tests: `tests/test_numeric_marker_report.py`,
-`tests/test_channel_notices.py`, plus the unchanged existing reporting, group
+Offline tests: `tests/test_channel_notices.py`, plus the unchanged existing reporting, group
 power/expiry/subscription, name-ban and message-send/queue regression suites.
 No live account was used for verification. Pulling the source is not a live
 deployment: stop the old process, pull the correct repository, and restart it.
 Source-only pre-edit core backups are under
-`backups/runtime/before-numeric-report-channel-notices/` (ignored by Git).
+`backups/runtime/` (ignored by Git).

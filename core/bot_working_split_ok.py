@@ -3384,14 +3384,6 @@ class SoroushAntiSpamBot:
                     )
                 except Exception:
                     pass
-            # Passive numeric profile reports include all user roles and
-            # outgoing owner messages. No network work on the entry path.
-            try:
-                from modules import numeric_marker_report as _numeric_report
-                _numeric_report.observe(self, event)
-            except Exception as _numeric_error:
-                self.logger.log_error(
-                    f"NUMERIC REPORT ROUTE FAILED error={type(_numeric_error).__name__}")
             # Global-owner command may originate in a DM or group; the
             # isolated worker rechecks ACTIVE destination groups and authority.
             try:
