@@ -357,7 +357,8 @@ def _log(bot, message: str, error: bool = False) -> None:
 
 async def _send(event, bot, text: str) -> None:
     try:
-        await formats.reply_bold(event, text)
+        # هر بلوکِ «❝ … ❞» به‌صورتِ نقل‌قولِ واقعی (blockquote) فرستاده می‌شود
+        await formats.reply_card(event, text)
     except Exception as error:  # noqa: BLE001
         _log(bot, f"FOX HUMAN CHAT SEND FAILED error={error!r}", error=True)
 

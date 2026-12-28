@@ -1255,3 +1255,85 @@ class TestRudeCityAndCreator:
         assert decision is not None and decision.intent == "ASK_BOT_AGE"
         decision = engine.consider(GROUP, FRIEND_ID, "هیچی", now=46_010.0)
         assert decision is not None and decision.intent == "NOTHING"
+
+
+# ---------------------------------------------------------------------------
+# قالب‌ها: نقل‌قولِ واقعی (blockquote) عینِ اسکرین‌شاتِ مالک
+# ---------------------------------------------------------------------------
+class TestCardQuotes:
+    EXPECTED_ACTIVATION = (
+        "❝ هوش روباه / سخنگوی انسانی فعال شد ❞\n"
+        "⏣ گروه شما : Great fox\n"
+        "⏣ مالک ثبت شده : @osmama\n"
+        "⏣ ساعت فعال سازی : 1:45 ظهر\n"
+        "❝ ◾️ برای خاموش کردن | هوش روباه خاموش ❞\n"
+        "❝ ◾️ برای اینکه کاربران بتوانند از این قابلیت استفاده کنند "
+        "روی کاربر ریپلای بزنید | fox ❞\n"
+        "❝ ◾️ برای لغو کاربر | لغو fox ❞"
+    )
+
+    def test_65_activation_card_is_word_for_word_the_screenshot(self):
+        moment = SimpleNamespace(hour=13, minute=45)
+        assert texts.activation_card("Great fox", "@osmama", moment) \
+            == self.EXPECTED_ACTIVATION
+
+    def test_66_no_blank_line_between_blocks(self):
+        moment = SimpleNamespace(hour=13, minute=45)
+        card = texts.activation_card("Great fox", "@osmama", moment)
+        assert "\n\n" not in card
+        assert all(line.strip() for line in card.split("\n"))
+
+    def test_67_every_quoted_line_becomes_a_real_blockquote(self):
+        moment = SimpleNamespace(hour=13, minute=45)
+        card = texts.activation_card("Great fox", "@osmama", moment)
+        blocks = formats.quote_blocks(card)
+        assert len(blocks) == 4, blocks
+        for start, length in blocks:
+            piece = card[start:start + length]
+            assert piece.startswith("❝") and piece.endswith("❞"), piece
+        entities = formats.card_entities(card)
+        quotes = [item for item in entities
+                  if type(item).__name__ == "MessageEntityBlockquote"]
+        assert len(quotes) == 4
+        # خط‌های اطلاعاتی هرگز داخل نقل‌قول نمی‌روند
+        for item in quotes:
+            assert "⏣" not in card[item.offset:item.offset + item.length]
+
+    def test_68_grant_card_quotes_only_the_user_line(self):
+        card = texts.grant_card("@diwoa")
+        assert card.splitlines()[0] == "❝ ◾️ کاربر : @diwoa ❞"
+        assert card.splitlines()[1] == texts.GRANT_BODY
+        blocks = formats.quote_blocks(card)
+        assert len(blocks) == 1
+        assert card[blocks[0][0]:blocks[0][0] + blocks[0][1]] == "❝ ◾️ کاربر : @diwoa ❞"
+        # متنِ توضیح بیرون از نقل‌قول است
+        assert "❝" not in card.splitlines()[1]
+
+    def test_69_control_reply_is_sent_with_blockquotes(self):
+        bot = FakeBot()
+        event = owner_event("هوش روباه روشن")
+        assert control(bot, event) is True
+        sent_text, kwargs = event.sent[0]
+        entities = kwargs.get("formatting_entities") or []
+        names = [type(item).__name__ for item in entities]
+        assert names.count("MessageEntityBlockquote") == 4, names
+        assert "MessageEntityBold" in names
+        # آفست‌ها روی متنِ واقعیِ ارسال‌شده درست باشند
+        for item in entities:
+            if type(item).__name__ != "MessageEntityBlockquote":
+                continue
+            piece = sent_text[item.offset:item.offset + item.length]
+            assert piece.startswith("❝") and piece.endswith("❞"), piece
+
+    def test_70_every_card_line_that_opens_with_quote_is_closed(self):
+        cards = (
+            texts.activation_card("g", "@o", SimpleNamespace(hour=1, minute=5)),
+            texts.deactivation_card("g", "@o", SimpleNamespace(hour=1, minute=5)),
+            texts.grant_card("@u"),
+            texts.revoke_card("@u"),
+            texts.NOT_OWNER, texts.NEED_TARGET, texts.PV_BLOCKED,
+        )
+        for card in cards:
+            for line in card.split("\n"):
+                if line.strip().startswith("❝"):
+                    assert line.strip().endswith("❞"), (card, line)
