@@ -140,3 +140,7 @@ NOTIFY_NON_OWNER = _env_bool("FOX_CHAT_NOTIFY_NON_OWNER", True)
 EXPLAIN_SKIPS = _env_bool("FOX_CHAT_EXPLAIN_SKIPS", True)
 #: حداقل فاصلهٔ دو کارتِ «چرا جواب ندادم» برای یک کاربر (ضد شلوغی)
 EXPLAIN_SKIPS_COOLDOWN = _env_float("FOX_CHAT_EXPLAIN_COOLDOWN", 15.0)
+
+#: گزارشِ خطا و راه‌حل به پیوی مالکِ سراسری (اگر هوش روباه در گروهی روشن بود و
+#: نتوانست جواب بدهد). با FOX_CHAT_REPORT_TO_OWNER=0 خاموش می‌شود.
+REPORT_TO_OWNER = _env_bool("FOX_CHAT_REPORT_TO_OWNER", True)

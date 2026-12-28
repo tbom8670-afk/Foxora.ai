@@ -17,12 +17,17 @@ import logging
 import re
 import time
 
-from . import access, config, engine as engine_module, formats, texts, threads
+from . import (access, config, engine as engine_module, formats, reporting, texts,
+               threads)
 
 _LOG = logging.getLogger(__name__)
 
 GRANT_WORD = "fox"
 REVOKE_WORD = "لغو fox"
+REPORT_TEST_COMMANDS = (
+    "هوش روباه تست گزارش",
+    "تست گزارش هوش روباه",
+)
 STATUS_COMMANDS = (
     "هوش روباه وضعیت",
     "وضعیت هوش روباه",
@@ -68,6 +73,9 @@ def parse_command(text: str):
         return "on", None
     if key == _command_key(OFF_COMMAND):
         return "off", None
+    for probe in REPORT_TEST_COMMANDS:
+        if key == _command_key(probe):
+            return "report_test", None
     for probe in STATUS_COMMANDS:
         if key == _command_key(probe):
             return "status", None
@@ -372,6 +380,13 @@ async def _send(event, bot, text: str) -> None:
         await formats.reply_card(event, text)
     except Exception as error:  # noqa: BLE001
         _log(bot, f"FOX HUMAN CHAT SEND FAILED error={error!r}", error=True)
+        reporting.report_soon(
+            bot,
+            chat_id=getattr(event, "chat_id", None),
+            problem="send_failed",
+            group=_group_title(event, getattr(event, "chat_id", None)),
+            detail=repr(error),
+        )
 
 
 _EXPLAIN_LAST: dict = {}
@@ -435,6 +450,10 @@ async def offer_incoming(bot, event, chat_id, user_id, sender, clean_text,
                 await _resolve_quoted(bot, event, chat_id)
     except Exception as error:  # noqa: BLE001 - هرگز مسیرِ پیام را نمی‌شکند
         _log(bot, f"FOX HUMAN CHAT RESOLVE FAILED error={error!r}", error=True)
+        reporting.report_soon(
+            bot, chat_id=chat_id, problem="resolve_failed",
+            group=_group_title(event, chat_id), detail=repr(error),
+        )
     return offer_conversation(
         bot, event, chat_id, user_id, sender, clean_text, raw_text, **kwargs
     )
@@ -552,6 +571,20 @@ async def handle_control(bot, event, chat_id, text, *, sender=None,
     group_title = _group_title(event, chat_id)
     owner_label = await _owner_display(bot, chat_id)
 
+    if kind == "report_test":
+        sent = await reporting.send_report(
+            bot, chat_id=chat_id, problem="unknown",
+            group=_group_title(event, chat_id),
+            detail="این یک گزارشِ آزمایشی از طرف مالک است",
+            force=True,
+        )
+        await _send(
+            event, bot,
+            "❝ ◾️ گزارش آزمایشی به پیوی شما فرستاده شد ❞"
+            if sent else "❝ ◾️ ارسال گزارش ناموفق بود؛ لاگ ربات را ببینید ❞",
+        )
+        return True
+
     if kind == "status":
         await _send(event, bot, _status_text(bot, event, chat_id, actor_id))
         return True
@@ -564,6 +597,11 @@ async def handle_control(bot, event, chat_id, text, *, sender=None,
         if not access.engine_enabled(chat_id):
             # نوشتن روی دیسک شکست خورده (پوشهٔ فقط‌خواندنی/پر شده)
             _log(bot, f"FOX HUMAN CHAT ON SAVE FAILED chat_id={chat_id}", error=True)
+            reporting.report_soon(
+                bot, chat_id=chat_id, problem="storage_failed",
+                group=_group_title(event, chat_id),
+                detail="human_chat_state.json قابل نوشتن نیست",
+            )
             await _send(event, bot, texts.SAVE_FAILED)
             return True
         if changed:
@@ -730,6 +768,11 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
                 schedule_reply(bot, event, decision.text)
 
             if not _chat_queue.submit_group(chat_id, _send_now):
+                reporting.report_soon(
+                    bot, chat_id=chat_id, problem="queue_failed",
+                    group=_group_title(event, chat_id),
+                    detail="صفِ ارسالِ گروه پر شد",
+                )
                 _send_now()
         else:  # pragma: no cover - مسیر تست بدون لایهٔ ارسال
             _log(bot, "FOX HUMAN CHAT no scheduler available", error=True)
@@ -737,4 +780,8 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
         return True
     except Exception as error:  # noqa: BLE001 - موتور هرگز مسیر پیام را نمی‌شکند
         _log(bot, f"FOX HUMAN CHAT OFFER FAILED error={error!r}", error=True)
+        reporting.report_soon(
+            bot, chat_id=chat_id, problem="engine_failed",
+            group=_group_title(event, chat_id), detail=repr(error),
+        )
         return False

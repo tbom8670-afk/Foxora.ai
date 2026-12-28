@@ -2110,3 +2110,129 @@ class TestNoLimitsPerGroupQueue:
         ran = []
         assert chat_queue.submit_group(GROUP, lambda: ran.append(1)) is True
         assert ran == [1]
+
+
+# ---------------------------------------------------------------------------
+# گزارش خطا + راه‌حل به پیوی مالکِ سراسری
+# ---------------------------------------------------------------------------
+class _DmClient:
+    def __init__(self, fail=False):
+        self.sent = []
+        self.fail = fail
+
+    async def send_message(self, peer, text, **kwargs):
+        if self.fail:
+            raise RuntimeError("network down")
+        self.sent.append((peer, text))
+        return SimpleNamespace(id=1)
+
+
+class _DmBot(FakeBot):
+    def __init__(self, fail=False):
+        super().__init__()
+        self.client = _DmClient(fail=fail)
+
+
+class TestReportsToOwner:
+    def setup_method(self):
+        from modules.human_chat import reporting
+
+        reporting.reset_for_tests()
+
+    def test_125_report_has_problem_error_and_solution(self):
+        from modules.human_chat import reporting
+
+        text = reporting.build_report(
+            group="Gruop fox", chat_id=-100123, problem="send_failed",
+            detail="TimeoutError()",
+        )
+        assert "گزارش خطای هوش روباه" in text
+        assert "⏣ گروه : Gruop fox" in text
+        assert "-100123" in text
+        assert "مشکل" in text and "خطا" in text and "راه حل" in text
+        assert "توکن" in text  # راه‌حلِ send_failed
+
+    def test_126_report_is_sent_to_the_global_owner_dm(self, monkeypatch):
+        import asyncio
+
+        from modules.human_chat import reporting
+
+        monkeypatch.setattr(reporting, "owner_ids", lambda: [987654])
+        bot = _DmBot()
+        ok = asyncio.run(reporting.send_report(
+            bot, chat_id=GROUP, problem="engine_failed", group="گروه",
+            detail="RuntimeError('boom')", force=True,
+        ))
+        assert ok is True
+        assert bot.client.sent and bot.client.sent[0][0] == 987654
+        assert "خطای داخلیِ موتور" in bot.client.sent[0][1]
+
+    def test_127_report_is_never_flooded(self, monkeypatch):
+        import asyncio
+
+        from modules.human_chat import reporting
+
+        monkeypatch.setattr(reporting, "owner_ids", lambda: [987654])
+        bot = _DmBot()
+        for _ in range(5):
+            asyncio.run(reporting.send_report(
+                bot, chat_id=GROUP, problem="send_failed", group="گروه",
+            ))
+        assert len(bot.client.sent) == 1, "گزارشِ هم‌نوع باید throttle شود"
+
+    def test_128_report_failure_is_swallowed(self, monkeypatch):
+        import asyncio
+
+        from modules.human_chat import reporting
+
+        monkeypatch.setattr(reporting, "owner_ids", lambda: [987654])
+        bot = _DmBot(fail=True)
+        assert asyncio.run(reporting.send_report(
+            bot, chat_id=GROUP, problem="send_failed", force=True,
+        )) is False
+
+    def test_129_report_can_be_disabled(self, monkeypatch):
+        import asyncio
+
+        from modules.human_chat import reporting
+
+        monkeypatch.setattr(config, "REPORT_TO_OWNER", False)
+        monkeypatch.setattr(reporting, "owner_ids", lambda: [987654])
+        bot = _DmBot()
+        assert asyncio.run(reporting.send_report(
+            bot, chat_id=GROUP, problem="send_failed",
+        )) is False
+        assert bot.client.sent == []
+
+    def test_130_owner_can_send_a_test_report(self, monkeypatch):
+        import asyncio
+
+        from modules.human_chat import reporting
+
+        monkeypatch.setattr(reporting, "owner_ids", lambda: [987654])
+        bot = _DmBot()
+        event = FakeEvent("هوش روباه تست گزارش", user_id=OWNER_ID)
+        assert asyncio.run(integration.handle_control(
+            bot, event, GROUP, "هوش روباه تست گزارش"
+        )) is True
+        assert bot.client.sent, "گزارشِ آزمایشی باید به پیوی مالک برود"
+        assert event.sent and "گزارش آزمایشی" in event.sent[0][0]
+
+    def test_131_send_failure_path_emits_a_report(self, monkeypatch):
+        """اگر ارسالِ کارت شکست بخورد، گزارش به مالک صف می‌شود."""
+        from modules.human_chat import reporting
+
+        calls = []
+        monkeypatch.setattr(
+            reporting, "report_soon",
+            lambda bot, **kwargs: calls.append(kwargs.get("problem")),
+        )
+
+        async def boom(*_args, **_kwargs):
+            raise RuntimeError("card exploded")
+
+        monkeypatch.setattr(integration.formats, "reply_card", boom)
+        import asyncio
+
+        asyncio.run(integration._send(FakeEvent("سلام"), FakeBot(), "سلام 🦊"))
+        assert calls == ["send_failed"]
