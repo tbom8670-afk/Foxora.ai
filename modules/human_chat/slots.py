@@ -42,6 +42,21 @@ _CITY_PATTERNS = (
     re.compile(f"^شهرم ([{PERSIAN_LETTERS}]{{2,20}})$"),
 )
 
+#: شهرهای پرکاربرد؛ «من شیراز» هم بدونِ «اهل» فهمیده شود.
+_CITIES = frozenset("""
+تهران کرج مشهد اصفهان شیراز تبریز اهواز قم قزوین کرمانشاه ارومیه رشت زاهدان
+همدان کرمان یزد اردبیل بندرعباس اراک ساری بجنورد بوشهر بیرجند خرم‌آباد سنندج
+زنجان سمنان گرگان یاسوج ایلام شهرکرد قائم‌شهر کاشان نجف‌آباد ورامین سبزوار
+دزفول آبادان خرمشهر ماهشهر شاهرود بابل آمل بهشهر لاهیجان انزلی رامسر چالوس
+نوشهر گرگان مراغه مرند میاندوآب خوی سلماس بوکان مهاباد سقز مریوان ملایر نهاوند
+بروجرد دورود الیگودرز خمین گلپایگان خوانسار سمیرم فسا لار جهرم مرودشت کازرون
+بندرلنگه قشم کیش بندرترکمن ایرانشهر چابهار زابل سراوان طبس فردوس تربت‌حیدریه
+نیشابور قوچان درگز شیروان اسفراین جهرم بیجار قروه دیواندره پاوه جوانرود
+اسلام‌آباد غرب کنگاور صحنه هرسین دره‌شهر ایوان مهران دهلران آبدانان
+""".split())
+
+_BARE_CITY = re.compile(f"^من ([{PERSIAN_LETTERS}]{{3,20}})$")
+
 _JOB_PATTERNS = (
     re.compile(f"^کارم ([{PERSIAN_LETTERS} ]{{2,30}})$"),
     re.compile(f"^شغلم ([{PERSIAN_LETTERS} ]{{2,30}})$"),
@@ -156,6 +171,38 @@ def _banned(value: str) -> bool:
         return False
 
 
+def _normalize_city(value: str) -> str:
+    """«شیرازم» / «شیرازی» → «شیراز» (پسوندِ گویشی)."""
+    city = _clean(value)
+    for suffix in ("یم", "م", "ی", "ام", "هست"):
+        if city.endswith(suffix) and city[: -len(suffix)] in _CITIES:
+            return city[: -len(suffix)]
+    return city
+
+
+def find_city(text: str) -> str | None:
+    """نامِ شهرِ موجود در جمله (اگر بود) — برای پاسخِ شهری."""
+    value = _clean(text)
+    if not value:
+        return None
+    hit = _BARE_CITY.search(value)
+    if hit and _clean(hit.group(1)) in _CITIES:
+        return _clean(hit.group(1))
+    for token in value.replace("؟", " ").replace("?", " ").split():
+        word = _normalize_city(token)
+        if word in _CITIES:
+            return word
+    return None
+
+
+def looks_like_name(text: str) -> str | None:
+    """«حسین» تنها، وقتی ربات اسم پرسیده باشد، یک نامِ معتبر است."""
+    value = _clean(text)
+    if not _NAME_ONLY.match(value):
+        return None
+    return _valid_name(value)
+
+
 def extract(match_text: str) -> dict:
     """استخراج واقعیت‌های قابل‌اعتماد از متن (dict خالی اگر چیزی نبود)."""
     text = _clean(match_text)
@@ -191,10 +238,21 @@ def extract(match_text: str) -> dict:
     for pattern in _CITY_PATTERNS:
         hit = pattern.search(text)
         if hit:
-            city = _clean(hit.group(1))
+            city = _normalize_city(hit.group(1))
             if city and not _questionable(city):
                 found["city"] = city
                 break
+    if "city" not in found:
+        # «من شیراز» / «شیرازم» / «شیرازی‌ام» — از فهرستِ شهرها
+        bare = _BARE_CITY.search(text)
+        if bare and _clean(bare.group(1)) in _CITIES:
+            found["city"] = _clean(bare.group(1))
+        else:
+            for token in text.split():
+                word = _clean(token).rstrip("م")
+                if word in _CITIES:
+                    found["city"] = word
+                    break
 
     for pattern in _JOB_PATTERNS:
         hit = pattern.search(text)

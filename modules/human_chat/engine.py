@@ -83,7 +83,16 @@ _UNKNOWN_ASK_MARKERS = ("توضیح بده", "یعنی چی", "یعنی چی؟",
                         "می‌خوام بدونم", "بگو چیه", "بلد نیستی")
 
 #: نیت‌هایی که هرگز پاسخِ گرمِ عمومی/شفاف‌سازی نمی‌گیرند و همیشه با خودشان جواب می‌دهند.
-_STRICT_INTENTS = frozenset({"INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT"})
+_STRICT_INTENTS = frozenset({
+    "INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT", "SHUT_UP",
+    "ASK_CREATOR", "ASK_BOT_NAME", "ASK_BOT_AGE", "RL_REQUEST", "NOTHING",
+})
+
+
+def _session_asked_for_name(session) -> bool:
+    """آخرین پرسشِ ربات، پرسشِ نام بود؟"""
+    question = str(getattr(session, "last_question", "") or "")
+    return "اسم" in question
 
 
 def _is_question_like(result, match_text: str) -> bool:
@@ -111,6 +120,12 @@ def _dynamic_answer(intent_name, result, match_text, session, facts):
                                     personality.Tone(humor=3, warmth=2,
                                                      verbosity=1, serious=False),
                                     facts)
+        # کاربر از یک شهر حرف می‌زند (خودش یا جای دیگر) → پاسخِ شهری
+        city = slots.find_city(match_text)
+        if city and (intent_name != "CITY_SET" or result.question):
+            text, fingerprint, _q = generation.city_line(session, city)
+            if text:
+                return text, fingerprint, None
         if intent_name in {"ASK_CAPABILITY", "COMMAND_ASK"}:
             text = capabilities.summary() if intent_name == "ASK_CAPABILITY" \
                 else capabilities.sections()
@@ -304,6 +319,11 @@ class FoxHumanChat:
 
         # ۸) استخراج اطلاعات کاربر از همین پیام (پیش از تولید پاسخ)
         new_facts = slots.extract(norm.match)
+        if not new_facts and _session_asked_for_name(session):
+            # «اسمت چیه؟» → کاربر فقط نوشت «حسین»: همان نام یاد گرفته شود.
+            bare_name = slots.looks_like_name(norm.match)
+            if bare_name:
+                new_facts = {"name": bare_name}
         for slot_name, value in new_facts.items():
             memory.set_fact(chat_id, user_id, slot_name, value)
         facts = memory.facts(chat_id, user_id)

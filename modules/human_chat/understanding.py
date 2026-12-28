@@ -231,6 +231,9 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
         if intent.family == "followup" and len(tok.tokens) > 2:
             total *= 0.55
             penalized_followup.add(intent.name)
+        # نیت‌های جدی (توهین/تهدیدِ ادب) با کوچک‌ترین نشانه هم جدی گرفته می‌شوند
+        if intent.serious and (pattern_score > 0 or keyword_score > 0):
+            total += 0.05
         # تطبیقِ کاملِ یک عبارت، برندهٔ برابرهاست: «چجوری کار میکنی» نباید به
         # نیتِ عمومیِ کار یا سؤال روشن‌کننده برود.
         if pattern_score >= 0.999:

@@ -1185,3 +1185,73 @@ class TestInsultMockAndKnowledge:
         assert decision is not None
         assert memory.facts(GROUP, FRIEND2_ID).get("name") == "محمد"
         assert "روباه" in decision.text  # روباه خودش را هم معرفی می‌کند
+
+
+# ---------------------------------------------------------------------------
+# دستورهای بی‌ادبانه، شهر، صدا زدن با نام، رل و صاحب/سازنده
+# ---------------------------------------------------------------------------
+class TestRudeCityAndCreator:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_58_shut_up_variants_all_get_a_reply(self):
+        engine = self._engine()
+        stamp = 40_000.0
+        for text in ("خفه شو", "ساکت شو", "برو گمشو", "حرف نزن", "بس کن"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "SHUT_UP", (text, decision.intent)
+            assert "شرمنده" not in decision.text and "عذر می‌خوام" not in decision.text
+
+    def test_59_city_answer_after_the_bot_asked(self):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, "تو اهل کجایی؟", now=41_000.0)
+        decision = engine.consider(GROUP, FRIEND_ID, "من شیراز", now=41_010.0)
+        assert decision is not None
+        assert "شیراز" in decision.text
+        assert memory.facts(GROUP, FRIEND_ID).get("city") == "شیراز"
+
+        decision = engine.consider(GROUP, FRIEND_ID, "هوای شیراز چطوره؟", now=41_020.0)
+        assert decision is not None and "شیراز" in decision.text
+
+    def test_60_name_replaces_rafigh_after_it_is_known(self):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, "اسم من حسین هست", now=42_000.0)
+        stamp = 42_000.0
+        for text in ("دوستت دارم", "رل بزنیم", "خفه شو", "چه خبر؟"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert "رفیق" not in decision.text, (text, decision.text)
+
+    def test_61_relationship_request_is_a_friendly_no(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "رل بزنیم", now=43_000.0)
+        assert decision is not None
+        assert decision.intent == "RL_REQUEST"
+        assert "دوست" in decision.text or "رفیق" in decision.text
+
+    def test_62_creator_questions_answer_about_emad(self):
+        engine = self._engine()
+        stamp = 44_000.0
+        for text in ("صاحبت کیه؟", "سازندت کیه؟", "عماد کجاست؟", "کی ساختت؟"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert "عماد" in decision.text, (text, decision.text)
+
+    def test_63_bare_name_after_the_bot_asked_is_learned(self):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, "اسمت چیه؟", now=45_000.0)
+        decision = engine.consider(GROUP, FRIEND_ID, "حسین", now=45_010.0)
+        assert decision is not None
+        assert memory.facts(GROUP, FRIEND_ID).get("name") == "حسین"
+
+    def test_64_bot_answers_about_itself_and_empty_answers(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "چند سالته؟", now=46_000.0)
+        assert decision is not None and decision.intent == "ASK_BOT_AGE"
+        decision = engine.consider(GROUP, FRIEND_ID, "هیچی", now=46_010.0)
+        assert decision is not None and decision.intent == "NOTHING"

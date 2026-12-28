@@ -98,6 +98,28 @@ OUT_OF_SCOPE = (
     "این سؤال رو نمی‌تونم جواب بدم رفیق؛ من روباهم، نه دایرةالمعارف 🦊",
 )
 
+# پاسخ به حرفِ شهر (وقتی کاربر از شهرش یا شهرِ دیگری می‌گوید)
+CITY_LINES = (
+    "{city}؟ شهرِ قشنگیه؛ من که عاشقِ حال‌وهواشم 🦊",
+    "آه {city}! اسمش که میاد آدم دلش می‌خواد یه سفر بره 😄",
+    "{city} رو می‌شناسم؛ شهرِ آدم‌های گرم و مهربون 🦊",
+    "همیشه دلم می‌خواست {city} رو ببینم؛ برام تعریف کن، چه شکلیه؟",
+    "{city} جای خوبیه؛ حتماً یه روز می‌رم اونجا و سراغِ تو رو می‌گیرم 😁",
+)
+
+
+def city_line(session, city: str) -> tuple[str, str, None]:
+    """پاسخِ گرم و تازه به نامِ یک شهر."""
+    city = str(city or "").strip()
+    if not city:
+        return friendly_fallback(session)[0], "city", None
+    for _attempt in range(len(CITY_LINES) * 3):
+        text = _polish(_RNG.choice(CITY_LINES).replace("{city}", city))
+        if not session.is_repeating_text(text):
+            return text, f"city:{city}", None
+    return _polish(_RNG.choice(CITY_LINES).replace("{city}", city)), f"city:{city}", None
+
+
 # بازگویی‌های کوتاهِ تازه وقتی همهٔ ترکیب‌های یک نیت تکرار شده‌اند.
 SHORT_VARIATIONS = (
     "ها، چه جالب 🦊",
@@ -311,8 +333,31 @@ def _pick_question(intent, session, values: dict) -> str | None:
     return _RNG.choice(pool)
 
 
+def _personalize(text: str, name: str | None) -> str:
+    """وقتی نامِ کاربر را می‌دانیم، «رفیق» جایش را به نامِ خودش می‌دهد."""
+    if not name:
+        return text
+    name = str(name).strip()
+    if not name or "رفیق" not in text:
+        return text
+    # «رفیقِ هم» ← «دوستِ هم» (جای نام نیست، اضافه است)
+    text = text.replace("رفیقِ", "دوستِ").replace("رفیقی", "دوستی")
+    if name in text:
+        # نام همین حالا در جمله آمده؛ «رفیق» تکراری حذف می‌شود.
+        text = text.replace(" رفیق،", "،").replace(" رفیق ", " ")
+        text = text.replace("رفیق، ", "").replace("رفیق ", " ").replace("رفیق", "")
+    else:
+        text = text.replace("رفیق", name)
+    return _polish(text)
+
+
 def build(intent_name: str, understanding, session, tone, facts) -> tuple[str, str, str | None]:
     """ساخت پاسخ. خروجی: ``(text, fingerprint, question)``."""
+    text, fingerprint, question = _build(intent_name, understanding, session, tone, facts)
+    return (_personalize(text, (facts or {}).get("name")), fingerprint, question)
+
+
+def _build(intent_name: str, understanding, session, tone, facts) -> tuple[str, str, str | None]:
     intent = INTENTS_INDEX.get(intent_name)
     if intent is None:
         return fallback(session, understanding)
@@ -450,15 +495,14 @@ def friendly_fallback(session, understanding=None, *, name=None) -> tuple[str, s
         question = _RNG.choice(FRIENDLY_QUESTIONS)
     for _attempt in range(len(FRIENDLY_FALLBACKS) * 3):
         core = _RNG.choice(FRIENDLY_FALLBACKS)
-        if name and _RNG.random() < 0.5:
-            core = core.replace("{name}", str(name))
-        core = core.replace("{name}", "رفیق")
+        core = core.replace("{name}", str(name) if name else "رفیق")
         text = _polish(core)
         if question and _RNG.random() < 0.5 and not _repeats(core, question):
             text = _polish(f"{text} {question}")
         if not session.is_repeating_text(text):
             return text, "friendly", question
-    return _polish(_RNG.choice(FRIENDLY_FALLBACKS).replace("{name}", "رفیق")), "friendly", None
+    return (_polish(_RNG.choice(FRIENDLY_FALLBACKS).replace(
+        "{name}", str(name) if name else "رفیق")), "friendly", None)
 
 
 def greeting_fallback() -> str:
