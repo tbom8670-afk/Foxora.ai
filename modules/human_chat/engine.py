@@ -285,6 +285,8 @@ class FoxHumanChat:
     def __init__(self) -> None:
         self._rules_loaded = False
         self._warmed = False
+        #: آخرین دلیلِ «جواب ندادم» برای هر (گروه، کاربر) — فقط برای شفافیت
+        self._skips: dict = {}
         self.stats = {
             "processed": 0,
             "answered": 0,
@@ -355,6 +357,29 @@ class FoxHumanChat:
             return False
         return access.is_allowed(chat_id, user_id)
 
+    # -- دلیلِ سکوت ---------------------------------------------------------
+    def _note_skip(self, chat_id, user_id, reason: str, stamp: float) -> None:
+        """آخرین دلیلِ «جواب ندادم» برای همین کاربر؛ فقط برای شفافیت/لاگ."""
+        try:
+            self._skips[(str(chat_id), str(user_id))] = (reason, stamp)
+            if len(self._skips) > 2000:
+                oldest = min(self._skips, key=lambda k: self._skips[k][1])
+                self._skips.pop(oldest, None)
+        except Exception:
+            pass
+
+    def last_skip(self, chat_id, user_id, *, within: float = 20.0,
+                  now: float | None = None):
+        """دلیلِ آخرین سکوت (اگر تازه باشد) یا ``None``."""
+        entry = self._skips.get((str(chat_id), str(user_id)))
+        if not entry:
+            return None
+        reason, stamp = entry
+        moment = time.monotonic() if now is None else now
+        if moment - stamp > within:
+            return None
+        return reason
+
     # -- پردازش -----------------------------------------------------------
     def consider(self, chat_id, user_id, text, *, now: float | None = None,
                  reply_to=None):
@@ -391,14 +416,17 @@ class FoxHumanChat:
         # کنترل هم‌زمانی هر نشست (یک پاسخ در پرواز)
         if stamp < session.pending_until:
             self.stats["blocked"] += 1
+            self._note_skip(chat_id, user_id, "busy", stamp)
             return None
         # فاصلهٔ پاسخ‌های همین کاربر
         if (stamp - session.last_bot_at) < config.USER_COOLDOWN_SECONDS:
             self.stats["blocked"] += 1
+            self._note_skip(chat_id, user_id, "user_cooldown", stamp)
             return None
         # سقف پاسخ هر گروه در دقیقه
         if not memory.group_allows_reply(chat_id, stamp):
             self.stats["blocked"] += 1
+            self._note_skip(chat_id, user_id, "group_rate", stamp)
             return None
 
         # ۸) استخراج اطلاعات کاربر از همین پیام (پیش از تولید پاسخ)

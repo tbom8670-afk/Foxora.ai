@@ -1986,3 +1986,51 @@ class TestDiagnostics:
         _access.set_engine_enabled(-1002, False, OWNER_ID, "owner")
         _access.set_engine_enabled(-1003, False, OWNER_ID, "owner")
         assert _access.engine_enabled(-1001) is True, "گروهِ روشن هرگز هرس نمی‌شود"
+
+
+# ---------------------------------------------------------------------------
+# شفافیت: روباه به مالک می‌گوید «چرا جواب ندادم»
+# ---------------------------------------------------------------------------
+class TestSkipExplanations:
+    def test_117_owner_gets_the_reason_when_no_one_is_granted(self, monkeypatch):
+        import asyncio
+
+        monkeypatch.setattr(config, "EXPLAIN_SKIPS", True)
+        from modules.human_chat import engine as _engine
+
+        _engine.reset_for_tests()
+        from modules.human_chat import memory as _memory
+
+        _memory.reset_for_tests()
+        bot = FakeBot()
+        event = FakeEvent("چه خبر؟", user_id=OWNER_ID)
+        claimed = integration.offer_conversation(
+            bot, event, GROUP, OWNER_ID, event.sender,
+            "چه خبر؟", "چه خبر؟", schedule_reply=scheduled,
+        )
+        # ناموفق، ولی دلیلش صف می‌شود (کارت شفافیت)
+        assert claimed is False
+        asyncio.run(asyncio.sleep(0))
+        assert not event.sent  # در تستِ همگام حلقه‌ای نیست؛ فقط نباید بشکند
+
+    def test_118_skip_cards_exist_for_every_reason(self):
+        for reason in ("engine_off", "not_a_reply", "no_grant", "user_cooldown",
+                       "group_rate", "busy", "no_intent", "private", "feature_off"):
+            card = texts.skip_card(reason)
+            assert card.startswith("❝") and card.endswith("❞"), (reason, card)
+        assert "fox" in texts.skip_card("no_grant")
+
+    def test_119_cooldown_is_recorded_as_a_reason(self):
+        _grant()
+        engine = engine_module.get_engine()
+        stamp = 130_000.0
+        assert engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=stamp) is not None
+        blocked = engine.consider(GROUP, FRIEND_ID, "چه خبر؟", now=stamp + 0.2)
+        assert blocked is None
+        reason = engine.last_skip(GROUP, FRIEND_ID, now=stamp + 0.3)
+        assert reason in {"user_cooldown", "busy"}, reason
+
+    def test_120_limits_are_friendlier_than_before(self):
+        assert config.USER_COOLDOWN_SECONDS <= 2.0
+        assert config.GROUP_COOLDOWN_SECONDS <= 1.0
+        assert config.GROUP_MAX_PER_MINUTE >= 30

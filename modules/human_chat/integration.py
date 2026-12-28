@@ -374,6 +374,48 @@ async def _send(event, bot, text: str) -> None:
         _log(bot, f"FOX HUMAN CHAT SEND FAILED error={error!r}", error=True)
 
 
+_EXPLAIN_LAST: dict = {}
+
+
+def _explain_skip_soon(bot, event, chat_id, user_id, reason: str) -> None:
+    """نسخهٔ غیرمنتظر (fire-and-forget) برای مسیرهای همگام."""
+    try:
+        loop = _asyncio.get_running_loop()
+    except Exception:
+        return
+    try:
+        loop.create_task(
+            _explain_skip(bot, event, chat_id, user_id, reason),
+            name=f"fox-skip:{chat_id}",
+        )
+    except Exception:
+        pass
+
+
+async def _explain_skip(bot, event, chat_id, user_id, reason: str) -> None:
+    """اگر فرستنده مالکِ ثبت‌شده است، کوتاه بگوید چرا جواب ندادم.
+
+    فقط برای مالک (نه کاربران عادی) و با فاصلهٔ زمانی، تا گروه شلوغ نشود و
+    «کار نمی‌کند» به یک دلیلِ روشن تبدیل شود.
+    """
+    try:
+        if not config.EXPLAIN_SKIPS or not reason:
+            return
+        if user_id is None or not access.is_owner_actor(chat_id, user_id):
+            return
+        moment = _now()
+        key = (str(chat_id), str(user_id))
+        if moment - float(_EXPLAIN_LAST.get(key, 0.0) or 0.0) < config.EXPLAIN_SKIPS_COOLDOWN:
+            return
+        _EXPLAIN_LAST[key] = moment
+        if len(_EXPLAIN_LAST) > 1000:
+            _EXPLAIN_LAST.clear()
+        _log(bot, f"FOX HUMAN CHAT EXPLAIN chat_id={chat_id} reason={reason}")
+        await _send(event, bot, texts.skip_card(reason))
+    except Exception:  # noqa: BLE001 - هرگز مسیر پیام را نمی‌شکند
+        pass
+
+
 async def offer_incoming(bot, event, chat_id, user_id, sender, clean_text,
                          raw_text, **kwargs) -> bool:
     """لایهٔ async روی ``offer_conversation``.
@@ -632,14 +674,17 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
     """پیشنهاد پیام به موتور. خروجی ``True`` یعنی موتور پاسخ را به عهده گرفت."""
     try:
         if not config.feature_available():
+            _explain_skip_soon(bot, event, chat_id, user_id, "feature_off")
             return False
         if is_private_event(event, is_private):
             return False
         if is_game_active:
             return False
         if not access.engine_enabled(chat_id):
+            _explain_skip_soon(bot, event, chat_id, user_id, "engine_off")
             return False
         if user_id is None or not access.is_allowed(chat_id, user_id):
+            _explain_skip_soon(bot, event, chat_id, user_id, "no_grant")
             return False
         # «فقط با ریپلای»: کاربر باید روی یکی از پیام‌های روباه ریپلای زده
         # باشد؛ پیام‌های آزادِ گروه پاسخ نمی‌گیرند (پیش‌فرض روشن).
@@ -649,16 +694,25 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
                 f"FOX HUMAN CHAT SKIP reason=not_a_reply chat_id={chat_id} "
                 f"user_id={user_id}",
             )
+            _explain_skip_soon(bot, event, chat_id, user_id, "not_a_reply")
             return False
         text = str(raw_text or clean_text or "").strip()
         if not text or _looks_like_link(text) or _is_forwarded(event):
             return False
 
         reply_target = threads.replied_to_id(event)
-        decision = engine_module.get_engine().consider(
+        chat_engine = engine_module.get_engine()
+        decision = chat_engine.consider(
             chat_id, user_id, text, reply_to=reply_target
         )
         if decision is None or not decision.text:
+            reason = chat_engine.last_skip(chat_id, user_id) or "no_intent"
+            _log(
+                bot,
+                f"FOX HUMAN CHAT SKIP reason={reason} chat_id={chat_id} "
+                f"user_id={user_id} reply_to={reply_target}",
+            )
+            _explain_skip_soon(bot, event, chat_id, user_id, reason)
             return False
 
         _log(

@@ -78,9 +78,9 @@ MAX_HISTORY_SUMMARIES = _env_int("FOX_CHAT_MAX_HISTORY", 120)
 # ---------------------------------------------------------------------------
 # محدودیت نرخ پاسخ (ضد شلوغی گروه)
 # ---------------------------------------------------------------------------
-USER_COOLDOWN_SECONDS = _env_float("FOX_CHAT_USER_COOLDOWN", 4.0)
-GROUP_COOLDOWN_SECONDS = _env_float("FOX_CHAT_GROUP_COOLDOWN", 1.5)
-GROUP_MAX_PER_MINUTE = _env_int("FOX_CHAT_GROUP_MAX_PER_MINUTE", 15)
+USER_COOLDOWN_SECONDS = _env_float("FOX_CHAT_USER_COOLDOWN", 2.0)
+GROUP_COOLDOWN_SECONDS = _env_float("FOX_CHAT_GROUP_COOLDOWN", 1.0)
+GROUP_MAX_PER_MINUTE = _env_int("FOX_CHAT_GROUP_MAX_PER_MINUTE", 30)
 
 # ---------------------------------------------------------------------------
 # ورودی و بودجهٔ زمانی
@@ -128,3 +128,9 @@ QUEUE_CAPACITY = _env_int("FOX_CHAT_QUEUE_CAPACITY", 512)
 #: وقتی کاربرِ عادی/ادمین (نه مالک ثبت‌شده) دستورِ هوش روباه را بزند، همان‌جا
 #: بگوید «این دستور مخصوص مالک ثبت شده است» (به‌جای سکوت).
 NOTIFY_NON_OWNER = _env_bool("FOX_CHAT_NOTIFY_NON_OWNER", True)
+
+#: شفافیت: اگر روباه به پیامی که ریپلای روی خودش بود جواب نداد، به **مالک**
+#: بگوید چرا (یکی از دلایلِ «کار نمی‌کند»). برای بقیه فقط لاگ می‌شود.
+EXPLAIN_SKIPS = _env_bool("FOX_CHAT_EXPLAIN_SKIPS", True)
+#: حداقل فاصلهٔ دو کارتِ «چرا جواب ندادم» برای یک کاربر (ضد شلوغی)
+EXPLAIN_SKIPS_COOLDOWN = _env_float("FOX_CHAT_EXPLAIN_COOLDOWN", 15.0)
