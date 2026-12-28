@@ -22,6 +22,7 @@ _RNG = random.Random()
 WINDOW_SECONDS = 300.0
 
 _SPACE_RE = re.compile(r"\s+")
+_EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]")
 
 #: نشانه‌های طفره‌رفتن یا جوابِ بی‌محتوا.
 DODGE_MARKERS = (
@@ -83,6 +84,9 @@ SHORT_ANSWER_LINES = (
     "{said}؟ خب قبولت دارم 😊",
     "اوهوم، {said}؛ چه خبرِ دیگه؟ 🦊",
 )
+
+#: دنباله‌های کوتاه؛ برای اینکه واکنشِ تکراری در یک گفت‌وگوی طولانی ساخته نشود.
+TAILS = ("", "", "", " 🦊", " 😊", " 🙂")
 
 DODGE_LINES = (
     "نگفتی ها 😄 باشه، هر وقت خواستی خودت بگو",
@@ -149,15 +153,24 @@ def respond(session, question: str, reply: str, *, name: str | None = None,
     else:
         if is_dodge(reply):
             pool, kind = DODGE_LINES, "dodge"
-    for _attempt in range(len(pool) * 3):
-        core = _RNG.choice(pool).replace("{said}", said or "همین")
-        core = core.replace("{name}", str(name) if name else "")
-        text = _SPACE_RE.sub(" ", core).strip()
-        if not session.is_repeating_text(text):
+    def _render(template: str, tail: str = "") -> str:
+        line = template.replace("{said}", said or "همین")
+        line = line.replace("{name}", str(name) if name else "")
+        line = _SPACE_RE.sub(" ", line).strip()
+        # اگر جمله خودش ایموجی دارد، دنبالهٔ ایموجیِ دوم اضافه نمی‌شود
+        if tail and _EMOJI_RE.search(line):
+            tail = ""
+        return line + tail
+
+    text = ""
+    for _attempt in range(max(8, len(pool) * 4)):
+        tail = _RNG.choice(TAILS)
+        candidate = _render(_RNG.choice(pool), tail)
+        if not session.is_repeating_text(candidate):
+            text = candidate
             break
-    else:
-        core = _RNG.choice(pool).replace("{said}", said or "همین")
-        text = _SPACE_RE.sub(" ", core.replace("{name}", str(name) if name else "")).strip()
+    if not text:
+        text = _render(_RNG.choice(pool))
     # پرسش بسته می‌شود تا روباه یک سؤال را دوباره نپرسد
     try:
         session.clear_question()

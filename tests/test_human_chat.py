@@ -1510,3 +1510,15 @@ class TestFollowThrough:
             assert decision is not None, text
             assert decision.kind == "answer", (text, decision.kind)
             assert "هوش روباه دوستانه" not in decision.text, text
+
+
+class TestShortReplies:
+    def test_85_single_word_meaningful_reply_gets_an_answer(self):
+        _grant()
+        engine = engine_module.get_engine()
+        stamp = 70_000.0
+        for text in ("نمیدونم", "خسته‌ام", "حوصلہ", "بیخیال"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.kind == "answer", (text, decision.kind)

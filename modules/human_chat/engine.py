@@ -91,12 +91,32 @@ _KNOWLEDGE_WORDS = (
 )
 
 #: نیت‌هایی که هرگز پاسخِ گرمِ عمومی/شفاف‌سازی نمی‌گیرند و همیشه با خودشان جواب می‌دهند.
+#: واژه‌های تک‌کلمه‌ای که خودشان نیت دارند؛ پاسخِ گرمِ اضافه نمی‌گیرند.
+_TRIVIAL_WORDS = frozenset({"باشه", "خب", "آره", "بله", "نه", "اوکی", "خیر",
+                            "هوم", "ا", "ای", "اوه"})
+
 _STRICT_INTENTS = frozenset({
     "INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT", "SHUT_UP",
     "ASK_CREATOR", "ASK_BOT_NAME", "ASK_BOT_AGE", "RL_REQUEST", "NOTHING",
     "CONTINUE_ASK", "SLANG_COOL", "PRAISE_USER", "TELL_NEWS", "ENCOURAGE_ME",
     "DAY_DONE",
 })
+
+
+def _question_from_text(text: str) -> str | None:
+    """اگر پاسخ با پرسش تمام شده ولی پرسشی ثبت نشده، همان جملهٔ پرسشی برگردانده شود."""
+    body = str(text or "").strip()
+    if not body.endswith(("؟", "?")):
+        return None
+    parts = [part.strip() for part in body.replace("?", "؟").split("؟") if part.strip()]
+    if not parts:
+        return None
+    last = parts[-1]
+    # جملهٔ آخر را جدا کن: بعد از نقطه/کاما و هر ایموجی
+    for marker in (".", "،", "🦊", "😄", "😁", "😂", "🙂", "🌹", "👀", "💚"):
+        last = last.split(marker)[-1]
+    last = last.strip(" ،.,")
+    return (last + "؟") if last else None
 
 
 def _session_asked_for_name(session) -> bool:
@@ -203,7 +223,13 @@ def _friendly_eligible(result, norm, tok, session=None) -> bool:
     """آیا این پیام شایستهٔ یک پاسخِ دوستانهٔ کوتاه است؟"""
     if not tok or not tok.tokens:
         return False
-    if len(tok.tokens) < 2 or len(norm.match) < config.FRIENDLY_FALLBACK_MIN_CHARS:
+    tokens = tok.tokens
+    if len(tokens) == 1:
+        # پاسخِ یک‌کلمه‌ایِ معنادار («نمیدونم»، «خسته‌ام») هم واکنش می‌گیرد
+        word = str(tokens[0])
+        if len(word) < 4 or word in _TRIVIAL_WORDS:
+            return False
+    elif len(norm.match) < config.FRIENDLY_FALLBACK_MIN_CHARS:
         return False
     if result.serious or result.negated:
         return False
@@ -384,7 +410,7 @@ class FoxHumanChat:
         if dynamic is not None:
             dyn_text, dyn_fp, dyn_question = dynamic
             if dyn_text and not session.is_repeating_text(dyn_text):
-                session.record_answer(dyn_fp, dyn_question, stamp, dyn_text)
+                session.record_answer(dyn_fp, dyn_question or _question_from_text(dyn_text), stamp, dyn_text)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -412,7 +438,7 @@ class FoxHumanChat:
                 session, pending_question, norm.match,
                 name=facts.get("name"), now=stamp)
             if ft_text and not session.is_repeating_text(ft_text):
-                session.record_answer(ft_fp, None, stamp, ft_text)
+                session.record_answer(ft_fp, _ft_question, stamp, ft_text)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -433,7 +459,7 @@ class FoxHumanChat:
                     and intent_name not in _STRICT_INTENTS):
                 text_out, fingerprint, question = generation.out_of_scope(session)
                 if text_out and not session.is_repeating_text(text_out):
-                    session.record_answer(fingerprint, question, stamp, text_out)
+                    session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
                     session.pending_until = stamp + PENDING_WINDOW_SECONDS
                     memory.mark_group_reply(chat_id, stamp)
                     self.stats["answered"] += 1
@@ -451,7 +477,7 @@ class FoxHumanChat:
                 text_out, fingerprint, question = generation.friendly_fallback(
                     session, result, name=facts.get("name"))
                 if text_out and not session.is_repeating_text(text_out):
-                    session.record_answer(fingerprint, question, stamp, text_out)
+                    session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
                     session.pending_until = stamp + PENDING_WINDOW_SECONDS
                     memory.mark_group_reply(chat_id, stamp)
                     self.stats["answered"] += 1
@@ -488,7 +514,7 @@ class FoxHumanChat:
             text_out, fingerprint, question = generation.build(
                 result.best, result, session, tone, facts)
             if (text_out and not session.is_repeating_text(text_out)):
-                session.record_answer(fingerprint, question, stamp, text_out)
+                session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -505,7 +531,7 @@ class FoxHumanChat:
             text_out, fingerprint, question = generation.build(
                 intent_name, result, session, tone, facts)
             if text_out and not session.is_repeating_text(text_out):
-                session.record_answer(fingerprint, question, stamp, text_out)
+                session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -527,7 +553,7 @@ class FoxHumanChat:
                      or result.candidates[0].score < config.DOMINANT_THRESHOLD)):
             text_out, fingerprint, _q = generation.out_of_scope(session)
             if text_out and not session.is_repeating_text(text_out):
-                session.record_answer(fingerprint, None, stamp, text_out)
+                session.record_answer(fingerprint, _question_from_text(text_out), stamp, text_out)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -546,7 +572,7 @@ class FoxHumanChat:
             warm_text, warm_fp, warm_q = generation.friendly_fallback(
                 session, result, name=facts.get("name"))
             if warm_text and not session.is_repeating_text(warm_text):
-                session.record_answer(warm_fp, warm_q, stamp, warm_text)
+                session.record_answer(warm_fp, warm_q or _question_from_text(warm_text), stamp, warm_text)
                 session.pending_until = stamp + PENDING_WINDOW_SECONDS
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
@@ -564,7 +590,7 @@ class FoxHumanChat:
             if session.is_repeating_text(text_out):
                 self.stats["ignored"] += 1
                 return None
-            session.record_answer(fingerprint, question, stamp, text_out)
+            session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
             session.pending_until = stamp + PENDING_WINDOW_SECONDS
             session.last_bot_at = stamp
             memory.mark_group_reply(chat_id, stamp)
@@ -593,7 +619,7 @@ class FoxHumanChat:
         if session.is_repeating_text(text_out):
             self.stats["ignored"] += 1
             return None
-        session.record_answer(fingerprint, question, stamp, text_out)
+        session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
         session.pending_until = stamp + PENDING_WINDOW_SECONDS
         memory.mark_group_reply(chat_id, stamp)
         self.stats["answered"] += 1
