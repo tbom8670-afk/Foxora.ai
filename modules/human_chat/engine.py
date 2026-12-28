@@ -72,10 +72,22 @@ def _dominant(result) -> bool:
     top = result.candidates[0] if result.candidates else None
     if top is None:
         return False
-    second = result.candidates[1].score if len(result.candidates) > 1 else 0.0
-    return (top.score >= config.DOMINANT_THRESHOLD
-            and max(top.keyword, top.pattern) >= 0.9
-            and (top.score - second) >= 0.05)
+    runner = result.candidates[1] if len(result.candidates) > 1 else None
+    second = runner.score if runner is not None else 0.0
+    if top.score < config.DOMINANT_THRESHOLD:
+        return False
+    if max(top.keyword, top.pattern) < 0.9:
+        return False
+    if (top.score - second) >= 0.05:
+        return True
+    # دو نیتِ نزدیک اما از یک خانواده (مثلاً «حرف صمیمی» و «پرسیدن دوستی»)
+    # هر دو پاسخِ گرمِ یکسانی می‌دهند؛ پرسیدنِ «منظورت کدام بود؟» فقط
+    # ربات‌گونه است، پس با نیتِ اول جواب داده می‌شود.
+    if runner is not None:
+        from .intents import FAMILIES
+
+        return FAMILIES.get(top.name) == FAMILIES.get(runner.name)
+    return False
 
 
 def _friendly_eligible(result, norm, tok, session=None) -> bool:
