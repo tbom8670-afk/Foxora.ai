@@ -100,7 +100,8 @@ _STRICT_INTENTS = frozenset({
     "ASK_CREATOR", "ASK_BOT_NAME", "ASK_BOT_AGE", "RL_REQUEST", "NOTHING",
     "CONTINUE_ASK", "SLANG_COOL", "PRAISE_USER", "TELL_NEWS", "ENCOURAGE_ME",
     "DAY_DONE", "UNSURE", "FLIRT_KISS", "WANT_WIFE", "PROPOSE",
-    "ASK_WHERE_ARE_YOU",
+    "ASK_WHERE_ARE_YOU", "EXAM_DONE", "EXAM_TOMORROW", "EXAM_RESULT", "STUDYING",
+    "STUDY_ASK", "SEXUAL_OVER",
 })
 
 
@@ -124,6 +125,12 @@ def _session_asked_for_name(session) -> bool:
     """آخرین پرسشِ ربات، پرسشِ نام بود؟"""
     question = str(getattr(session, "last_question", "") or "")
     return "اسم" in question
+
+
+#: نیت‌های درس/امتحان — پاسخِ دانشیِ خشک روی این‌ها نمی‌آید
+_STUDY_INTENTS = frozenset({
+    "EXAM_DONE", "EXAM_TOMORROW", "EXAM_RESULT", "STUDYING", "STUDY_ASK",
+})
 
 
 def _is_question_like(result, match_text: str) -> bool:
@@ -182,13 +189,16 @@ def _dynamic_answer(intent_name, result, match_text, session, facts):
                 else capabilities.sections()
             if text:
                 return f"{text} 🦊", f"capabilities:{intent_name}", None
-        if intent_name in {"SCIENCE_ASK", "FACT_REQUEST"}:
+        if intent_name in {"SCIENCE_ASK", "FACT_REQUEST"} and intent_name not in _STUDY_INTENTS:
             text = knowledge.answer(match_text) or generation.friendly_fallback(
                 session, result, name=facts.get("name"))[0]
             if text:
                 return text, "knowledge", None
-        # پرسشِ علمی/دانستنی که نیتِ مشخصی نگرفت
-        if _is_question_like(result, match_text) or result.decision in {"ignore", "clarify"}:
+        # پرسشِ علمی/دانستنی که نیتِ مشخصی نگرفت — ولی حرفِ درس و امتحان
+        # هرگز نباید به خطِ دانشی («ریاضی زبان الگوست...») تبدیل شود.
+        if (intent_name not in _STUDY_INTENTS
+                and (_is_question_like(result, match_text)
+                     or result.decision in {"ignore", "clarify"})):
             text = knowledge.answer(match_text)
             if text:
                 return text, "knowledge", None

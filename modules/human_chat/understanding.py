@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 from dataclasses import dataclass, field
 
 from . import config, intents as intents_module
@@ -141,15 +143,74 @@ def _keyword_score(intent, tok: Tokenized) -> float:
     return min(1.0, 0.75 * max(hits) + 0.25 * coverage)
 
 
+@lru_cache(maxsize=8192)
+def _normalized_probe(phrase: str) -> str:
+    """شکلِ نرمال‌شدهٔ یک عبارت (کش‌شده) — «میخونم» ↔ «می خوانم»."""
+    try:
+        probe = str(phrase).replace("_", " ").strip()
+        if not probe:
+            return ""
+        return normalizer.normalize(probe).match or probe
+    except Exception:
+        return ""
+
+
+_STUDY_WORD_TOKENS = frozenset({
+    "درس", "درسام", "درسا", "درسها", "درسخواندن", "کلاس", "مدرسه", "دانشگاه",
+    "کنکور", "امتحان", "امتحانام", "ترم", "دانشجو", "استاد",
+})
+_FOOD_TOKENS = frozenset({
+    "پیتزا", "کباب", "غذا", "خوراک", "شکلات", "بستنی", "میوه", "چایی", "چای",
+    "قهوه", "نوشابه", "کیک", "ساندویچ", "برنج", "مرغ", "فست‌فود", "سوپ",
+})
+
+_EXAM_FUTURE_TOKENS = frozenset({"دارم", "داریم", "فردا", "نزدیکه", "پس‌فردا", "هفته"})
+_EXAM_PAST_TOKENS = frozenset({"دادم", "داشتم", "بود", "شد", "تموم", "خوندم", "خواندم"})
+
+_EXAM_TOKENS = frozenset({
+    "امتحان", "امتحانام", "امتحانا", "امتحانها", "کنکور", "نمره", "ترم",
+})
+
+
+#: عبارت‌های آمادهٔ جست‌وجو برای هر نیت — یک‌بار ساخته می‌شود.
+#: ``raw`` عبارت‌های اصلی است و ``extra`` فقط عبارت‌هایی که در نرمال‌سازی
+#: تغییر می‌کنند («می‌خونم» → «می خوانم»)؛ این‌طور مسیرِ معمول گران نمی‌شود.
+_PROBE_CACHE: dict = {}
+
+
+def _probes_for(intent) -> tuple:
+    cached = _PROBE_CACHE.get(intent.name)
+    if cached is not None:
+        return cached
+    raw_probes = []
+    extra_probes = []
+    seen = set()
+    for phrase in intent.phrases:
+        raw = str(phrase).replace("_", " ").strip()
+        if raw and raw not in seen:
+            seen.add(raw)
+            raw_probes.append(raw)
+        normalized = _normalized_probe(phrase)
+        if normalized and normalized != raw and normalized not in seen:
+            seen.add(normalized)
+            extra_probes.append(normalized)
+    result = (tuple(raw_probes), tuple(extra_probes))
+    _PROBE_CACHE[intent.name] = result
+    return result
+
+
 def _pattern_score(intent, tok: Tokenized, match_text: str = "") -> float:
     """بهترین تطبیق الگوی جمله؛ الگوی بلندتر امتیاز بیشتری می‌گیرد.
 
-    علاوه بر n-gram توکن‌ها، خودِ عبارت در متنِ نرمال‌شده هم جست‌وجو می‌شود؛
-    چون ریشه‌یابی «می‌کنی» را به «کن» تبدیل می‌کند و الگوی چندواژه‌ایِ اصلی
-    دیگر با n-gram جور نمی‌شود («چجوری کار می‌کنی»).
+    دو مسیر دارد و هر دو **یک‌بار** برای هر نیت اجرا می‌شوند:
+
+    1. تطبیقِ n-gram روی توکن‌های استم‌شده؛
+    2. جست‌وجوی خودِ عبارت در متنِ نرمال‌شده — چون ریشه‌یابی «می‌کنی» را به
+       «کن» تبدیل می‌کند و الگوی چندواژه‌ایِ اصلی دیگر با n-gram جور نمی‌شود
+       («چجوری کار می‌کنی»). عبارت‌های محاوره‌ای که در نرمال‌سازی تغییر
+       می‌کنند («می‌خونم» → «می خوانم») هم به‌صورتِ کش‌شده بررسی می‌شوند.
     """
     best = 0.0
-    flat_text = str(match_text or "")
     for phrase in intent.phrases:
         flat = str(phrase).replace(" ", "_")
         if (
@@ -160,11 +221,20 @@ def _pattern_score(intent, tok: Tokenized, match_text: str = "") -> float:
         ):
             size = flat.count("_") + 1
             best = max(best, min(1.0, 0.55 + 0.15 * size))
-        elif flat_text:
-            probe = str(phrase).replace("_", " ")
-            if probe and probe in flat_text:
+    flat_text = str(match_text or "")
+    if flat_text and best < 1.0:
+        raw_probes, extra_probes = _probes_for(intent)
+        for probe in raw_probes:
+            if probe in flat_text:
                 size = probe.count(" ") + 1
                 best = max(best, min(1.0, 0.55 + 0.15 * size))
+                break
+        else:
+            for probe in extra_probes:
+                if probe in flat_text:
+                    size = probe.count(" ") + 1
+                    best = max(best, min(1.0, 0.55 + 0.15 * size))
+                    break
     return best
 
 
@@ -209,6 +279,11 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
     question_word = bool(tok.token_set & QUESTION_WORDS) or norm.ended_with_question_word
     negated = bool(tok.token_set & NEGATION_TOKENS)
     serious = bool(tok.token_set & SERIOUS_TOKENS)
+    # درس/امتحان: یک‌بار محاسبه، نه برای هر نیت
+    study_talk = bool(tok.token_set & _STUDY_WORD_TOKENS)
+    exam_talk = bool(tok.token_set & _EXAM_TOKENS)
+    exam_future = exam_talk and bool(tok.token_set & _EXAM_FUTURE_TOKENS)
+    exam_past = exam_talk and bool(tok.token_set & _EXAM_PAST_TOKENS)
 
     scored = []
     penalized_followup = set()
@@ -244,6 +319,24 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
                 str(phrase).replace("_", " ") == flat_message
                 for phrase in intent.phrases):
             total += 0.30
+        # «امتحان ریاضی داشتم» حرفِ درس و امتحان است، نه سؤالِ علمی/ریاضی
+        if study_talk and intent.family == "study":
+            total += 0.10
+        if exam_talk:
+            if intent.family == "study":
+                total += 0.10
+                # گذشته یا آینده؟ «امتحان دادم» ≠ «فردا امتحان دارم»
+                if intent.name == "EXAM_TOMORROW":
+                    total += 0.12 if exam_future else 0.0
+                    total -= 0.12 if exam_past else 0.0
+                elif intent.name == "EXAM_DONE":
+                    total += 0.12 if exam_past else 0.0
+                    total -= 0.12 if exam_future and not exam_past else 0.0
+            elif intent.name == "SCIENCE_ASK":
+                total *= 0.60
+        # «هوس پیتزا کردم» میلِ غذاست، نه حرفِ جنسی
+        if intent.name == "SEXUAL_OVER" and (tok.token_set & _FOOD_TOKENS):
+            total *= 0.45
         # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
         if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
             total *= 0.55

@@ -436,6 +436,9 @@ def _build(intent_name: str, understanding, session, tone, facts) -> tuple[str, 
         return fallback(session, understanding)
 
     openers = OPENERS.get(tone.humor, OPENERS[3])
+    if intent.family == "boundary":
+        # خطِ مرز باید مستقیم و بی‌مقدمه باشد («آره وایسا وایسا» نمی‌خواهیم)
+        openers = ("",)
     emojis = TRAIL_EMOJI if tone.humor >= 2 else ("", "")
 
     attempts = max(16, min(48, 6 * len(cores) * max(1, len(openers))))

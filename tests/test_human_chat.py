@@ -1607,3 +1607,70 @@ class TestFlirtyFriendly:
             assert intent.responses
             for line in intent.responses:
                 assert "فحش" not in line and "بی‌ادب" not in line
+
+
+# ---------------------------------------------------------------------------
+# درس و امتحان + مرزِ شوخیِ جنسی («بسه دیگه، بقیه هوس می‌کنن»)
+# ---------------------------------------------------------------------------
+class TestSchoolAndBoundaries:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_91_exam_done_gets_a_warm_reply(self):
+        engine = self._engine()
+        stamp = 90_000.0
+        for text in ("امروز امتحان دادم", "امتحان ریاضی داشتم سخت بود",
+                     "امتحانام تموم شد", "کنکور دادم"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "EXAM_DONE", (text, decision.intent)
+            # هیچ خطِ دانشیِ خشک («ریاضی زبانِ الگوست…») نباید بیاید
+            assert "زبانِ الگوها" not in decision.text, text
+
+    def test_92_upcoming_exam_is_treated_as_future(self):
+        engine = self._engine()
+        stamp = 91_000.0
+        for text in ("فردا امتحان دارم", "امتحان فیزیک دارم", "کنکور دارم"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "EXAM_TOMORROW", (text, decision.intent)
+
+    def test_93_studying_gets_a_friendly_reply(self):
+        engine = self._engine()
+        stamp = 92_000.0
+        for text in ("دارم درس میخونم", "درسام خیلی زیادن", "شب تا صبح درس خوندم"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "STUDYING", (text, decision.intent)
+
+    def test_94_sexual_talk_is_cut_with_a_friendly_boundary(self):
+        engine = self._engine()
+        stamp = 93_000.0
+        for text in ("بیا سکس کنیم", "بیش از حد سکسی حرف میزنی", "لختم",
+                     "بکنمت", "رابطه جنسی میخوام", "دارم هوس میکنم"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "SEXUAL_OVER", (text, decision.intent)
+            # هرگز تشویق نمی‌کند
+            assert "بیشتر بگو" not in decision.text, text
+            assert "حال کردم" not in decision.text, text
+
+    def test_95_boundary_is_not_used_for_ordinary_food_craving(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "هوس پیتزا کردم", now=94_000.0)
+        assert decision is None or decision.intent != "SEXUAL_OVER"
+
+    def test_96_study_phrases_survive_slang_normalization(self):
+        """«میخونم» در نرمال‌سازی به «می خوانم» تبدیل می‌شود؛ تطبیق باید بماند."""
+        assert not any(
+            (decision.intent or "") == "SCIENCE_ASK"
+            for decision in [
+                self._engine().consider(GROUP, FRIEND_ID, "درسام رو خوندم", now=95_000.0)
+            ]
+            if decision
+        )
