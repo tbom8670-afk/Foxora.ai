@@ -722,7 +722,15 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
             f"intent={decision.intent} score={decision.score:.3f}",
         )
         if callable(schedule_reply):
-            schedule_reply(bot, event, decision.text)
+            # صفِ مخصوصِ همین گروه: پاسخ‌ها به ترتیب ارسال می‌شوند و هیچ
+            # محدودیت نرخی جلویشان را نمی‌گیرد.
+            from . import queue as _chat_queue
+
+            def _send_now() -> None:
+                schedule_reply(bot, event, decision.text)
+
+            if not _chat_queue.submit_group(chat_id, _send_now):
+                _send_now()
         else:  # pragma: no cover - مسیر تست بدون لایهٔ ارسال
             _log(bot, "FOX HUMAN CHAT no scheduler available", error=True)
             return False

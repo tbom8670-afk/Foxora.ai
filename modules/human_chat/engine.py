@@ -34,7 +34,7 @@ from . import understanding as understanding_module
 from .intents import COMMAND_GUARD, INDEX as INTENT_INDEX
 
 # پنجرهٔ «در حال ارسال» برای هر نشست (جلوگیری از پاسخ هم‌زمان/تکراری)
-PENDING_WINDOW_SECONDS = 2.0
+PENDING_WINDOW_SECONDS = config.PENDING_WINDOW_SECONDS
 
 _SECONDS_PER_DEADLINE = 1000.0
 
@@ -126,6 +126,15 @@ def _session_asked_for_name(session) -> bool:
     """آخرین پرسشِ ربات، پرسشِ نام بود؟"""
     question = str(getattr(session, "last_question", "") or "")
     return "اسم" in question
+
+
+def _set_pending(session, stamp: float) -> None:
+    """ثبتِ پنجرهٔ «در حال پاسخ» — پیش‌فرض خاموش است (هیچ پیامی بلعیده نمی‌شود)."""
+    if PENDING_WINDOW_SECONDS > 0:
+        try:
+            session.pending_until = stamp + PENDING_WINDOW_SECONDS
+        except Exception:
+            pass
 
 
 def _int_or_none(value):
@@ -413,13 +422,14 @@ class FoxHumanChat:
             session.reply_target = target
         self.stats["processed"] += 1
 
-        # کنترل هم‌زمانی هر نشست (یک پاسخ در پرواز)
-        if stamp < session.pending_until:
+        # کنترل هم‌زمانی هر نشست (پیش‌فرض خاموش؛ فقط اگر PENDING_WINDOW > 0)
+        if PENDING_WINDOW_SECONDS > 0 and stamp < session.pending_until:
             self.stats["blocked"] += 1
             self._note_skip(chat_id, user_id, "busy", stamp)
             return None
-        # فاصلهٔ پاسخ‌های همین کاربر
-        if (stamp - session.last_bot_at) < config.USER_COOLDOWN_SECONDS:
+        # فاصلهٔ پاسخ‌های همین کاربر (پیش‌فرض ۰ = بی‌محدودیت)
+        if (config.USER_COOLDOWN_SECONDS > 0
+                and (stamp - session.last_bot_at) < config.USER_COOLDOWN_SECONDS):
             self.stats["blocked"] += 1
             self._note_skip(chat_id, user_id, "user_cooldown", stamp)
             return None
@@ -464,7 +474,7 @@ class FoxHumanChat:
             dyn_text, dyn_fp, dyn_question = dynamic
             if dyn_text and not session.is_repeating_text(dyn_text):
                 session.record_answer(dyn_fp, dyn_question or _question_from_text(dyn_text), stamp, dyn_text)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -497,7 +507,7 @@ class FoxHumanChat:
                 name=facts.get("name"), now=stamp)
             if ft_text and not session.is_repeating_text(ft_text):
                 session.record_answer(ft_fp, _ft_question, stamp, ft_text)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -518,7 +528,7 @@ class FoxHumanChat:
                 text_out, fingerprint, question = generation.out_of_scope(session)
                 if text_out and not session.is_repeating_text(text_out):
                     session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-                    session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                    _set_pending(session, stamp)
                     memory.mark_group_reply(chat_id, stamp)
                     self.stats["answered"] += 1
                     improvement.record(
@@ -536,7 +546,7 @@ class FoxHumanChat:
                     session, result, name=facts.get("name"))
                 if text_out and not session.is_repeating_text(text_out):
                     session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-                    session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                    _set_pending(session, stamp)
                     memory.mark_group_reply(chat_id, stamp)
                     self.stats["answered"] += 1
                     improvement.record(
@@ -573,7 +583,7 @@ class FoxHumanChat:
                 result.best, result, session, tone, facts)
             if (text_out and not session.is_repeating_text(text_out)):
                 session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -590,7 +600,7 @@ class FoxHumanChat:
                 intent_name, result, session, tone, facts)
             if text_out and not session.is_repeating_text(text_out):
                 session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -612,7 +622,7 @@ class FoxHumanChat:
             text_out, fingerprint, _q = generation.out_of_scope(session)
             if text_out and not session.is_repeating_text(text_out):
                 session.record_answer(fingerprint, _question_from_text(text_out), stamp, text_out)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -631,7 +641,7 @@ class FoxHumanChat:
                 session, result, name=facts.get("name"))
             if warm_text and not session.is_repeating_text(warm_text):
                 session.record_answer(warm_fp, warm_q or _question_from_text(warm_text), stamp, warm_text)
-                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                _set_pending(session, stamp)
                 memory.mark_group_reply(chat_id, stamp)
                 self.stats["answered"] += 1
                 improvement.record(
@@ -649,7 +659,7 @@ class FoxHumanChat:
                 self.stats["ignored"] += 1
                 return None
             session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-            session.pending_until = stamp + PENDING_WINDOW_SECONDS
+            _set_pending(session, stamp)
             session.last_bot_at = stamp
             memory.mark_group_reply(chat_id, stamp)
             self.stats["clarified"] += 1
@@ -678,7 +688,7 @@ class FoxHumanChat:
             self.stats["ignored"] += 1
             return None
         session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)
-        session.pending_until = stamp + PENDING_WINDOW_SECONDS
+        _set_pending(session, stamp)
         memory.mark_group_reply(chat_id, stamp)
         self.stats["answered"] += 1
         improvement.record(

@@ -83,9 +83,102 @@ def pending_count() -> int:
 
 
 def reset_for_tests() -> None:
+    reset_group_queues()
     global _task, _loop
     _pending.clear()
     _task = None
     _loop = None
     for key in STATS:
         STATS[key] = 0
+
+
+# ---------------------------------------------------------------------------
+# صفِ مخصوصِ هر گروه برای ارسالِ پاسخ‌ها
+#
+# قاعدهٔ محصول: هیچ محدودیت نرخی وجود ندارد؛ هر کس هر وقت خواست حرف بزند جواب
+# می‌گیرد. برای اینکه در گروهِ شلوغ پاسخ‌ها قاطی نشوند و ترتیب حفظ شود، هر گروه
+# **صفِ خودش** را دارد و پاسخ‌های همان گروه یکی‌یکی (FIFO) ارسال می‌شوند.
+# هیچ کاری «حذف» نمی‌شود؛ فقط ترتیب رعایت می‌شود.
+# ---------------------------------------------------------------------------
+_group_pending: dict = {}
+_group_worker: dict = {}
+GROUP_QUEUE_LIMIT = 500
+GROUP_STATS = {"queued": 0, "sent": 0, "failed": 0, "groups": 0}
+
+
+def _group_key(chat_id) -> str:
+    try:
+        from modules.group_id import normalize_group_id
+
+        return str(normalize_group_id(chat_id))
+    except Exception:  # pragma: no cover
+        return str(chat_id)
+
+
+async def _group_drain(key: str) -> None:
+    queue = _group_pending.get(key)
+    try:
+        while queue:
+            fn = queue.popleft()
+            try:
+                result = fn()
+                if asyncio.iscoroutine(result):
+                    await result
+                GROUP_STATS["sent"] += 1
+            except Exception as error:  # noqa: BLE001
+                GROUP_STATS["failed"] += 1
+                _LOG.warning(
+                    "fox human chat group send failed group=%s error=%r", key, error
+                )
+            await asyncio.sleep(0)
+    finally:
+        _group_worker.pop(key, None)
+        if not queue:
+            _group_pending.pop(key, None)
+
+
+def submit_group(chat_id, fn) -> bool:
+    """ارسالِ یک پاسخ در صفِ همین گروه (FIFO، بدونِ حذف).
+
+    اگر حلقهٔ asyncio در حال اجرا نباشد (تست همگام)، کار همان‌جا اجرا می‌شود.
+    """
+    if not callable(fn):
+        return False
+    key = _group_key(chat_id)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            fn()
+        except Exception as error:  # noqa: BLE001
+            GROUP_STATS["failed"] += 1
+            _LOG.warning("fox human chat sync send failed group=%s error=%r", key, error)
+        return True
+    queue = _group_pending.setdefault(key, deque())
+    if len(queue) >= GROUP_QUEUE_LIMIT:
+        # صفِ یک گروه هم بی‌نهایت رشد نمی‌کند؛ ولی «حذفِ بی‌صدا» نداریم.
+        GROUP_STATS["failed"] += 1
+        _LOG.warning("fox human chat group queue full group=%s", key)
+        return False
+    queue.append(fn)
+    GROUP_STATS["queued"] += 1
+    if key not in _group_worker:
+        _group_worker[key] = loop.create_task(
+            _group_drain(key), name=f"fox-group:{key}"
+        )
+        GROUP_STATS["groups"] = len(_group_worker)
+    return True
+
+
+def group_queue_size(chat_id) -> int:
+    return len(_group_pending.get(_group_key(chat_id), ()))
+
+
+def reset_group_queues() -> None:
+    for task in list(_group_worker.values()):
+        try:
+            task.cancel()
+        except Exception:
+            pass
+    _group_worker.clear()
+    _group_pending.clear()

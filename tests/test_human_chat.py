@@ -818,13 +818,14 @@ class TestStressAndResources:
         run(chat_queue.drain())
         assert chat_queue.pending_count() == 0
 
-    def test_14c_duplicate_message_is_not_processed_twice(self):
+    def test_14c_repeated_message_is_answered_but_never_identically(self):
+        """هیچ محدودیت نرخی نیست: پیامِ تکراری هم جواب می‌گیرد، ولی با متنِ نو."""
         engine = engine_module.get_engine()
         access.set_engine_enabled(GROUP, True, OWNER_ID)
         first = engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=30000.0)
         second = engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=30000.5)
-        assert first is not None
-        assert second is None, "پاسخ هم‌زمان/تکراری برای یک نشست ممنوع است"
+        assert first is not None and second is not None
+        assert first.text != second.text, "جملهٔ تکراری پشتِ سرِ هم مجاز نیست"
 
 
 # ---------------------------------------------------------------------------
@@ -2020,17 +2021,92 @@ class TestSkipExplanations:
             assert card.startswith("❝") and card.endswith("❞"), (reason, card)
         assert "fox" in texts.skip_card("no_grant")
 
-    def test_119_cooldown_is_recorded_as_a_reason(self):
+    def test_119_back_to_back_messages_are_always_answered(self):
+        """حتی پشتِ سرِ هم (۰٫۲ ثانیه فاصله) باید جواب بگیرد."""
         _grant()
         engine = engine_module.get_engine()
         stamp = 130_000.0
-        assert engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=stamp) is not None
-        blocked = engine.consider(GROUP, FRIEND_ID, "چه خبر؟", now=stamp + 0.2)
-        assert blocked is None
-        reason = engine.last_skip(GROUP, FRIEND_ID, now=stamp + 0.3)
-        assert reason in {"user_cooldown", "busy"}, reason
+        for index, text in enumerate(("سلام روباه", "چه خبر؟", "چطوری", "کجایی",
+                                      "خوبی", "دعام کن")):
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp + index * 0.2)
+            assert decision is not None, text
+        assert engine.last_skip(GROUP, FRIEND_ID, now=stamp + 2.0) is None
 
-    def test_120_limits_are_friendlier_than_before(self):
-        assert config.USER_COOLDOWN_SECONDS <= 2.0
-        assert config.GROUP_COOLDOWN_SECONDS <= 1.0
-        assert config.GROUP_MAX_PER_MINUTE >= 30
+    def test_120_no_rate_limits_by_default(self):
+        assert config.USER_COOLDOWN_SECONDS == 0.0
+        assert config.GROUP_COOLDOWN_SECONDS == 0.0
+        assert config.GROUP_MAX_PER_MINUTE == 0
+        assert config.PENDING_WINDOW_SECONDS == 0.0
+        # و سقفِ گروه هم واقعاً بی‌نهایت است
+        for _ in range(200):
+            assert memory.group_allows_reply(GROUP, 140_000.0) is True
+
+
+# ---------------------------------------------------------------------------
+# بی‌محدودیتی + صفِ مخصوصِ هر گروه
+# ---------------------------------------------------------------------------
+class TestNoLimitsPerGroupQueue:
+    def test_121_many_messages_back_to_back_all_get_answers(self):
+        _grant()
+        engine = engine_module.get_engine()
+        texts = ("سلام", "چه خبر", "چطوری", "کجایی", "خوبی", "دعام کن",
+                 "خسته ام", "گرسنمه", "بیکارم", "حوصلم سر رفته")
+        stamp = 150_000.0
+        answered = 0
+        for index, text in enumerate(texts):
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp + index * 0.05)
+            if decision is not None and decision.text:
+                answered += 1
+        assert answered == len(texts), f"فقط {answered} از {len(texts)} جواب گرفت"
+
+    def test_122_group_queue_preserves_order(self):
+        import asyncio
+
+        from modules.human_chat import queue as chat_queue
+
+        chat_queue.reset_group_queues()
+        order = []
+
+        def _job(tag):
+            order.append(tag)
+
+        async def run():
+            for tag in ("a", "b", "c"):
+                chat_queue.submit_group(GROUP, lambda tag=tag: _job(tag))
+            assert chat_queue.group_queue_size(GROUP) <= 3
+            for _ in range(20):
+                await asyncio.sleep(0)
+                if not chat_queue.group_queue_size(GROUP):
+                    break
+
+        asyncio.run(run())
+        assert order == ["a", "b", "c"], order
+        chat_queue.reset_group_queues()
+
+    def test_123_two_groups_have_separate_queues(self):
+        import asyncio
+
+        from modules.human_chat import queue as chat_queue
+
+        chat_queue.reset_group_queues()
+        seen = []
+
+        async def run():
+            chat_queue.submit_group(-1001, lambda: seen.append("g1"))
+            chat_queue.submit_group(-1002, lambda: seen.append("g2"))
+            for _ in range(20):
+                await asyncio.sleep(0)
+                if not chat_queue.group_queue_size(-1001) and not chat_queue.group_queue_size(-1002):
+                    break
+
+        asyncio.run(run())
+        assert set(seen) == {"g1", "g2"}
+        chat_queue.reset_group_queues()
+
+    def test_124_queue_runs_sync_when_no_loop(self):
+        from modules.human_chat import queue as chat_queue
+
+        chat_queue.reset_group_queues()
+        ran = []
+        assert chat_queue.submit_group(GROUP, lambda: ran.append(1)) is True
+        assert ran == [1]

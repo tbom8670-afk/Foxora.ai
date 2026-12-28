@@ -136,9 +136,12 @@ def stats() -> dict:
 def group_allows_reply(chat_id, now: float | None = None) -> bool:
     stamp = time.monotonic() if now is None else now
     group = _gid(chat_id)
-    last = _group_last.get(group, 0.0)
-    if stamp - last < config.GROUP_COOLDOWN_SECONDS:
-        return False
+    if config.GROUP_COOLDOWN_SECONDS > 0:
+        last = _group_last.get(group, 0.0)
+        if stamp - last < config.GROUP_COOLDOWN_SECONDS:
+            return False
+    if config.GROUP_MAX_PER_MINUTE <= 0:
+        return True  # بی‌محدودیت
     window = _group_times.get(group)
     if window is None:
         window = deque()

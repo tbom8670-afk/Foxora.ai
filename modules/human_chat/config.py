@@ -78,9 +78,12 @@ MAX_HISTORY_SUMMARIES = _env_int("FOX_CHAT_MAX_HISTORY", 120)
 # ---------------------------------------------------------------------------
 # محدودیت نرخ پاسخ (ضد شلوغی گروه)
 # ---------------------------------------------------------------------------
-USER_COOLDOWN_SECONDS = _env_float("FOX_CHAT_USER_COOLDOWN", 2.0)
-GROUP_COOLDOWN_SECONDS = _env_float("FOX_CHAT_GROUP_COOLDOWN", 1.0)
-GROUP_MAX_PER_MINUTE = _env_int("FOX_CHAT_GROUP_MAX_PER_MINUTE", 30)
+# هیچ محدودیت نرخی به‌صورت پیش‌فرض فعال نیست: هر کاربر، هر وقت خواست حرف
+# بزند جواب می‌گیرد و هر گروه صفِ خودش را دارد. اگر روزی خواستید سقف بگذارید،
+# همین‌ها را در محیط مقدار بدهید (۰ = بی‌نهایت/خاموش).
+USER_COOLDOWN_SECONDS = _env_float("FOX_CHAT_USER_COOLDOWN", 0.0)
+GROUP_COOLDOWN_SECONDS = _env_float("FOX_CHAT_GROUP_COOLDOWN", 0.0)
+GROUP_MAX_PER_MINUTE = _env_int("FOX_CHAT_GROUP_MAX_PER_MINUTE", 0)
 
 # ---------------------------------------------------------------------------
 # ورودی و بودجهٔ زمانی
@@ -118,6 +121,9 @@ REPLY_ONLY_STRICT = _env_bool("FOX_CHAT_REPLY_ONLY_STRICT", False)
 # (رفعِ «بعضی سوالات رو جواب نمی‌ده»)، با احترامِ کامل به ضدتکرار.
 FRIENDLY_FALLBACK = _env_bool("FOX_CHAT_FRIENDLY_FALLBACK", True)
 FRIENDLY_FALLBACK_MIN_CHARS = _env_int("FOX_CHAT_FALLBACK_MIN_CHARS", 4)
+
+#: پنجرهٔ «یک پاسخ در پرواز»؛ ۰ = خاموش (پیامِ بعدی هرگز بلعیده نمی‌شود).
+PENDING_WINDOW_SECONDS = _env_float("FOX_CHAT_PENDING_WINDOW", 0.0)
 
 # سقفِ پاسخ‌های اخیر که برای ضدتکرارِ «متنِ دقیق» نگه داشته می‌شود
 MAX_TEXT_MEMORY = _env_int("FOX_CHAT_TEXT_MEMORY", 10)
