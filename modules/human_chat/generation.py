@@ -348,7 +348,11 @@ def build(intent_name: str, understanding, session, tone, facts) -> tuple[str, s
         core_is_question = core.rstrip().endswith(("?", "؟"))
         text = _polish(" ".join(part for part in parts if part))
         if question and not core_is_question and not _repeats(core, question):
-            text = _polish(_join_text(text, question))
+            if _has_emoji(text) and _has_emoji(question):
+                # یک ایموجی در هر پاسخ کافی است (نه «😄 … 😄»)
+                question = _EMOJI_ANY.sub("", question).strip()
+            if question:
+                text = _polish(_join_text(text, question))
         fingerprint = f"{intent.name}|{core_index}|{openers.index(opener)}|{question}"
         if session.is_repeating(fingerprint) or session.is_repeating_text(text):
             continue
