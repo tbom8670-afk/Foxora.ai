@@ -1,0 +1,267 @@
+"""درک زبان و طبقه‌بندی Intent با فرمول امتیازدهی.
+
+    S(i) = 0.40·K + 0.25·P + 0.20·C + 0.15·N
+
+* ``K`` تطبیق کلیدواژه (پوشش واژه‌های اساسی نیت، وزن‌دار)
+* ``P`` تطبیق الگوی جمله (n-gram، الگوهای بلندتر وزن بیشتری دارند)
+* ``C`` ارتباط با موضوع مکالمه (از ``context.Session``)
+* ``N`` نشانه‌های نحوی (پرسشی/امری بودن، خطاب «روباه»، طول، ایموجی)
+
+ضرایب در ``config`` قابل تنظیم‌اند. اگر بهترین امتیاز از آستانهٔ پاسخ پایین‌تر
+باشد، موتور پاسخ بی‌ربط تولید نمی‌کند: یا سؤال روشن‌کننده می‌پرسد یا سکوت
+می‌کند (``decision``).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from . import config, intents as intents_module
+from .intents import INDEX as INTENTS_INDEX
+from .intents import (
+    SERIOUS_TOKENS,
+    NEGATION_TOKENS,
+    VOCATIVE_TOKENS,
+)
+from .tokenizer import Tokenized
+
+# واژه‌هایی که پیام را «ادامهٔ مکالمهٔ قبلی» می‌کنند
+FOLLOWUP_WORDS = frozenset({
+    "چرا", "بعدش", "خب", "بیشتر", "بگو", "ادامه", "یعنی", "چی",
+    "بیشتر_بگو", "ادامه_بده", "یعنی_چی", "چطور", "جدید",
+})
+
+# واژه‌های پرسشی
+QUESTION_WORDS = frozenset({
+    "چی", "چرا", "کجا", "کی", "چطور", "چند", "آیا", "ایا", "چیه", "چیست",
+    "چقدر", "کدوم", "کدام", "چه_کار", "چه_خبر", "چه_حال", "چگونه",
+})
+
+_MIN_MARGIN = 0.05
+
+
+@dataclass(frozen=True)
+class Candidate:
+    name: str
+    score: float
+    keyword: float
+    pattern: float
+    context: float
+    syntax: float
+
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "score": round(self.score, 4),
+            "K": round(self.keyword, 3),
+            "P": round(self.pattern, 3),
+            "C": round(self.context, 3),
+            "N": round(self.syntax, 3),
+        }
+
+
+@dataclass(frozen=True)
+class Understanding:
+    decision: str                      # answer | clarify | ignore
+    best: str | None = None
+    score: float = 0.0
+    candidates: tuple = ()
+    negated: bool = False
+    serious: bool = False
+    followup: bool = False
+    vocative: bool = False
+    question: bool = False
+    family: str | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            "decision": self.decision,
+            "best": self.best,
+            "score": round(self.score, 4),
+            "negated": self.negated,
+            "serious": self.serious,
+            "followup": self.followup,
+            "candidates": [item.as_dict() for item in self.candidates[:3]],
+        }
+
+
+def _keyword_hit(keyword: str, tok: Tokenized) -> bool:
+    if keyword in tok.token_set or keyword in tok.stem_set:
+        return True
+    if "_" in keyword:
+        parts = tuple(part for part in keyword.split("_") if part)
+        if parts and all(part in tok.stem_set or part in tok.token_set for part in parts):
+            return True
+    if len(keyword) >= 4:
+        for stem in tok.stems:
+            if len(stem) >= 3 and (stem.startswith(keyword) or keyword.startswith(stem)):
+                return True
+    return False
+
+
+def _keyword_score(intent, tok: Tokenized) -> float:
+    """پوشش کلیدواژه‌ها: بیشترین تطبیق + سهم تطبیق‌های دیگر.
+
+    یک کلیدواژهٔ کاملاً منطبق باید به‌تنهایی امتیاز بالایی بدهد (وگرنه Intent
+    با فهرست بلندِ کلیدواژه همیشه بازنده است)، ولی چند تطبیق هم‌زمان بهتر از
+    یکی است.
+    """
+    if not intent.keywords:
+        return 0.0
+    hits = [1.0 for keyword in intent.keywords if _keyword_hit(keyword, tok)]
+    if not hits:
+        return 0.0
+    denominator = min(2.0, float(len(intent.keywords))) or 1.0
+    coverage = min(1.0, len(hits) / denominator)
+    return min(1.0, 0.75 * max(hits) + 0.25 * coverage)
+
+
+def _pattern_score(intent, tok: Tokenized) -> float:
+    """بهترین تطبیق الگوی جمله؛ الگوی بلندتر امتیاز بیشتری می‌گیرد."""
+    best = 0.0
+    for phrase in intent.phrases:
+        flat = str(phrase).replace(" ", "_")
+        if (
+            phrase in tok.gram_index
+            or phrase in tok.stem_gram_index
+            or flat in tok.flat_gram_index
+            or flat in tok.flat_stem_gram_index
+        ):
+            size = flat.count("_") + 1
+            best = max(best, min(1.0, 0.55 + 0.15 * size))
+    return best
+
+
+def _syntax_score(intent, tok: Tokenized, norm, vocative: bool,
+                  question_word: bool) -> float:
+    words = len(tok.tokens)
+    score = 0.0
+    if intent.expects_question:
+        if norm.has_question:
+            score += 0.45
+        if question_word:
+            score += 0.25
+        if 1 <= words <= 8:
+            score += 0.15
+        if vocative:
+            score += 0.15
+    else:
+        if not norm.has_question:
+            score += 0.4
+        if 2 <= words <= 14:
+            score += 0.3
+        if norm.emoji_count:
+            score += 0.15
+        if norm.exclamations:
+            score += 0.15
+    return min(1.0, score)
+
+
+def _is_followup(tok: Tokenized) -> bool:
+    tokens = tok.tokens
+    if not tokens or len(tokens) > 3:
+        return False
+    return all(token in FOLLOWUP_WORDS for token in tokens)
+
+
+def classify(tok: Tokenized, norm, session) -> Understanding:
+    """طبقه‌بندی پیام به یک Intent با امتیاز و تصمیم."""
+    if not tok.tokens:
+        return Understanding(decision="ignore")
+
+    vocative = bool(tok.token_set & VOCATIVE_TOKENS)
+    question_word = bool(tok.token_set & QUESTION_WORDS) or norm.ended_with_question_word
+    negated = bool(tok.token_set & NEGATION_TOKENS)
+    serious = bool(tok.token_set & SERIOUS_TOKENS)
+
+    scored = []
+    for intent in intents_module.INTENTS:
+        keyword_score = _keyword_score(intent, tok)
+        pattern_score = _pattern_score(intent, tok)
+        if keyword_score <= 0.0 and pattern_score <= 0.0:
+            continue
+        context_score = session.context_affinity(intent.name, intent.family)
+        syntax_score = _syntax_score(intent, tok, norm, vocative, question_word)
+        total = (
+            config.W_KEYWORD * keyword_score
+            + config.W_PATTERN * pattern_score
+            + config.W_CONTEXT * context_score
+            + config.W_SYNTAX * syntax_score
+        )
+        # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
+        if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
+            total *= 0.55
+        scored.append(
+            Candidate(
+                name=intent.name,
+                score=total,
+                keyword=keyword_score,
+                pattern=pattern_score,
+                context=context_score,
+                syntax=syntax_score,
+            )
+        )
+
+    if not scored:
+        return Understanding(
+            decision="ignore",
+            negated=negated,
+            serious=serious,
+            vocative=vocative,
+            question=norm.has_question,
+        )
+
+    scored.sort(key=lambda item: item.score, reverse=True)
+    best = scored[0]
+    runner_up = scored[1].score if len(scored) > 1 else 0.0
+    margin = best.score - runner_up
+
+    # نفی صریح حال: «خوب نیستم» → نیت غم/دلگیری تقویت می‌شود
+    if negated and "SAD" in INTENTS_INDEX and best.name == "ASK_HOW_ARE_YOU":
+        sad = INTENTS_INDEX["SAD"]
+        sad_context = session.context_affinity(sad.name, sad.family)
+        sad_total = (
+            config.W_KEYWORD * 0.72
+            + config.W_PATTERN * 0.65
+            + config.W_CONTEXT * sad_context
+            + config.W_SYNTAX * 0.70
+        )
+        if sad_total > best.score:
+            best = Candidate(sad.name, sad_total, 0.72, 0.65, sad_context, 0.70)
+            margin = 0.2
+
+    # پیام‌های پیوندی («چرا؟»، «بیشتر بگو») نیت پیام قبلی را به ارث می‌برند
+    followup = False
+    if session.last_intent and _is_followup(tok) and session.last_intent in INTENTS_INDEX:
+        inherited = INTENTS_INDEX[session.last_intent]
+        best = Candidate(
+            name=inherited.name,
+            score=max(best.score, config.ANSWER_THRESHOLD + 0.05),
+            keyword=best.keyword,
+            pattern=best.pattern,
+            context=1.0,
+            syntax=best.syntax,
+        )
+        margin = 0.5
+        followup = True
+    elif best.name.startswith("FOLLOWUP_") and session.last_intent:
+        followup = True
+
+    if best.score >= config.ANSWER_THRESHOLD and (margin >= _MIN_MARGIN or followup):
+        decision = "answer"
+    elif best.score >= config.CLARIFY_THRESHOLD:
+        decision = "clarify"
+    else:
+        decision = "ignore"
+
+    return Understanding(
+        decision=decision,
+        best=best.name,
+        score=best.score,
+        candidates=tuple(scored[:3]),
+        negated=negated,
+        serious=serious,
+        followup=followup,
+        vocative=vocative,
+        question=norm.has_question,
+        family=intents_module.FAMILIES.get(best.name),
+    )

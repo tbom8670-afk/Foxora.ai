@@ -5193,6 +5193,23 @@ async def handle_new_message(bot, event):
             except Exception:
                 pass
 
+        # 🦊 هوش روباه — دستورهای مالکِ گروه (روشن/خاموش + مجوز کاربران).
+        # مستقل از همهٔ مسیرهای موجود: فقط گروه، فقط مالک ثبت‌شده؛ هر خطا فقط
+        # لاگ می‌شود تا مسیر عادی ربات هرگز نشکند.
+        if not getattr(event, "is_private", False):
+            try:
+                from modules.human_chat import integration as _fox_human_chat
+
+                if await _fox_human_chat.handle_control(
+                        bot, event, chat_id, message_text, sender=sender):
+                    return
+            except Exception as _fox_chat_control_error:
+                bot.logger.log_error(
+                    "FOX HUMAN CHAT CONTROL FAILED "
+                    f"chat_id={chat_id} error={_fox_chat_control_error!r}"
+                )
+
+
         try:
             profiler.note(
                 "sender_fetch",
@@ -7750,8 +7767,31 @@ async def handle_new_message(bot, event):
                 await event.reply(payload, formatting_entities=entities)
             return
 
+        # 🦊 گفت‌وگوی انسانی روباه — فقط گروه، فقط موتورِ روشن، فقط کاربران مجاز.
+        # اگر موتور پیام را به عهده بگیرد، دو مسیر «پاسخ حافظه‌ای» و
+        # «SIMPLE_REPLIES» برای همین پیام خاموش می‌شوند تا پاسخ دوتایی نرود.
+        # پیام همچنان از moderation رد می‌شود (حذف/سکوت/بن دست‌نخورده).
+        _fox_chat_claimed = False
+        if not getattr(event, "is_private", False):
+            try:
+                from modules.human_chat import integration as _fox_human_chat
+
+                _fox_chat_claimed = _fox_human_chat.offer_conversation(
+                    bot, event, chat_id, user_id, sender, clean_text, message_text,
+                    is_game_active=is_game_answer_active(chat_id, user_id),
+                    schedule_reply=_schedule_reply,
+                )
+            except Exception as _fox_chat_error:
+                bot.logger.log_error(
+                    "FOX HUMAN CHAT OFFER FAILED "
+                    f"chat_id={chat_id} error={_fox_chat_error!r}"
+                )
+
         saved_name = get_memory_name(chat_id, user_id)
-        personal_reply = friendly_reply(saved_name, clean_text) if saved_name else None
+        personal_reply = (
+            friendly_reply(saved_name, clean_text)
+            if (saved_name and not _fox_chat_claimed) else None
+        )
         if personal_reply:
             _schedule_reply(bot, event, personal_reply)
             return
@@ -7787,7 +7827,8 @@ async def handle_new_message(bot, event):
 
         # پاسخ‌های ثابت بدون ورود به moderation و I/O پاسخ می‌گیرند.
         # COMMAND_MATCH was already marked at normalize_command above.
-        simple_reply = SIMPLE_REPLIES.get(clean_text)
+        # اگر موتور گفتگو پیام را به عهده گرفته باشد، پاسخ ثابت ارسال نمی‌شود.
+        simple_reply = None if _fox_chat_claimed else SIMPLE_REPLIES.get(clean_text)
         if simple_reply:
             _schedule_reply(bot, event, simple_reply)
             return
@@ -8400,7 +8441,7 @@ async def handle_new_message(bot, event):
             await event.reply(INSULT_REPLY)
             return
 
-        simple_reply = SIMPLE_REPLIES.get(clean_text)
+        simple_reply = None if _fox_chat_claimed else SIMPLE_REPLIES.get(clean_text)
         if simple_reply:
             await event.reply(simple_reply)
             return

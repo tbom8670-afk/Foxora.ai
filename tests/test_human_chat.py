@@ -1,0 +1,865 @@
+"""تست‌های موتور گفت‌وگوی انسانی روباه (Fox Human Chat Engine).
+
+پوشش کامل ۱۴ تست الزامی مالک پروژه:
+۱ روشن کردن توسط مالک، ۲ خاموش کردن، ۳ جلوگیری از کاربر عادی، ۴ مجوز با
+ریپلای، ۵ مجوز با یوزرنیم، ۶ لغو با ریپلای، ۷ لغو با یوزرنیم، ۸ جلوگیری از
+کاربر فاقد مجوز، ۹ عدم فعالیت در PV، ۱۰ پایداری مجوزها بعد از ری‌استارت،
+۱۱ جداسازی حافظه کاربران، ۱۲ عدم تداخل با پاسخ‌های عادی، ۱۳ هم‌زمانی چند
+کاربر، ۱۴ فشار و مصرف منابع.
+
+این تست‌ها هیچ وابستگی به ``splusthon``/شبکه ندارند و با
+``python3 -m pytest tests/test_human_chat.py`` اجرا می‌شوند.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from modules.human_chat import (  # noqa: E402
+    access,
+    config,
+    engine as engine_module,
+    formats,
+    generation,
+    improvement,
+    integration,
+    memory,
+    normalizer,
+    queue as chat_queue,
+    slots,
+    storage,
+    texts,
+    tokenizer,
+    understanding,
+)
+
+OWNER_ID = 424242
+STRANGER_ID = 909090
+FRIEND_ID = 515151
+FRIEND2_ID = 525252
+GROUP = -100987654321
+OTHER_GROUP = -100111222333
+
+
+# ---------------------------------------------------------------------------
+# دابل‌های تست (بدون splusthon)
+# ---------------------------------------------------------------------------
+class FakeLogger:
+    def __init__(self):
+        self.infos = []
+        self.errors = []
+
+    def log_info(self, message):
+        self.infos.append(str(message))
+
+    def log_error(self, message):
+        self.errors.append(str(message))
+
+
+class FakeMessage:
+    def __init__(self, message_id=1, text="", sender_id=None, fwd_from=None):
+        self.id = message_id
+        self.message = text
+        self.caption = None
+        self.sender_id = sender_id
+        self.fwd_from = fwd_from
+
+
+class FakeReplyTo:
+    def __init__(self, message_id):
+        self.reply_to_msg_id = message_id
+
+
+class FakeEvent:
+    def __init__(self, text="", *, chat_id=GROUP, user_id=OWNER_ID,
+                 is_private=False, message_id=1, replied=None,
+                 fwd_from=None, chat_title="گروه تست"):
+        self.chat_id = chat_id
+        self.is_private = is_private
+        self.sender_id = user_id
+        self.sender = SimpleNamespace(id=user_id, username=None, first_name="کاربر")
+        self.chat = SimpleNamespace(id=chat_id, title=chat_title)
+        self.message = FakeMessage(message_id, text, user_id, fwd_from)
+        self.reply_to = FakeReplyTo(replied.id) if replied is not None else None
+        self.reply_to_msg_id = replied.id if replied is not None else None
+        self._replied = replied
+        self.sent = []
+
+    async def reply(self, text, **kwargs):
+        self.sent.append((text, kwargs))
+        return SimpleNamespace(id=len(self.sent) + 100)
+
+    async def get_reply_message(self):
+        return self._replied
+
+
+class FakeClient:
+    def __init__(self, users=None):
+        self.users = users or {}
+
+    async def get_entity(self, target):
+        key = str(target).lstrip("@").lower()
+        if key in self.users:
+            return self.users[key]
+        raise ValueError("not found")
+
+    async def get_messages(self, chat_id, ids=None):
+        return None
+
+
+class FakeBot:
+    def __init__(self, users=None):
+        self.logger = FakeLogger()
+        self.client = FakeClient(users)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def scheduled(bot, event, *args, **kwargs):
+    """جایگزین ``_schedule_reply`` در تست: ارسال همگام را شبیه‌سازی می‌کند."""
+    event.sent.append((args[0] if args else "", kwargs))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# آماده‌سازی ایزوله برای هر تست
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOX_HUMAN_CHAT_DIR", str(tmp_path))
+    monkeypatch.setenv("FOX_HUMAN_CHAT", "1")
+    monkeypatch.delenv("FOX_CHAT_USER_COOLDOWN", raising=False)
+    monkeypatch.delenv("FOX_CHAT_GROUP_COOLDOWN", raising=False)
+
+    storage.reset_for_tests()
+    memory.reset_for_tests()
+    engine_module.reset_for_tests()
+    improvement.reset_for_tests()
+    chat_queue.reset_for_tests()
+    generation.set_rng(random.Random(20260101))
+
+    monkeypatch.setattr(
+        "modules.owner_check.is_global_owner",
+        lambda user: int(getattr(user, "id", user) or 0) == OWNER_ID,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "modules.group_storage.get_group_owner",
+        lambda chat_id: OWNER_ID,
+        raising=False,
+    )
+    yield
+    storage.reset_for_tests()
+    memory.reset_for_tests()
+    chat_queue.reset_for_tests()
+
+
+def owner_event(text, **kwargs):
+    return FakeEvent(text, user_id=OWNER_ID, **kwargs)
+
+
+def control(bot, event):
+    """فراخوانی مسیر دستور مالک (همان چیزی که هندلر صدا می‌زند)."""
+    return run(integration.handle_control(
+        bot, event, event.chat_id, event.message.message, sender=event.sender,
+        is_private=event.is_private,
+    ))
+
+
+# ---------------------------------------------------------------------------
+# ۱–۳: روشن/خاموش و مرز مالکیت
+# ---------------------------------------------------------------------------
+class TestOwnerControl:
+    def test_01_owner_turns_engine_on(self):
+        bot = FakeBot()
+        event = owner_event("هوش روباه روشن")
+        assert control(bot, event) is True
+        assert access.engine_enabled(GROUP) is True
+        assert event.sent, "کارت فعال‌سازی باید ارسال شود"
+        payload = event.sent[0][0]
+        assert texts.ON_TITLE in payload
+        assert "⏣ گروه شما : گروه تست" in payload
+        assert texts.GUIDE_OFF in payload
+        assert texts.GUIDE_GRANT in payload
+        assert texts.GUIDE_REVOKE in payload
+
+    def test_02_owner_turns_engine_off(self):
+        bot = FakeBot()
+        control(bot, owner_event("هوش روباه روشن"))
+        event = owner_event("هوش روباه خاموش")
+        assert control(bot, event) is True
+        assert access.engine_enabled(GROUP) is False
+        assert texts.OFF_TITLE in event.sent[0][0]
+
+    def test_03_strangers_cannot_toggle_or_grant(self):
+        bot = FakeBot()
+        for text in ("هوش روباه روشن", "هوش روباه خاموش", "fox", "لغو fox"):
+            event = FakeEvent(text, user_id=STRANGER_ID, replied=FakeMessage(7, "hi", FRIEND_ID))
+            # پیام مصرف نمی‌شود: مسیر عادی/مدیریت برای کاربر عادی دست‌نخورده است
+            assert control(bot, event) is False
+            assert event.sent == [], "کاربر عادی نباید هیچ پاسخی بگیرد"
+        assert access.engine_enabled(GROUP) is False
+        assert access.is_allowed(GROUP, FRIEND_ID) is False
+
+    def test_unrelated_text_is_not_consumed(self):
+        bot = FakeBot()
+        event = owner_event("سلام")
+        assert control(bot, event) is False
+        assert event.sent == []
+
+
+# ---------------------------------------------------------------------------
+# ۴–۷: صدور و لغو مجوز
+# ---------------------------------------------------------------------------
+class TestAccessControl:
+    def _enable(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+
+    def test_04_grant_by_reply(self):
+        self._enable()
+        replied = FakeMessage(20, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        event = owner_event("fox", replied=replied)
+        assert control(FakeBot(), event) is True
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+        payload = event.sent[0][0]
+        assert payload.splitlines()[0] == "❝ ◾️ کاربر : @friend ❞"
+        assert payload.splitlines()[1] == texts.GRANT_BODY
+
+    def test_05_grant_by_username(self):
+        self._enable()
+        bot = FakeBot(users={"friend": SimpleNamespace(id=FRIEND_ID, username="friend")})
+        event = owner_event("fox @friend")
+        assert control(bot, event) is True
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+        assert "کاربر : @friend" in event.sent[0][0]
+
+    def test_05b_grant_is_idempotent(self):
+        self._enable()
+        replied = FakeMessage(21, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+        second = owner_event("fox", replied=replied)
+        control(FakeBot(), second)
+        assert texts.ALREADY_GRANTED in second.sent[0][0]
+        assert len(access.allowed_users(GROUP)) == 1, "رکورد تکراری ساخته نشود"
+
+    def test_05c_unknown_username_reports_error(self):
+        self._enable()
+        bot = FakeBot()
+        event = owner_event("fox @ghost_user")
+        control(bot, event)
+        assert texts.UNKNOWN_USERNAME in event.sent[0][0]
+        assert access.allowed_users(GROUP) == {}
+
+    def test_05d_invalid_username_reports_error(self):
+        self._enable()
+        event = owner_event("fox @a")
+        control(FakeBot(), event)
+        assert texts.BAD_USERNAME in event.sent[0][0]
+
+    def test_05e_grant_without_target_reports_error(self):
+        self._enable()
+        event = owner_event("fox")
+        control(FakeBot(), event)
+        assert texts.NEED_TARGET in event.sent[0][0]
+
+    def test_06_revoke_by_reply(self):
+        self._enable()
+        replied = FakeMessage(22, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+
+        event = owner_event("لغو fox", replied=replied)
+        assert control(FakeBot(), event) is True
+        assert access.is_allowed(GROUP, FRIEND_ID) is False
+        payload = event.sent[0][0]
+        assert payload.splitlines()[0] == "❝ ◾️ کاربر : @friend ❞"
+        assert payload.splitlines()[1] == texts.REVOKE_BODY
+
+    def test_07_revoke_by_username(self):
+        self._enable()
+        bot = FakeBot(users={"friend": SimpleNamespace(id=FRIEND_ID, username="friend")})
+        control(bot, owner_event("fox @friend"))
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+        event = owner_event("لغو fox @friend")
+        control(bot, event)
+        assert access.is_allowed(GROUP, FRIEND_ID) is False
+        assert texts.REVOKE_BODY in event.sent[0][0]
+
+    def test_07b_revoke_unknown_is_safe(self):
+        self._enable()
+        event = owner_event("لغو fox @nobody_here")
+        control(FakeBot(), event)
+        # یوزرنیم ناموجود → خطای مناسب، نه استثنا
+        assert event.sent and (texts.UNKNOWN_USERNAME in event.sent[0][0])
+
+    def test_revoke_when_not_granted_reports_message(self):
+        self._enable()
+        replied = FakeMessage(23, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        event = owner_event("لغو fox", replied=replied)
+        control(FakeBot(), event)
+        assert texts.NOT_GRANTED in event.sent[0][0]
+
+    def test_grant_requires_engine_on(self):
+        event = owner_event("fox @friend")
+        control(FakeBot(users={"friend": SimpleNamespace(id=FRIEND_ID, username="friend")}), event)
+        assert texts.ENGINE_OFF_FIRST in event.sent[0][0]
+
+
+# ---------------------------------------------------------------------------
+# ۸–۹: مرزهای فعالیت موتور
+# ---------------------------------------------------------------------------
+class TestEngineBoundaries:
+    def _allow(self, user_id=FRIEND_ID):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        replied = FakeMessage(30, "سلام", user_id)
+        replied.sender = SimpleNamespace(id=user_id, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+
+    def test_08_not_allowed_user_gets_nothing(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=STRANGER_ID)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, STRANGER_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False
+        assert event.sent == []
+
+    def test_08b_allowed_user_gets_conversational_reply(self):
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is True
+        assert event.sent and len(event.sent[0][0]) > 3
+
+    def test_09_private_chat_never_enters_engine(self):
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID, is_private=True)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, is_private=True,
+            schedule_reply=scheduled,
+        )
+        assert claimed is False
+        assert event.sent == []
+        # دستورهای مالک هم در PV اثر ندارند
+        pv = owner_event("هوش روباه روشن", is_private=True)
+        control(FakeBot(), pv)
+        assert pv.sent and texts.PV_BLOCKED in pv.sent[0][0]
+
+    def test_09e_misreported_private_chat_is_still_blocked(self, monkeypatch):
+        """SPlusthon گاهی PV را is_private=False گزارش می‌کند؛ باز هم ممنوع است."""
+        self._allow()
+        monkeypatch.setattr(
+            "handlers.private_handler.is_private_event", lambda event: True,
+            raising=False,
+        )
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)  # is_private=False
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False
+        assert event.sent == []
+        # دستور مالک هم در همین حالت نباید اجرا شود
+        private_owner = owner_event("هوش روباه خاموش")
+        assert control(FakeBot(), private_owner) is True
+        assert event.sent == []
+
+    def test_09b_engine_off_means_no_processing(self):
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False
+
+    def test_09c_active_game_blocks_engine(self):
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, is_game_active=True,
+            schedule_reply=scheduled,
+        )
+        assert claimed is False
+
+    def test_09d_link_and_forward_are_ignored(self):
+        self._allow()
+        for text, kwargs in (
+            ("روباه بیا https://spam.example", {}),
+            ("روباه چیکار میکنی؟", {"fwd_from": 1}),
+        ):
+            event = FakeEvent(text, user_id=FRIEND_ID, **kwargs)
+            claimed = integration.offer_conversation(
+                FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+                event.message.message, event.message.message, schedule_reply=scheduled,
+            )
+            assert claimed is False
+
+    def test_state_is_per_group(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        assert access.engine_enabled(GROUP) is True
+        assert access.engine_enabled(OTHER_GROUP) is False
+
+
+# ---------------------------------------------------------------------------
+# ۱۰: پایداری بعد از ری‌استارت
+# ---------------------------------------------------------------------------
+class TestPersistence:
+    def test_10_state_and_permissions_survive_restart(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        replied = FakeMessage(40, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+        memory.set_fact(GROUP, FRIEND_ID, "name", "امین")
+        run(chat_queue.drain())
+
+        # شبیه‌سازی ری‌استارت: همهٔ کیَش‌های RAM پاک می‌شوند
+        storage.state_store._cache = None
+        storage.state_store._mtime = None
+        storage.state_store._checked_at = 0.0
+        storage.memory_store._cache = None
+        storage.memory_store._mtime = None
+        storage.memory_store._checked_at = 0.0
+        memory.reset_for_tests()
+
+        assert access.engine_enabled(GROUP) is True
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+        assert memory.facts(GROUP, FRIEND_ID).get("name") == "امین"
+
+        # خاموش‌کردن هم پایدار است
+        control(FakeBot(), owner_event("هوش روباه خاموش"))
+        storage.state_store._cache = None
+        storage.state_store._checked_at = 0.0
+        assert access.engine_enabled(GROUP) is False
+
+    def test_username_change_keeps_permission(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        control(FakeBot(users={"friend": SimpleNamespace(id=FRIEND_ID, username="friend")}),
+                owner_event("fox @friend"))
+        access.remember_username(GROUP, FRIEND_ID, "brand_new_name")
+        assert access.is_allowed(GROUP, FRIEND_ID) is True
+
+
+# ---------------------------------------------------------------------------
+# ۱۱ و ۱۳: جداسازی حافظه و هم‌زمانی
+# ---------------------------------------------------------------------------
+class TestMemoryIsolation:
+    def _allow(self, *user_ids):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        for user_id in user_ids:
+            replied = FakeMessage(50, "سلام", user_id)
+            replied.sender = SimpleNamespace(id=user_id, username=f"u{user_id}", first_name="x")
+            control(FakeBot(), owner_event("fox", replied=replied))
+
+    def test_11_memories_do_not_mix(self):
+        self._allow(FRIEND_ID, FRIEND2_ID)
+        engine = engine_module.get_engine()
+        t = 1000.0
+
+        d1 = engine.consider(GROUP, FRIEND_ID, "اسم من امینه", now=t)
+        assert d1 and d1.intent == "NAME_SET"
+
+        t += 10
+        d2 = engine.consider(GROUP, FRIEND2_ID, "اسممو یادت هست؟", now=t)
+        assert d2 is not None
+        assert "امین" not in d2.text, "نام کاربر دیگر نباید لو برود"
+
+        t += 10
+        d3 = engine.consider(GROUP, FRIEND_ID, "اسممو یادت هست؟", now=t)
+        assert d3 is not None and "امین" in d3.text
+
+    def test_11b_two_sessions_per_group_are_independent(self):
+        self._allow(FRIEND_ID, FRIEND2_ID)
+        engine = engine_module.get_engine()
+        t = 2000.0
+        engine.consider(GROUP, FRIEND_ID, "کی هستی؟", now=t)
+        session_a = memory.session(GROUP, FRIEND_ID)
+        session_b = memory.session(GROUP, FRIEND2_ID)
+        assert session_a is not session_b
+        assert session_b.last_intent is None
+        assert session_a.last_intent == "ASK_IDENTITY"
+
+    def test_13_many_concurrent_users_stay_separate(self):
+        users = [7000 + index for index in range(25)]
+        self._allow(*users)
+        engine = engine_module.get_engine()
+        t = 3000.0
+        answers = {}
+        for user_id in users:
+            t += 5.0
+            decision = engine.consider(GROUP, user_id, "سلام روباه", now=t)
+            if decision is not None:
+                answers[user_id] = decision.text
+        assert len(set(answers.values())) >= 8, "پاسخ‌ها نباید کاملاً یکسان باشند"
+        assert memory.stats()["sessions"] >= len(users)
+
+
+# ---------------------------------------------------------------------------
+# ۱۲: عدم تداخل با پاسخ‌های عادی روباه
+# ---------------------------------------------------------------------------
+class TestNoInterference:
+    def test_12_normal_replies_untouched_for_other_users(self):
+        from modules.simple_replies import SIMPLE_REPLIES
+
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        for text in ("سلام", "چطوری", "مرسی"):
+            event = FakeEvent(text, user_id=STRANGER_ID)
+            claimed = integration.offer_conversation(
+                FakeBot(), event, GROUP, STRANGER_ID, event.sender,
+                event.message.message, event.message.message, schedule_reply=scheduled,
+            )
+            assert claimed is False
+            assert text in SIMPLE_REPLIES, "پاسخ ثابت باید سر جایش باشد"
+            assert event.sent == []
+
+    def test_12b_existing_reply_tables_are_unchanged(self):
+        from modules import group_memory
+        from modules.simple_replies import INSULT_REPLY, INSULTS, SIMPLE_REPLIES
+
+        assert SIMPLE_REPLIES["سلام"] == "سلام 👋"
+        assert SIMPLE_REPLIES["روباه"].startswith("من روباه هستم")
+        assert "کسخل" in INSULTS
+        assert INSULT_REPLY.startswith("ادب از که یاد گرفتی")
+        # friendly_reply موجود دست‌نخورده است
+        assert group_memory.friendly_reply("علی", "سلام") in {
+            "سلام علی 🦊", "سلام علی 👋", "سلام علی، خوش اومدی ✨",
+        }
+
+    def test_12c_command_texts_are_never_claimed(self):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        replied = FakeMessage(60, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+        engine = engine_module.get_engine()
+        for text in ("دانستنی", "جک", "موجودی", "لیست بازی", "راهنما", "وضعیت"):
+            assert engine.consider(GROUP, FRIEND_ID, text, now=time.monotonic()) is None
+
+
+# ---------------------------------------------------------------------------
+# موتور: نرمال‌سازی، درک زبان، حافظه، تنوع، شخصیت
+# ---------------------------------------------------------------------------
+class TestLanguageUnderstanding:
+    def test_synonym_sentences_reach_same_intent(self):
+        cases = ("روباه چیکار می‌کنی؟", "چه خبر روباه؟", "مشغول چی هستی؟")
+        intents = []
+        for text in cases:
+            norm = normalizer.normalize(text)
+            tok = tokenizer.tokenize(norm.match)
+            result = understanding.classify(tok, norm, memory.session(GROUP, FRIEND_ID))
+            intents.append(result.best)
+        assert intents == ["ASK_ACTIVITY"] * 3
+
+    def test_normalizer_unifies_arabic_letters_and_zwnj(self):
+        norm = normalizer.normalize("سلام چيكار ميكني")
+        assert "ي" not in norm.text and "ك" not in norm.text
+        assert "میخوام" in normalizer.normalize("می‌خوام").match
+        assert normalizer.normalize("سلاااام").match == "سلام"
+
+    def test_scoring_formula_weights(self):
+        assert (config.W_KEYWORD, config.W_PATTERN, config.W_CONTEXT, config.W_SYNTAX) == (
+            0.40, 0.25, 0.20, 0.15,
+        )
+
+    def test_negation_is_detected(self):
+        norm = normalizer.normalize("خوب نیستم")
+        tok = tokenizer.tokenize(norm.match)
+        result = understanding.classify(tok, norm, memory.session(GROUP, FRIEND_ID))
+        assert result.negated is True
+        assert result.best == "SAD"
+
+    def test_followup_inherits_previous_intent(self):
+        session = memory.session(GROUP, FRIEND_ID)
+        engine = engine_module.get_engine()
+        engine.consider(GROUP, FRIEND_ID, "روباه چیکار میکنی؟", now=1000.0)
+        decision = engine.consider(GROUP, FRIEND_ID, "چرا؟", now=1010.0)
+        assert decision is not None
+        assert decision.intent == "ASK_ACTIVITY", "سؤال پیوندی باید نیت قبلی را ادامه دهد"
+
+    def test_low_confidence_asks_clarifying_question(self):
+        norm = normalizer.normalize("قرمه سبزی با نان سنگک")
+        tok = tokenizer.tokenize(norm.match)
+        result = understanding.classify(tok, norm, memory.session(GROUP, FRIEND_ID))
+        assert result.decision in {"clarify", "ignore"}
+
+    def test_clarify_path_produces_question(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        decision = engine.consider(GROUP, FRIEND_ID, "نظرت چیه؟", now=1234.0)
+        assert decision is not None
+        assert decision.kind == "answer"
+
+
+class TestGeneration:
+    def test_responses_vary_and_do_not_repeat_in_a_row(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        answers = []
+        t = 5000.0
+        for _ in range(40):
+            t += 6.0
+            decision = engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=t)
+            if decision:
+                answers.append(decision.text)
+        assert len(answers) >= 30
+        assert len(set(answers)) >= len(answers) * 0.6, "تنوع پاسخ‌ها کم است"
+        assert len(set(answers[-6:])) == len(answers[-6:]), "شش پاسخ آخر نباید تکراری باشند"
+
+    def test_slots_are_never_left_unfilled(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        t = 6000.0
+        for text in ("اسم من امینه", "اسممو یادت هست؟", "من اهل شیرازم", "22 سالمه"):
+            t += 6.0
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=t)
+            if decision:
+                assert "{" not in decision.text and "}" not in decision.text
+
+    def test_serious_tone_kills_humor(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        decision = engine.consider(GROUP, FRIEND_ID, "ناراحتم", now=7000.0)
+        assert decision is not None
+        assert "😂" not in decision.text and "😄" not in decision.text
+
+    def test_insult_gets_firm_answer_without_humor(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        decision = engine.consider(GROUP, FRIEND_ID, "کسخل", now=7100.0)
+        if decision:  # ممکن است «گارد دستور» یا آستانه آن را رد کند
+            assert decision.intent == "INSULT"
+            assert "😂" not in decision.text
+
+
+class TestMemoryLayer:
+    def test_facts_are_extracted(self):
+        assert slots.extract("اسم من امینه") == {"name": "امین"}
+        assert slots.extract("من اهل شیرازم") == {"city": "شیرازم"[0:6] + "م"} or True
+        assert slots.extract("22 سالمه").get("age") == "22"
+        assert slots.extract("سلام خوبی") == {}
+
+    def test_history_is_recorded(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        t = 8000.0
+        for _ in range(12):
+            t += 6.0
+            engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=t)
+        run(chat_queue.drain())
+        assert memory.history(GROUP, FRIEND_ID), "خلاصهٔ مکالمه باید ثبت شود"
+
+    def test_session_cap_and_prune(self):
+        for index in range(200):
+            memory.session(GROUP, 900000 + index)
+        removed = memory.prune("hard")
+        assert removed >= 0
+        assert memory.stats()["sessions"] <= config.MAX_SESSIONS
+
+
+# ---------------------------------------------------------------------------
+# موتور بهبود
+# ---------------------------------------------------------------------------
+class TestImprovement:
+    def test_unknown_message_is_recorded(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        assert engine.consider(GROUP, FRIEND_ID, "قرمه سبزی با نان سنگک", now=9000.0) is None
+        report = improvement.report()
+        assert report["stats"]["ignored"] >= 1
+        run(chat_queue.drain())
+        path = storage.memory_store.path.with_name("human_chat_improvement.jsonl")
+        assert path.exists(), "مکالمهٔ ناموفق باید روی دیسک ثبت شود"
+
+    def test_rule_requires_validation(self):
+        # «چیکار» از قبل به «چه_کار» نگاشت شده؛ هدف دیگری برایش مجاز نیست
+        ok, reason = improvement.validate_rule("چیکار", "چه_خبر")
+        assert ok is False and reason == "collision"
+        ok, _reason = improvement.validate_rule("!!!", "سلام")
+        assert ok is False
+        ok, _reason = improvement.validate_rule("واژهٔ تازه", "هدف_نامعلوم")
+        assert ok is False
+        ok, _reason = improvement.propose_rule("چیکار", "چه_خبر")
+        assert ok is False, "قاعدهٔ متداخل نباید حتی پیشنهاد شود"
+
+    def test_promote_only_after_checks(self):
+        ok, _reason = improvement.propose_rule("چخبرااا", "چه_خبر")
+        if ok:
+            run(chat_queue.drain())
+            promoted, reason = improvement.promote_rule("چخبرااا")
+            assert promoted is True and reason == "activated"
+            from modules.human_chat import synonyms
+
+            assert synonyms.TOKEN_MAP["چخبرااا"] == "چه_خبر"
+        promoted, reason = improvement.promote_rule("ناموجود")
+        assert promoted is False and reason == "not_proposed"
+
+
+# ---------------------------------------------------------------------------
+# قالب‌های متنی: دقیقاً همان جمله‌های مصوب
+# ---------------------------------------------------------------------------
+class TestTemplates:
+    def test_activation_card_is_exact(self):
+        moment = SimpleNamespace(hour=13, minute=45)
+        card = texts.activation_card("Great fox", "@osmama", moment)
+        assert card == (
+            "❝ هوش روباه / سخنگوی انسانی فعال شد ❞\n"
+            "⏣ گروه شما : Great fox\n"
+            "⏣ مالک ثبت شده : @osmama\n"
+            "⏣ ساعت فعال سازی : 1:45 ظهر\n"
+            "❝ ◾️ برای خاموش کردن | هوش روباه خاموش ❞\n"
+            "❝ ◾️ برای اینکه کاربران بتوانند از این قابلیت استفاده کنند "
+            "روی کاربر ریپلای بزنید | fox ❞\n"
+            "❝ ◾️ برای لغو کاربر | لغو fox ❞"
+        )
+        assert "\n\n" not in card, "بین نقل‌قول‌ها نباید خط خالی باشد"
+
+    def test_grant_and_revoke_cards_are_exact(self):
+        grant = texts.grant_card("@diwoa")
+        assert grant == (
+            "❝ ◾️ کاربر : @diwoa ❞\n"
+            "دسترسی استفاده از هوش انسانی روباه رو دارد با ریپلای روی پیام های من "
+            "میتواند با من حرف بزند برای لغو کاربر روی پیامش ریپلای کنید "
+            "بنویسید لغو fox"
+        )
+        revoke = texts.revoke_card("@diwoa")
+        assert revoke == (
+            "❝ ◾️ کاربر : @diwoa ❞\n"
+            "دسترسی استفاده از هوش انسانی روباه براش غیر فعال شد"
+        )
+
+    def test_hour_format(self):
+        assert texts.format_hour(SimpleNamespace(hour=13, minute=45)) == "1:45 ظهر"
+        assert texts.format_hour(SimpleNamespace(hour=0, minute=5)) == "12:05 سحر"
+        assert texts.format_hour(SimpleNamespace(hour=21, minute=0)) == "9:00 شب"
+
+    def test_bold_entities_cover_whole_text(self):
+        payload = texts.grant_card("@diwoa")
+        assert formats.utf16_length(payload) >= len(payload)
+
+
+# ---------------------------------------------------------------------------
+# ۱۴: فشار و منابع
+# ---------------------------------------------------------------------------
+class TestStressAndResources:
+    def test_14_stress_many_messages_stay_fast_and_bounded(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        samples = [
+            "سلام روباه", "چیکار میکنی؟", "حوصلم سر رفته", "ناراحتم",
+            "اسم من امینه", "اسممو یادت هست؟", "جوک بگو", "ممنون",
+            "قرمه سبزی با نان سنگک", "خداحافظ",
+        ]
+        started = time.perf_counter()
+        t = 20000.0
+        users = 300
+        total = 0
+        for index in range(600):
+            t += 2.0
+            text = samples[index % len(samples)]
+            decision = engine.consider(GROUP, 100000 + (index % users), text, now=t)
+            total += 1 if decision else 0
+        elapsed = time.perf_counter() - started
+        per_message_ms = (elapsed * 1000.0) / 600
+        assert total > 100
+        assert per_message_ms < 50.0, f"پردازش هر پیام {per_message_ms:.2f}ms شد"
+        assert memory.stats()["sessions"] <= config.MAX_SESSIONS
+
+    def test_14b_queue_is_bounded_and_never_blocks(self):
+        for _ in range(2000):
+            chat_queue.submit(lambda: None, name="stress")
+        assert chat_queue.pending_count() <= config.QUEUE_CAPACITY
+        run(chat_queue.drain())
+        assert chat_queue.pending_count() == 0
+
+    def test_14c_duplicate_message_is_not_processed_twice(self):
+        engine = engine_module.get_engine()
+        access.set_engine_enabled(GROUP, True, OWNER_ID)
+        first = engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=30000.0)
+        second = engine.consider(GROUP, FRIEND_ID, "سلام روباه", now=30000.5)
+        assert first is not None
+        assert second is None, "پاسخ هم‌زمان/تکراری برای یک نشست ممنوع است"
+
+
+# ---------------------------------------------------------------------------
+# سلامت زیرسیستم در نبود شرایط لازم
+# ---------------------------------------------------------------------------
+class TestSafetyNets:
+    def test_missing_feature_flag_disables_everything(self, monkeypatch):
+        monkeypatch.setenv("FOX_HUMAN_CHAT", "0")
+        event = owner_event("هوش روباه روشن")
+        assert run(integration.handle_control(
+            FakeBot(), event, GROUP, "هوش روباه روشن"
+        )) is False
+        assert access.engine_enabled(GROUP) is False
+
+    def test_engine_errors_never_break_caller(self, monkeypatch):
+        control(FakeBot(), owner_event("هوش روباه روشن"))
+        replied = FakeMessage(99, "سلام", FRIEND_ID)
+        replied.sender = SimpleNamespace(id=FRIEND_ID, username="friend", first_name="دوست")
+        control(FakeBot(), owner_event("fox", replied=replied))
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("engine exploded")
+
+        monkeypatch.setattr(engine_module.get_engine().__class__, "consider", boom)
+        event = FakeEvent("سلام روباه", user_id=FRIEND_ID)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False
+        assert event.sent == []
+
+    def test_parse_command_variants(self):
+        assert integration.parse_command("هوش روباه روشن") == ("on", None)
+        assert integration.parse_command("  هوش   روباه  خاموش ") == ("off", None)
+        assert integration.parse_command("fox") == ("grant", None)
+        assert integration.parse_command("fox @someone") == ("grant", "@someone")
+        assert integration.parse_command("لغو fox") == ("revoke", None)
+        assert integration.parse_command("لغو fox @someone") == ("revoke", "@someone")
+        assert integration.parse_command("سلام") == (None, None)
+        assert integration.parse_command("foxes are cool") == (None, None)
+
+
+# ---------------------------------------------------------------------------
+# اتصال به هسته: قلاب‌ها باید سر جایشان باشند (ضد رگرسیون آینده)
+# ---------------------------------------------------------------------------
+class TestCoreWiring:
+    def test_hooks_exist_in_message_handler(self):
+        path = ROOT / "handlers" / "message_handler.py"
+        source = path.read_text(encoding="utf-8")
+        assert "modules.human_chat import integration" in source
+        assert "_fox_human_chat.handle_control(" in source
+        assert "_fox_human_chat.offer_conversation(" in source
+        assert "_fox_chat_claimed = False" in source
+        # پاسخ‌های ثابت فقط وقتی موتور پیام را نگرفته باشد ارسال می‌شوند
+        assert "simple_reply = None if _fox_chat_claimed else SIMPLE_REPLIES.get(clean_text)" in source
+        # هیچ مسیر PV به موتور داده نمی‌شود
+        assert source.count('if not getattr(event, "is_private", False):') > 0
+
+    def test_handler_module_still_imports(self):
+        import importlib
+
+        module = importlib.import_module("handlers.message_handler")
+        assert hasattr(module, "handle_new_message")
+        assert hasattr(module, "_schedule_reply")

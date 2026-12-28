@@ -1,0 +1,297 @@
+"""هستهٔ موتور گفت‌وگوی انسانی روباه.
+
+``consider`` تنها دروازهٔ ورود به پردازش مکالمه است و همهٔ مراحل زیر را به
+ترتیب انجام می‌دهد (همان چرخهٔ ۱۳ مرحله‌ای مصوب):
+
+    ۱ ورودی → ۲ نرمال‌سازی → ۳ توکن/استم/n-gram → ۴ حافظهٔ نشست →
+    ۵ کاندیدهای Intent → ۶ امتیازدهی → ۷ انتخاب مفهوم →
+    ۸ استخراج اسلات/حافظه → ۹ تولید پاسخ پویا → ۱۰ اعمال شخصیت →
+    ۱۱ بررسی تکراری‌نبودن → ۱۲ ثبت وضعیت → ۱۳ تحویل متن به لایهٔ ارسال
+
+کل مسیر **بدون I/O و بدون await** است؛ ارسال و نوشتن دیسک بیرون از این تابع
+انجام می‌شود تا مسیر دریافت پیام ربات کند نشود.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from . import (
+    access,
+    config,
+    generation,
+    improvement,
+    memory,
+    normalizer,
+    personality,
+    slots,
+    tokenizer,
+)
+from . import understanding as understanding_module
+from .intents import COMMAND_GUARD, INDEX as INTENT_INDEX
+
+# پنجرهٔ «در حال ارسال» برای هر نشست (جلوگیری از پاسخ هم‌زمان/تکراری)
+PENDING_WINDOW_SECONDS = 2.0
+
+_SECONDS_PER_DEADLINE = 1000.0
+
+
+@dataclass(frozen=True)
+class Decision:
+    """خروجی تصمیم موتور برای یک پیام."""
+
+    kind: str              # answer | clarify
+    text: str
+    intent: str | None = None
+    score: float = 0.0
+    fingerprint: str = ""
+    facts: dict = field(default_factory=dict)
+
+    def as_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "intent": self.intent,
+            "score": round(self.score, 4),
+            "fingerprint": self.fingerprint,
+            "facts": dict(self.facts),
+        }
+
+
+def _is_command_like(tokens, match: str) -> bool:
+    """آیا متن یک «دستور ربات» است که نباید گفتگو گرفته شود؟"""
+    if not tokens:
+        return True
+    if match in COMMAND_GUARD:
+        return True
+    if len(tokens) <= 2 and tokens[0] in COMMAND_GUARD:
+        return True
+    return False
+
+
+class FoxHumanChat:
+    """موتور مکالمه؛ یک نمونهٔ سراسری (بدون state سراسری خارج از حافظهٔ نشست)."""
+
+    def __init__(self) -> None:
+        self._rules_loaded = False
+        self._warmed = False
+        self.stats = {
+            "processed": 0,
+            "answered": 0,
+            "clarified": 0,
+            "ignored": 0,
+            "blocked": 0,
+            "budget_exceeded": 0,
+        }
+
+    # -- آماده‌سازی --------------------------------------------------------
+    def _ensure_rules(self) -> None:
+        if self._rules_loaded:
+            return
+        self._rules_loaded = True
+        try:
+            improvement.load_active_rules()
+        except Exception:
+            pass
+
+    def warmup(self) -> bool:
+        """گرم‌کردن تنبل‌ها (بانک نام‌ها، ترجمهٔ لحن، قواعد) بیرون از مسیر پیام.
+
+        اولین پیام واقعی هر گروه ~۱۰–۲۰ms صرف import تنبل می‌کند؛ با فراخوانی
+        این تابع در پس‌زمینه (همان لحظه که مالک موتور را روشن می‌کند) هزینهٔ
+        اولین پیام کاربران هم نزدیک صفر می‌شود.
+        """
+        if self._warmed:
+            return False
+        self._warmed = True
+        try:
+            self._ensure_rules()
+            # سنگین‌ترین بارگذاری تنبل پروژه: بانک ~۲۴٬۵۰۰ نام فارسی
+            from modules.persian_names import is_known_name
+
+            is_known_name("علی")
+            from economy import name_filter
+
+            name_filter.classify("علی")
+            from modules.group_memory import get_name
+
+            get_name(0, 0)
+            from modules.time_utils import now_local
+
+            now_local()
+            from modules.jokes import get_joke
+
+            get_joke(0)
+            from modules import did_you_know
+
+            did_you_know.get_fact()
+            # گرم‌کردن مسیر پردازش یک پیام نمونه
+            norm = normalizer.normalize("سلام روباه چطوری")
+            tok = tokenizer.tokenize(norm.match)
+            probe = memory.session(0, 0, now=time.monotonic())
+            understanding_module.classify(tok, norm, probe)
+            return True
+        except Exception:
+            return False
+
+    # -- دروازه‌های مجاز بودن ---------------------------------------------
+    def allowed(self, chat_id, user_id) -> bool:
+        """آیا این کاربر در این گروه مجاز به گفتگو با موتور است؟"""
+        if not config.feature_available():
+            return False
+        if not access.engine_enabled(chat_id):
+            return False
+        return access.is_allowed(chat_id, user_id)
+
+    # -- پردازش -----------------------------------------------------------
+    def consider(self, chat_id, user_id, text, *, now: float | None = None):
+        """تصمیم برای یک پیام. ``None`` = هیچ پاسخی نده."""
+        stamp = time.monotonic() if now is None else now
+        self._ensure_rules()
+
+        raw = str(text or "").strip()
+        if len(raw) < config.MIN_TEXT_CHARS:
+            return None
+        if len(raw) > config.MAX_TEXT_CHARS:
+            raw = raw[: config.MAX_TEXT_CHARS]
+
+        norm = normalizer.normalize(raw)
+        if not normalizer.is_meaningful(norm.match):
+            self.stats["blocked"] += 1
+            return None
+
+        tok = tokenizer.tokenize(norm.match)
+        if _is_command_like(tok.tokens, norm.match):
+            self.stats["blocked"] += 1
+            return None
+
+        session = memory.session(chat_id, user_id, now=stamp)
+        self.stats["processed"] += 1
+
+        # کنترل هم‌زمانی هر نشست (یک پاسخ در پرواز)
+        if stamp < session.pending_until:
+            self.stats["blocked"] += 1
+            return None
+        # فاصلهٔ پاسخ‌های همین کاربر
+        if (stamp - session.last_bot_at) < config.USER_COOLDOWN_SECONDS:
+            self.stats["blocked"] += 1
+            return None
+        # سقف پاسخ هر گروه در دقیقه
+        if not memory.group_allows_reply(chat_id, stamp):
+            self.stats["blocked"] += 1
+            return None
+
+        # ۸) استخراج اطلاعات کاربر از همین پیام (پیش از تولید پاسخ)
+        new_facts = slots.extract(norm.match)
+        for slot_name, value in new_facts.items():
+            memory.set_fact(chat_id, user_id, slot_name, value)
+        facts = memory.facts(chat_id, user_id)
+
+        # ۵–۷) درک زبان و انتخاب مفهوم
+        result = understanding_module.classify(tok, norm, session)
+        intent_name = result.best
+        score = result.score
+        decision_kind = result.decision
+
+        # اگر همین پیام اطلاعات تازه داده بود، پاسخِ «یاد گرفتم» اولویت دارد
+        if new_facts:
+            first_slot = next(iter(new_facts))
+            forced = slots.FACT_INTENTS.get(first_slot)
+            if forced:
+                intent_name = forced
+                score = 0.99
+                decision_kind = "answer"
+
+        session.record_turn(intent_name, result.family, score, stamp)
+        session.clear_clarify()
+
+        if decision_kind == "ignore":
+            self.stats["ignored"] += 1
+            improvement.record(
+                chat_id, user_id, norm.match, "ignored",
+                intent=intent_name, score=score, candidates=result.candidates,
+            )
+            return None
+
+        intent = INTENT_INDEX.get(intent_name)
+        if intent is None:
+            self.stats["ignored"] += 1
+            return None
+
+        tone = personality.evaluate(intent, result, session)
+        session.tone = "serious" if tone.serious else "normal"
+        session.humor = tone.humor
+
+        if decision_kind == "clarify":
+            text_out, fingerprint, question = generation.clarify(result, session, facts)
+            session.pending_until = stamp + PENDING_WINDOW_SECONDS
+            session.last_bot_at = stamp
+            memory.mark_group_reply(chat_id, stamp)
+            self.stats["clarified"] += 1
+            improvement.record(
+                chat_id, user_id, norm.match, "clarified",
+                intent=intent_name, score=score, candidates=result.candidates,
+            )
+            return Decision(
+                kind="clarify",
+                text=text_out,
+                intent=intent_name,
+                score=score,
+                fingerprint=fingerprint,
+                facts=new_facts,
+            )
+
+        # ۹–۱۱) تولید پاسخ پویا + شخصیت + ضدتکرار
+        text_out, fingerprint, question = generation.build(
+            intent_name, result, session, tone, facts
+        )
+        if not text_out:
+            self.stats["ignored"] += 1
+            return None
+
+        session.record_answer(fingerprint, question, stamp)
+        session.pending_until = stamp + PENDING_WINDOW_SECONDS
+        memory.mark_group_reply(chat_id, stamp)
+        self.stats["answered"] += 1
+        improvement.record(
+            chat_id, user_id, norm.match, "answered",
+            intent=intent_name, score=score, candidates=result.candidates,
+        )
+        if session.answered % 10 == 0:
+            try:
+                memory.append_history(chat_id, user_id, intent_name, result.family or "")
+            except Exception:
+                pass
+
+        return Decision(
+            kind="answer",
+            text=text_out,
+            intent=intent_name,
+            score=score,
+            fingerprint=fingerprint,
+            facts=new_facts,
+        )
+
+    # -- کمکی --------------------------------------------------------------
+    def forget(self, chat_id, user_id) -> bool:
+        return memory.drop_session(chat_id, user_id)
+
+    def describe(self) -> dict:
+        return {
+            "stats": dict(self.stats),
+            "memory": memory.stats(),
+            "feature": config.feature_available(),
+        }
+
+
+_ENGINE = FoxHumanChat()
+
+
+def get_engine() -> FoxHumanChat:
+    """نمونهٔ سراسری موتور (یک‌بار ساخته می‌شود)."""
+    return _ENGINE
+
+
+def reset_for_tests() -> None:
+    global _ENGINE
+    _ENGINE = FoxHumanChat()
+    memory.reset_for_tests()

@@ -1,0 +1,97 @@
+"""تنظیمات موتور گفت‌وگوی انسانی روباه.
+
+همهٔ اعداد این‌جا «قابل تنظیم» هستند و از محیط هم خوانده می‌شوند؛ هیچ عددی
+در کدِ الگوریتم سخت‌کد نشده است.
+"""
+from __future__ import annotations
+
+import os
+
+# ---------------------------------------------------------------------------
+# فلگ کلی قابلیت. پیش‌فرض: کد نصب است ولی هر گروه باید با دستور مالک
+# «هوش روباه روشن» آن را فعال کند. با FOX_HUMAN_CHAT=0 کل موتور (حتی
+# دستورهای مالک) خاموش می‌شود.
+# ---------------------------------------------------------------------------
+FEATURE_ENV = "FOX_HUMAN_CHAT"
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on", "بله"}
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return int(float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+def feature_available() -> bool:
+    """آیا کل قابلیت نصب/فعال است؟ (کلید خاموش‌کنندهٔ اضطراری)"""
+    return _env_bool(FEATURE_ENV, True)
+
+
+# ---------------------------------------------------------------------------
+# ضرایب فرمول امتیازدهی  S(i) = 0.40K + 0.25P + 0.20C + 0.15N
+# ---------------------------------------------------------------------------
+W_KEYWORD = _env_float("FOX_CHAT_W_KEYWORD", 0.40)
+W_PATTERN = _env_float("FOX_CHAT_W_PATTERN", 0.25)
+W_CONTEXT = _env_float("FOX_CHAT_W_CONTEXT", 0.20)
+W_SYNTAX = _env_float("FOX_CHAT_W_SYNTAX", 0.15)
+
+# آستانهٔ تصمیم: بالاتر = جواب، میانه = سؤال روشن‌کننده، پایین‌تر = سکوت.
+ANSWER_THRESHOLD = _env_float("FOX_CHAT_ANSWER_THRESHOLD", 0.55)
+CLARIFY_THRESHOLD = _env_float("FOX_CHAT_CLARIFY_THRESHOLD", 0.32)
+
+# ---------------------------------------------------------------------------
+# حافظه و سقف‌ها (ضد Memory Leak)
+# ---------------------------------------------------------------------------
+MAX_SESSIONS = _env_int("FOX_CHAT_MAX_SESSIONS", 3000)
+SESSION_TTL_SECONDS = _env_float("FOX_CHAT_SESSION_TTL", 1800.0)
+MAX_TURNS = _env_int("FOX_CHAT_MAX_TURNS", 8)
+MAX_RESPONSE_MEMORY = _env_int("FOX_CHAT_RESPONSE_MEMORY", 14)
+MAX_TOPICS = 3
+MAX_FACTS = _env_int("FOX_CHAT_MAX_FACTS", 24)
+MAX_STORED_GROUPS = _env_int("FOX_CHAT_MAX_GROUPS", 500)
+MAX_ALLOWED_PER_GROUP = _env_int("FOX_CHAT_MAX_ALLOWED", 300)
+MAX_HISTORY_SUMMARIES = _env_int("FOX_CHAT_MAX_HISTORY", 120)
+
+# ---------------------------------------------------------------------------
+# محدودیت نرخ پاسخ (ضد شلوغی گروه)
+# ---------------------------------------------------------------------------
+USER_COOLDOWN_SECONDS = _env_float("FOX_CHAT_USER_COOLDOWN", 4.0)
+GROUP_COOLDOWN_SECONDS = _env_float("FOX_CHAT_GROUP_COOLDOWN", 1.5)
+GROUP_MAX_PER_MINUTE = _env_int("FOX_CHAT_GROUP_MAX_PER_MINUTE", 15)
+
+# ---------------------------------------------------------------------------
+# ورودی و بودجهٔ زمانی
+# ---------------------------------------------------------------------------
+MIN_TEXT_CHARS = 2
+MAX_TEXT_CHARS = _env_int("FOX_CHAT_MAX_TEXT", 400)
+DECISION_BUDGET_MS = _env_float("FOX_CHAT_BUDGET_MS", 25.0)
+
+# احتمال پرسیدن سؤال ادامه‌دهنده در پایان پاسخ
+FOLLOWUP_PROBABILITY = _env_float("FOX_CHAT_FOLLOWUP_PROBABILITY", 0.55)
+
+# سقف حجم فایل تحلیل مکالمات ناموفق (چرخش خودکار)
+IMPROVEMENT_MAX_BYTES = _env_int("FOX_CHAT_IMPROVEMENT_MAX_BYTES", 512 * 1024)
+IMPROVEMENT_MEMORY = _env_int("FOX_CHAT_IMPROVEMENT_MEMORY", 300)
+
+# صف پس‌زمینه: نوشتن روی دیسک هرگز در مسیر پیام انجام نمی‌شود.
+QUEUE_CAPACITY = _env_int("FOX_CHAT_QUEUE_CAPACITY", 512)
