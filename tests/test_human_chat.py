@@ -877,7 +877,7 @@ class TestCoreWiring:
         source = path.read_text(encoding="utf-8")
         assert "modules.human_chat import integration" in source
         assert "_fox_human_chat.handle_control(" in source
-        assert "_fox_human_chat.offer_conversation(" in source
+        assert "_fox_human_chat.offer_incoming(" in source
         assert "_fox_chat_claimed = False" in source
         # پاسخ‌های ثابت فقط وقتی موتور پیام را نگرفته باشد ارسال می‌شوند
         assert "simple_reply = None if _fox_chat_claimed else SIMPLE_REPLIES.get(clean_text)" in source
@@ -1689,18 +1689,30 @@ class TestReplyTargetIsTheBot:
             event.message.message, event.message.message, schedule_reply=scheduled,
         )
 
-    def test_97_unknown_sender_is_not_treated_as_the_bot(self, monkeypatch):
-        """اگر ندانیم پیامِ نقل‌شده مالِ کیست، جواب نمی‌دهیم (نه «به سود کاربر»)."""
+    def test_97_unknown_sender_is_answered_but_never_marked_as_ours(self, monkeypatch):
+        """مالکِ ناشناس ⇒ جواب می‌دهد (تا روباه ساکت نشود) ولی ثبت نمی‌شود."""
         monkeypatch.setattr(config, "REPLY_ONLY", True)
+        monkeypatch.setattr(config, "REPLY_ONLY_STRICT", False)
         self._allow()
         event = FakeEvent(
             "روباه چیکار میکنی؟", user_id=FRIEND_ID,
             replied=SimpleNamespace(id=9101),  # هیچ from_id و out ندارد
         )
+        assert self._offer(event) is True
+        assert event.sent
+        # مهم: پیامِ ناشناس به‌عنوان «مالِ روباه» ثبت نمی‌شود (آلودگیِ رجیستری)
+        assert threads.is_bot_message(GROUP, 9101) is False
+
+    def test_97b_strict_mode_blocks_unknown_sender(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        monkeypatch.setattr(config, "REPLY_ONLY_STRICT", True)
+        self._allow()
+        event = FakeEvent(
+            "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+            replied=SimpleNamespace(id=9102),
+        )
         assert self._offer(event) is False
         assert event.sent == []
-        # و در رجیستری هم به‌عنوان پیامِ روباه ثبت نمی‌شود
-        assert threads.is_bot_message(GROUP, 9101) is False
 
     def test_98_reply_to_another_members_message_is_never_answered(self, monkeypatch):
         monkeypatch.setattr(config, "REPLY_ONLY", True)
@@ -1770,3 +1782,98 @@ class TestReplyTargetIsTheBot:
         event = _Event()
         asyncio.run(formats.reply_card(event, "سلام 🦊"))
         assert threads.is_bot_message(GROUP, 12_900) is True
+
+
+# ---------------------------------------------------------------------------
+# کشفِ مالکِ پیامِ نقل‌شده وقتی کلاینت from_id نمی‌فرستد (بدون سکوتِ روباه)
+# ---------------------------------------------------------------------------
+class TestQuotedResolution:
+    def _allow(self):
+        _grant()
+
+    def _event(self, reply_id, quoted):
+        class _Event:
+            chat_id = GROUP
+            is_private = False
+            sender_id = FRIEND_ID
+            sender = SimpleNamespace(id=FRIEND_ID, username=None, first_name="کاربر")
+            chat = SimpleNamespace(id=GROUP, title="گروه تست")
+            message = SimpleNamespace(id=9, message="کجایی", caption=None,
+                                      sender_id=FRIEND_ID, fwd_from=None)
+            reply_to = SimpleNamespace(reply_to_msg_id=reply_id)
+            reply_to_msg_id = reply_id
+
+            def __init__(self):
+                self.sent = []
+                self.lookups = 0
+
+            async def reply(self, text, **kwargs):
+                self.sent.append(text)
+                return SimpleNamespace(id=7000 + len(self.sent))
+
+            async def get_reply_message(self):
+                self.lookups += 1
+                return quoted
+
+        return _Event()
+
+    def test_104_quoted_message_of_the_bot_is_recognised_by_lookup(self, monkeypatch):
+        import asyncio
+
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        monkeypatch.setattr(config, "REPLY_ONLY_STRICT", True)
+        monkeypatch.setattr(config, "RESOLVE_QUOTED", True)
+        self._allow()
+        bot = FakeBot()
+        bot.bot_account_id = 777
+        event = self._event(11_001, SimpleNamespace(id=11_001, sender_id=777))
+        claimed = asyncio.run(integration.offer_incoming(
+            bot, event, GROUP, FRIEND_ID, event.sender, "کجایی", "کجایی",
+            schedule_reply=scheduled,
+        ))
+        assert claimed is True and event.sent, "ریپلای روی پیامِ خودِ روباه باید جواب بگیرد"
+        assert event.lookups == 1
+
+    def test_105_quoted_message_of_another_member_is_rejected_by_lookup(self, monkeypatch):
+        import asyncio
+
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        monkeypatch.setattr(config, "REPLY_ONLY_STRICT", True)
+        monkeypatch.setattr(config, "RESOLVE_QUOTED", True)
+        self._allow()
+        bot = FakeBot()
+        bot.bot_account_id = 777
+        event = self._event(11_002, SimpleNamespace(id=11_002, sender_id=1234))
+        claimed = asyncio.run(integration.offer_incoming(
+            bot, event, GROUP, FRIEND_ID, event.sender, "کجایی", "کجایی",
+            schedule_reply=scheduled,
+        ))
+        assert claimed is False and event.sent == []
+        # کشِ منفی: بارِ دوم دیگر lookup نمی‌کند
+        assert threads.is_known_not_ours(GROUP, 11_002) is True
+        event2 = self._event(11_002, SimpleNamespace(id=11_002, sender_id=1234))
+        asyncio.run(integration.offer_incoming(
+            bot, event2, GROUP, FRIEND_ID, event2.sender, "کجایی", "کجایی",
+            schedule_reply=scheduled,
+        ))
+        assert event2.lookups == 0
+
+    def test_106_where_are_you_with_a_nickname_is_answered(self):
+        engine = self._engine() if hasattr(self, "_engine") else engine_module.get_engine()
+        _grant()
+        stamp = 99_000.0
+        for text in ("کجای روباه", "کجایی عزیزم", "کجای عزیزم", "کجایی حسین"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "ASK_WHERE_ARE_YOU", (text, decision.intent)
+
+    def test_107_calling_the_fox_by_name_gets_an_answer(self):
+        _grant()
+        engine = engine_module.get_engine()
+        stamp = 99_500.0
+        for text in ("جانم", "جایم", "جونم"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "CALL_NAME", (text, decision.intent)

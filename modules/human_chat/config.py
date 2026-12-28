@@ -102,11 +102,17 @@ IMPROVEMENT_MEMORY = _env_int("FOX_CHAT_IMPROVEMENT_MEMORY", 300)
 #   FOX_CHAT_REPLY_ONLY=0        → رفتار قبلی (پاسخ به هر پیام مجاز)
 #   FOX_CHAT_REPLY_ONLY_STRICT=1 → اگر فرستندهٔ پیامِ نقل‌شده معلوم نبود
 #                                  (نه در رجیستری، نه از from_id، نه out)،
-#                                  پاسخ **نمی‌دهد** — پیش‌فرض. با ۰ می‌توان
-#                                  حالتِ «نامعلوم = مجاز» را برگرداند.
+#                                  پاسخ نمی‌دهد. پیش‌فرض ۰ است تا روباه ساکت
+#                                  نشود؛ ولی اگر معلوم شود پیام مالِ کاربرِ
+#                                  دیگری است همیشه رد می‌شود.
+#   FOX_CHAT_RESOLVE_QUOTED=1    → برای حالتِ نامعلوم، یک‌بار پیامِ نقل‌شده
+#                                  با timeoutِ کوتاه خوانده می‌شود (کش می‌شود).
 # ---------------------------------------------------------------------------
 REPLY_ONLY = _env_bool("FOX_CHAT_REPLY_ONLY", True)
-REPLY_ONLY_STRICT = _env_bool("FOX_CHAT_REPLY_ONLY_STRICT", True)
+#: برای پیامِ نقل‌شدهٔ ناشناس، یک lookupِ کوتاه (نه در مسیرِ داغ، فقط همان‌بار)
+RESOLVE_QUOTED = _env_bool("FOX_CHAT_RESOLVE_QUOTED", True)
+RESOLVE_QUOTED_TIMEOUT = 1.2
+REPLY_ONLY_STRICT = _env_bool("FOX_CHAT_REPLY_ONLY_STRICT", False)
 
 # پاسخِ دوستانهٔ کوتاه برای گفته‌های محاوره‌ای که نیت مشخصی ندارند
 # (رفعِ «بعضی سوالات رو جواب نمی‌ده»)، با احترامِ کامل به ضدتکرار.

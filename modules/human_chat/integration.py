@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import asyncio as _asyncio
+
 import logging
 import re
 import time
@@ -361,6 +363,54 @@ async def _send(event, bot, text: str) -> None:
         await formats.reply_card(event, text)
     except Exception as error:  # noqa: BLE001
         _log(bot, f"FOX HUMAN CHAT SEND FAILED error={error!r}", error=True)
+
+
+async def offer_incoming(bot, event, chat_id, user_id, sender, clean_text,
+                         raw_text, **kwargs) -> bool:
+    """لایهٔ async روی ``offer_conversation``.
+
+    فقط یک کارِ اضافه دارد: اگر ریپلای روی پیامی باشد که **مالکش معلوم نیست**
+    (بعضی کلاینت‌ها ``from_id`` را نمی‌فرستند)، همان یک‌بار پیامِ نقل‌شده با
+    timeoutِ کوتاه خوانده می‌شود تا معلوم شود مالِ خودِ روباه است یا کاربرِ
+    دیگر. نتیجه در حافظه کش می‌شود؛ پس برای هر پیام حداکثر یک lookup.
+    """
+    try:
+        if (config.REPLY_ONLY and config.RESOLVE_QUOTED
+                and config.feature_available() and access.engine_enabled(chat_id)
+                and not is_private_event(event, kwargs.get("is_private"))
+                and user_id is not None and access.is_allowed(chat_id, user_id)):
+            state = threads.verdict(event, chat_id, bot=bot)
+            if state is None:
+                await _resolve_quoted(bot, event, chat_id)
+    except Exception as error:  # noqa: BLE001 - هرگز مسیرِ پیام را نمی‌شکند
+        _log(bot, f"FOX HUMAN CHAT RESOLVE FAILED error={error!r}", error=True)
+    return offer_conversation(
+        bot, event, chat_id, user_id, sender, clean_text, raw_text, **kwargs
+    )
+
+
+async def _resolve_quoted(bot, event, chat_id) -> None:
+    """کشفِ مالکِ پیامِ نقل‌شده، فقط برای حالتِ ناشناس و فقط یک‌بار."""
+    reply_id = threads.replied_to_id(event)
+    if reply_id is None:
+        return
+    getter = getattr(event, "get_reply_message", None)
+    if not callable(getter):
+        return
+    quoted = None
+    try:
+        quoted = await _asyncio.wait_for(getter(), config.RESOLVE_QUOTED_TIMEOUT)
+    except Exception:  # noqa: BLE001 - timeout/خطای شبکه: مثلِ قبل رفتار کن
+        quoted = None
+    own = threads.bot_id(bot, event)
+    sender = threads.sender_id_of(quoted) if quoted is not None else None
+    if sender is not None and own is not None and sender == own:
+        threads.register_bot_message(chat_id, reply_id)
+        _log(bot, f"FOX HUMAN CHAT QUOTE RESOLVED chat_id={chat_id} msg={reply_id} ours=1")
+        return
+    if sender is not None:
+        threads.mark_not_ours(chat_id, reply_id)
+        _log(bot, f"FOX HUMAN CHAT QUOTE RESOLVED chat_id={chat_id} msg={reply_id} ours=0")
 
 
 async def handle_control(bot, event, chat_id, text, *, sender=None,

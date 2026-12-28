@@ -26,6 +26,8 @@ _TTL_SECONDS = 30 * 60
 _MAX_ENTRIES = 4000
 
 _store: "OrderedDict[tuple, float]" = OrderedDict()
+#: پیام‌هایی که مطمئنیم مالِ روباه **نیستند** (تا دوباره بررسی نشوند)
+_not_ours: "OrderedDict[tuple, float]" = OrderedDict()
 
 
 def _chat_key(chat_id):
@@ -69,6 +71,61 @@ def is_bot_message(chat_id, message_id, *, now=None) -> bool:
         _store.pop(key, None)
         return False
     return True
+
+
+def mark_not_ours(chat_id, message_id, *, now=None) -> None:
+    """ثبتِ اینکه این پیام مالِ ما نیست (کشِ منفی، فقط حافظه)."""
+    number = _int(message_id)
+    if number is None or chat_id is None:
+        return
+    stamp = time.monotonic() if now is None else now
+    _not_ours[(_chat_key(chat_id), number)] = stamp
+    _prune(stamp)
+
+
+def is_known_not_ours(chat_id, message_id, *, now=None) -> bool:
+    number = _int(message_id)
+    if number is None or chat_id is None:
+        return False
+    key = (_chat_key(chat_id), number)
+    stamp = _not_ours.get(key)
+    if stamp is None:
+        return False
+    now = time.monotonic() if now is None else now
+    if now - stamp > _TTL_SECONDS:
+        _not_ours.pop(key, None)
+        return False
+    return True
+
+
+def verdict(event, chat_id=None, *, bot=None):
+    """نظرِ قطعی دربارهٔ پیامِ نقل‌شده: ``True`` / ``False`` / ``None``.
+
+    ``None`` یعنی «نمی‌دانیم مالِ کیست» — در این حالت لایهٔ بالاتر می‌تواند با
+    یک lookupِ کوتاه (فقط یک‌بار برای هر پیام) حقیقت را کشف کند.
+    """
+    if chat_id is None:
+        chat_id = getattr(event, "chat_id", None)
+    reply_id = replied_to_id(event)
+    if reply_id is None:
+        return False
+    if is_known_not_ours(chat_id, reply_id):
+        return False
+    sender = replied_sender_id(event)
+    own = bot_id(bot, event)
+    if sender is not None and own is not None:
+        if sender == own:
+            register_bot_message(chat_id, reply_id)
+            return True
+        mark_not_ours(chat_id, reply_id)
+        return False
+    if is_bot_message(chat_id, reply_id):
+        return True
+    quoted = replied_message(event)
+    if quoted is not None and bool(getattr(quoted, "out", False)):
+        register_bot_message(chat_id, reply_id)
+        return True
+    return None
 
 
 def replied_to_id(event):
@@ -171,6 +228,11 @@ def _sender_of(obj):
     return None
 
 
+def sender_id_of(message):
+    """شناسهٔ فرستندهٔ یک پیام (عمومی، برای لایهٔ کشفِ نقل‌قول)."""
+    return _sender_of(message)
+
+
 def replied_message(event):
     """پیامِ نقل‌شده اگر کلاینت آن را همراهِ آپدیت فرستاده باشد (بدون RPC)."""
     for attr in ("reply_to_message", "reply_message"):
@@ -188,42 +250,25 @@ def replied_message(event):
 def is_reply_to_bot(event, chat_id=None, *, bot=None, strict=None) -> bool:
     """آیا این پیام ریپلای روی یکی از پیام‌های **خودِ روباه** است؟
 
-    خروجی ``False`` یعنی یا ریپلای نیست، یا روی پیامِ کاربرِ دیگری است، یا
-    نمی‌دانیم مالِ کیست — در هر سه حالت روباه جواب نمی‌دهد.
+    * رجیستریِ پیام‌های ارسالیِ خودمان و شناسهٔ خودِ ربات قطعی‌اند.
+    * اگر فرستندهٔ پیامِ نقل‌شده معلوم باشد و کاربرِ دیگری باشد ⇒ ``False``.
+    * اگر هیچ‌چیز معلوم نباشد و لایهٔ بالاتر هم نتواند کشف کند، پیش‌فرض
+      «مجاز» است تا روباه بی‌دلیل ساکت نشود (``FOX_CHAT_REPLY_ONLY_STRICT=1``
+      این حالت را می‌بندد؛ شناسه‌ها آلوده نمی‌شوند).
     """
     if chat_id is None:
         chat_id = getattr(event, "chat_id", None)
-    reply_id = replied_to_id(event)
-    if reply_id is None:
-        return False
-    # ۱) رجیستریِ پیام‌های ارسالیِ خودمان (قطعی، بدون RPC)
-    if is_bot_message(chat_id, reply_id):
-        return True
-    # ۲) فرستندهٔ پیامِ نقل‌شده را با شناسهٔ خودمان بسنج
-    sender = replied_sender_id(event)
-    own = bot_id(bot, event)
-    if sender is not None and own is not None:
-        if sender == own:
-            register_bot_message(chat_id, reply_id)
-            return True
-        return False  # قطعاً مالِ کسِ دیگری است → هرگز جواب نده
-    # ۳) پرچمِ «ارسالِ خودم» روی پیامِ نقل‌شده
-    quoted = replied_message(event)
-    if quoted is not None and bool(getattr(quoted, "out", False)):
-        register_bot_message(chat_id, reply_id)
-        return True
     if strict is None:
         try:
             from . import config
 
             strict = config.REPLY_ONLY_STRICT
         except Exception:  # pragma: no cover
-            strict = True
-    if strict:
-        return False
-    # فقط اگر مالک صریحاً خواسته باشد: حالتِ «نامعلوم = مجاز»
-    register_bot_message(chat_id, reply_id)
-    return True
+            strict = False
+    state = verdict(event, chat_id, bot=bot)
+    if state is not None:
+        return state
+    return not strict
 
 
 def _prune(now=None):
@@ -240,4 +285,7 @@ def stats() -> dict:
 
 
 def reset_for_tests() -> None:
+    global _own_id
     _store.clear()
+    _not_ours.clear()
+    _own_id = None

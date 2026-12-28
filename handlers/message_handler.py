@@ -7827,7 +7827,7 @@ async def handle_new_message(bot, event):
             try:
                 from modules.human_chat import integration as _fox_human_chat
 
-                _fox_chat_claimed = _fox_human_chat.offer_conversation(
+                _fox_chat_claimed = await _fox_human_chat.offer_incoming(
                     bot, event, chat_id, user_id, sender, clean_text, message_text,
                     is_game_active=is_game_answer_active(chat_id, user_id),
                     schedule_reply=_schedule_reply,
