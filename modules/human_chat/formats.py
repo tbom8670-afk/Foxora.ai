@@ -102,18 +102,46 @@ def bold_entities(text: str):
         return None
 
 
+def _remember_sent(event, sent) -> None:
+    """ثبتِ شناسهٔ پیامِ ارسالیِ روباه تا «فقط ریپلای روی روباه» دقیق بماند.
+
+    بهترین تلاش: هیچ خطایی مسیرِ ارسال را نمی‌شکند و I/O هم ندارد.
+    """
+    try:
+        from . import threads
+
+        message_id = None
+        for attr in ("id", "message_id"):
+            value = getattr(sent, attr, None)
+            if value is not None:
+                message_id = value
+                break
+        if message_id is None:
+            return
+        chat_id = getattr(event, "chat_id", None)
+        if chat_id is None:
+            chat_id = getattr(getattr(sent, "chat", None), "id", None)
+        threads.register_bot_message(chat_id, message_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def reply_card(event, text: str):
     """پاسخ با کارتِ قالب‌شده (Bold + نقل‌قولِ هر بلوک)."""
     entities = card_entities(text)
+    sent = None
     try:
         if entities:
-            return await event.reply(text, formatting_entities=entities)
+            sent = await event.reply(text, formatting_entities=entities)
     except TypeError:
         # نسخه‌ای که formatting_entities را نمی‌شناسد
         pass
     except Exception as error:  # noqa: BLE001
         _LOG.warning("fox human chat card send failed: %r", error)
-    return await event.reply(text)
+    if sent is None:
+        sent = await event.reply(text)
+    _remember_sent(event, sent)
+    return sent
 
 
 async def reply_bold(event, text: str):

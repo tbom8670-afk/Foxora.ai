@@ -7,10 +7,12 @@
 
 1. ``reply_to.from_id`` اگر کلاینت آن را پر کرده باشد (ارزان و قطعی).
 2. رجیستریِ همین ماژول: شناسهٔ پیام‌هایی که روباه فرستاده است.
-3. اگر فرستندهٔ پیامِ نقل‌شده نامعلوم باشد (بعضی نسخه‌های کلاینت
-   ``from_id`` را پر نمی‌کنند) به‌صورت «باز» پذیرفته می‌شود تا ربات
-   بی‌دلیل ساکت نشود؛ با ``FOX_CHAT_REPLY_ONLY_STRICT=1`` این حالت هم رد
-   می‌شود.
+3. ``out`` روی پیامِ نقل‌شده (برخی کلاینت‌ها پرچمِ «ارسالِ خودم» را می‌دهند).
+
+اگر هیچ‌کدام از این لایه‌ها قطعی نبود — یعنی نمی‌دانیم پیامِ نقل‌شده مالِ
+چه کسی است — **پاسخ داده نمی‌شود** (پیش‌فرض). قاعدهٔ محصول: ریپلای روی پیامِ
+کاربرِ دیگر هرگز جواب نمی‌گیرد؛ فقط ریپلای روی پیامِ خودِ روباه. برای سازگاری
+می‌توان با ``FOX_CHAT_REPLY_ONLY_STRICT=0`` حالتِ «نامعلوم = مجاز» را برگرداند.
 
 همه‌چیز در حافظه است (``OrderedDict`` محدود با TTL) و در حلقهٔ asyncio بدون
 ``await`` اجرا می‌شود؛ پس نه I/O دارد و نه قفل لازم است.
@@ -91,10 +93,75 @@ def replied_sender_id(event):
     header = getattr(getattr(event, "message", None), "reply_to", None)
     if header is None:
         header = getattr(event, "reply_to", None)
-    if header is None:
+    number = _sender_of(header)
+    if number is not None:
+        return number
+    return _sender_of(replied_message(event))
+
+
+#: شناسهٔ خودِ ربات پس از یک‌بار تشخیص، کش می‌شود (بدون RPC).
+_own_id = None
+
+
+def set_bot_id(value):
+    """ثبتِ شناسهٔ ربات از هر جای برنامه (اختیاری، برای دقتِ بیشتر)."""
+    global _own_id
+    number = _int(value)
+    if number is not None:
+        _own_id = number
+    return _own_id
+
+
+def _id_from(source, *attrs):
+    for attr in attrs:
+        number = _int(getattr(source, attr, None))
+        if number is not None:
+            return number
+    return None
+
+
+def bot_id(bot=None, event=None):
+    """شناسهٔ عددیِ خودِ ربات از منابعِ موجود (بدون درخواستِ شبکه).
+
+    ترتیب: کشِ ماژول → صفاتِ مستقیمِ کلاینت → ``bot.me`` →
+    ``client._self_id`` (در splusthon) → ``event.client``.
+    """
+    global _own_id
+    if _own_id is not None:
+        return _own_id
+    client = getattr(bot, "client", None) if bot is not None else None
+    for source in (bot, client,
+                   getattr(event, "client", None),
+                   getattr(event, "bot", None)):
+        if source is None:
+            continue
+        number = _id_from(source, "bot_account_id", "me_id", "uid",
+                          "_self_id", "_bot_id", "self_id")
+        if number is None:
+            me = getattr(source, "me", None)
+            if me is not None:
+                number = _id_from(me, "id", "user_id")
+        if number is not None:
+            _own_id = number
+            return number
+    me = getattr(bot, "me", None)
+    if me is not None:
+        number = _id_from(me, "id", "user_id")
+        if number is not None:
+            _own_id = number
+            return number
+    return None
+
+
+def _sender_of(obj):
+    """شناسهٔ فرستنده از هر شکلِ شیءای که کلاینت می‌دهد."""
+    if obj is None:
         return None
-    for attr in ("from_id", "sender_id", "user_id"):
-        value = getattr(header, attr, None)
+    number = _int(obj)
+    if number is not None:
+        return number
+    for attr in ("from_id", "sender_id", "user_id", "id"):
+        value = getattr(obj, attr, None)
         if value is None:
             continue
         inner = getattr(value, "user_id", getattr(value, "id", value))
@@ -104,48 +171,57 @@ def replied_sender_id(event):
     return None
 
 
-def bot_id(bot=None, event=None):
-    """شناسهٔ عددیِ خودِ ربات از منابعِ موجود (بدون درخواستِ شبکه)."""
-    for source, attr in ((bot, "bot_account_id"), (bot, "me_id"),
-                         (getattr(bot, "client", None), "_self_id")):
-        number = _int(getattr(source, attr, None))
-        if number is not None:
-            return number
-    me = getattr(bot, "me", None)
-    for attr in ("id", "user_id"):
-        number = _int(getattr(me, attr, None))
-        if number is not None:
-            return number
+def replied_message(event):
+    """پیامِ نقل‌شده اگر کلاینت آن را همراهِ آپدیت فرستاده باشد (بدون RPC)."""
+    for attr in ("reply_to_message", "reply_message"):
+        value = getattr(event, attr, None)
+        if value is not None:
+            return value
+    message = getattr(event, "message", None)
+    for attr in ("reply_to_message", "reply_message"):
+        value = getattr(message, attr, None)
+        if value is not None:
+            return value
     return None
 
 
 def is_reply_to_bot(event, chat_id=None, *, bot=None, strict=None) -> bool:
-    """آیا این پیام ریپلای روی یکی از پیام‌های روباه است؟"""
+    """آیا این پیام ریپلای روی یکی از پیام‌های **خودِ روباه** است؟
+
+    خروجی ``False`` یعنی یا ریپلای نیست، یا روی پیامِ کاربرِ دیگری است، یا
+    نمی‌دانیم مالِ کیست — در هر سه حالت روباه جواب نمی‌دهد.
+    """
     if chat_id is None:
         chat_id = getattr(event, "chat_id", None)
     reply_id = replied_to_id(event)
     if reply_id is None:
         return False
+    # ۱) رجیستریِ پیام‌های ارسالیِ خودمان (قطعی، بدون RPC)
     if is_bot_message(chat_id, reply_id):
         return True
-    own = bot_id(bot, event)
+    # ۲) فرستندهٔ پیامِ نقل‌شده را با شناسهٔ خودمان بسنج
     sender = replied_sender_id(event)
+    own = bot_id(bot, event)
     if sender is not None and own is not None:
         if sender == own:
-            # از این به بعد رایگان شناخته می‌شود.
             register_bot_message(chat_id, reply_id)
             return True
-        return False
+        return False  # قطعاً مالِ کسِ دیگری است → هرگز جواب نده
+    # ۳) پرچمِ «ارسالِ خودم» روی پیامِ نقل‌شده
+    quoted = replied_message(event)
+    if quoted is not None and bool(getattr(quoted, "out", False)):
+        register_bot_message(chat_id, reply_id)
+        return True
     if strict is None:
         try:
             from . import config
 
             strict = config.REPLY_ONLY_STRICT
         except Exception:  # pragma: no cover
-            strict = False
+            strict = True
     if strict:
         return False
-    # فرستنده نامعلوم: کلاینت from_id را پر نکرده؛ به سود تجربهٔ کاربر باز می‌مانیم.
+    # فقط اگر مالک صریحاً خواسته باشد: حالتِ «نامعلوم = مجاز»
     register_bot_message(chat_id, reply_id)
     return True
 

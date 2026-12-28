@@ -34,7 +34,7 @@ class Session:
         "turns", "topics", "last_intent", "last_family", "last_question",
         "pending_clarify", "pending_reply", "responses", "asked_questions",
         "tone", "humor", "facts", "topic_switches", "answered",
-        "pending_until", "texts", "question_at",
+        "pending_until", "texts", "question_at", "reply_target",
     )
 
     def __init__(self, chat_id, user_id, *, now: float | None = None) -> None:
@@ -64,6 +64,8 @@ class Session:
         self.pending_until = 0.0
         # لحظهٔ پرسیدنِ آخرین سؤال (برای رفتارِ «منتظرِ جواب»)
         self.question_at = 0.0
+        #: شناسهٔ آخرین پیامِ روباه که کاربر رویش ریپلای زده (تشخیصی/آینده)
+        self.reply_target: int | None = None
 
     # -- چرخهٔ عمر ---------------------------------------------------------
     def touch(self, now: float) -> None:
@@ -138,6 +140,9 @@ class Session:
         """پرسشِ باز بسته شد (کاربر جواب داد یا روباه واکنش نشان داد)."""
         self.last_question = None
         self.question_at = 0.0
+        self.reply_target = None
+        #: شناسهٔ آخرین پیامِ روباه که کاربر رویش ریپلای زده (تشخیصی/آینده)
+        self.reply_target: int | None = None
 
     def clear_clarify(self) -> None:
         self.pending_clarify = ()

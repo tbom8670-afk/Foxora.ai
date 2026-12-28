@@ -1674,3 +1674,99 @@ class TestSchoolAndBoundaries:
             ]
             if decision
         )
+
+
+# ---------------------------------------------------------------------------
+# «فقط ریپلای روی پیامِ خودِ روباه» — ریپلای روی پیامِ دیگران هرگز جواب نمی‌گیرد
+# ---------------------------------------------------------------------------
+class TestReplyTargetIsTheBot:
+    def _allow(self):
+        _grant()
+
+    def _offer(self, event, bot=None):
+        return integration.offer_conversation(
+            bot or FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+
+    def test_97_unknown_sender_is_not_treated_as_the_bot(self, monkeypatch):
+        """اگر ندانیم پیامِ نقل‌شده مالِ کیست، جواب نمی‌دهیم (نه «به سود کاربر»)."""
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        event = FakeEvent(
+            "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+            replied=SimpleNamespace(id=9101),  # هیچ from_id و out ندارد
+        )
+        assert self._offer(event) is False
+        assert event.sent == []
+        # و در رجیستری هم به‌عنوان پیامِ روباه ثبت نمی‌شود
+        assert threads.is_bot_message(GROUP, 9101) is False
+
+    def test_98_reply_to_another_members_message_is_never_answered(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        bot = FakeBot()
+        bot.bot_account_id = 777
+        for sender in (4242, 55555, 909090):
+            event = FakeEvent(
+                "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+                replied=SimpleNamespace(id=9200 + sender % 100,
+                                        from_id=SimpleNamespace(user_id=sender)),
+            )
+            assert self._offer(event, bot) is False, sender
+            assert event.sent == [], sender
+
+    def test_99_registry_hit_needs_no_sender_info(self, monkeypatch):
+        """پیامِ خودِ ربات پس از ارسال ثبت می‌شود؛ ریپلای روی آن جواب می‌گیرد."""
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        assert threads.register_bot_message(GROUP, 9300) is True
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID,
+                          replied=SimpleNamespace(id=9300))  # فرستنده نامعلوم
+        assert self._offer(event) is True
+        assert event.sent
+
+    def test_100_out_flag_marks_our_own_message(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)
+        event.reply_to_message = SimpleNamespace(id=9400, out=True)
+        assert self._offer(event) is True
+
+    def test_101_own_id_resolution_from_client_or_event(self, monkeypatch):
+        threads.set_bot_id(None)
+        monkeypatch.setattr(threads, "_own_id", None)
+        bot = SimpleNamespace(client=SimpleNamespace(_self_id=31337))
+        assert threads.bot_id(bot) == 31337
+        monkeypatch.setattr(threads, "_own_id", None)
+        event = SimpleNamespace(client=SimpleNamespace(_self_id=40404))
+        assert threads.bot_id(None, event) == 40404
+
+    def test_102_engine_remembers_which_bot_message_was_replied_to(self, monkeypatch):
+        self._allow()
+        engine = engine_module.get_engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "چه خبر؟", now=97_000.0,
+                                   reply_to=12_345)
+        assert decision is not None
+        session = memory.session(GROUP, FRIEND_ID, now=97_000.0)
+        assert session.reply_target == 12_345
+
+    def test_103_sending_a_card_registers_the_message_as_ours(self):
+        """هر ارسالِ کارت، شناسهٔ پیام را ثبت می‌کند تا ریپلای بعدی شناخته شود."""
+        import asyncio
+
+        from modules.human_chat import formats
+
+        class _Event:
+            chat_id = GROUP
+
+            def __init__(self):
+                self.sent = []
+
+            async def reply(self, text, **kwargs):
+                self.sent.append((text, kwargs))
+                return SimpleNamespace(id=12_900)
+
+        event = _Event()
+        asyncio.run(formats.reply_card(event, "سلام 🦊"))
+        assert threads.is_bot_message(GROUP, 12_900) is True

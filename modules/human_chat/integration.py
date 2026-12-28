@@ -532,15 +532,18 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
         if not text or _looks_like_link(text) or _is_forwarded(event):
             return False
 
-        decision = engine_module.get_engine().consider(chat_id, user_id, text)
+        reply_target = threads.replied_to_id(event)
+        decision = engine_module.get_engine().consider(
+            chat_id, user_id, text, reply_to=reply_target
+        )
         if decision is None or not decision.text:
             return False
 
         _log(
             bot,
             f"FOX HUMAN CHAT REPLY chat_id={chat_id} user_id={user_id} "
-            f"kind={decision.kind} intent={decision.intent} "
-            f"score={decision.score:.3f}",
+            f"reply_to={reply_target} kind={decision.kind} "
+            f"intent={decision.intent} score={decision.score:.3f}",
         )
         if callable(schedule_reply):
             schedule_reply(bot, event, decision.text)

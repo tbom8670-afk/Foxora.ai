@@ -127,6 +127,14 @@ def _session_asked_for_name(session) -> bool:
     return "اسم" in question
 
 
+def _int_or_none(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
 #: نیت‌های درس/امتحان — پاسخِ دانشیِ خشک روی این‌ها نمی‌آید
 _STUDY_INTENTS = frozenset({
     "EXAM_DONE", "EXAM_TOMORROW", "EXAM_RESULT", "STUDYING", "STUDY_ASK",
@@ -347,7 +355,8 @@ class FoxHumanChat:
         return access.is_allowed(chat_id, user_id)
 
     # -- پردازش -----------------------------------------------------------
-    def consider(self, chat_id, user_id, text, *, now: float | None = None):
+    def consider(self, chat_id, user_id, text, *, now: float | None = None,
+                 reply_to=None):
         """تصمیم برای یک پیام. ``None`` = هیچ پاسخی نده."""
         stamp = time.monotonic() if now is None else now
         self._ensure_rules()
@@ -372,6 +381,10 @@ class FoxHumanChat:
             return None
 
         session = memory.session(chat_id, user_id, now=stamp)
+        # روباه می‌داند کاربر روی کدام پیامِ خودش ریپلای زده است
+        target = _int_or_none(reply_to)
+        if target is not None:
+            session.reply_target = target
         self.stats["processed"] += 1
 
         # کنترل هم‌زمانی هر نشست (یک پاسخ در پرواز)
