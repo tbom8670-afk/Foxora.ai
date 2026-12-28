@@ -379,15 +379,19 @@ async def handle_control(bot, event, chat_id, text, *, sender=None,
         return True
 
     if actor_id is None or not access.is_owner_actor(chat_id, actor_id):
-        # کاربر عادی: نه وضعیت عوض می‌شود و نه پاسخی می‌گیرد (ضد شلوغی گروه).
-        # پیام مصرف *نمی‌شود* تا مسیر moderation (فیلتر/اسپم/مجازات) برای او
-        # دقیقاً مثل قبل اجرا شود؛ هیچ راه فراری از فیلترها ساخته نمی‌شود.
+        # کاربر عادی یا ادمین: وضعیت عوض نمی‌شود، ولی *جواب* می‌گیرد که این
+        # دستور مخصوصِ مالکِ ثبت‌شده است (به‌جای سکوتِ گیج‌کننده).
         _log(
             bot,
             f"FOX HUMAN CHAT CONTROL rejected reason=not_owner chat_id={chat_id} "
             f"user_id={actor_id} kind={kind}",
         )
-        return False
+        if config.NOTIFY_NON_OWNER:
+            await _send(event, bot, texts.NOT_OWNER)
+        # روشن/خاموش کردنِ موتور مالکِ همین گروه است و هیچ دستورِ دیگری با آن
+        # هم‌نام نیست؛ پس پیام مصرف می‌شود تا دو پاسخِ متفاوت نیاید.
+        # «fox» و «لغو fox» مصرف نمی‌شوند تا مسیر عادی/مدیریت دست‌نخورده بماند.
+        return kind in {"on", "off"}
 
     moment = _now()
     group_title = _group_title(event, chat_id)

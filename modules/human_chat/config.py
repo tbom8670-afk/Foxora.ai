@@ -116,3 +116,7 @@ MAX_TEXT_MEMORY = _env_int("FOX_CHAT_TEXT_MEMORY", 10)
 
 # صف پس‌زمینه: نوشتن روی دیسک هرگز در مسیر پیام انجام نمی‌شود.
 QUEUE_CAPACITY = _env_int("FOX_CHAT_QUEUE_CAPACITY", 512)
+
+#: وقتی کاربرِ عادی/ادمین (نه مالک ثبت‌شده) دستورِ هوش روباه را بزند، همان‌جا
+#: بگوید «این دستور مخصوص مالک ثبت شده است» (به‌جای سکوت).
+NOTIFY_NON_OWNER = _env_bool("FOX_CHAT_NOTIFY_NON_OWNER", True)

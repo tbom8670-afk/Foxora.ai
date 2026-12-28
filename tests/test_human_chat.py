@@ -219,11 +219,23 @@ class TestOwnerControl:
         bot = FakeBot()
         for text in ("هوش روباه روشن", "هوش روباه خاموش", "fox", "لغو fox"):
             event = FakeEvent(text, user_id=STRANGER_ID, replied=FakeMessage(7, "hi", FRIEND_ID))
-            # پیام مصرف نمی‌شود: مسیر عادی/مدیریت برای کاربر عادی دست‌نخورده است
-            assert control(bot, event) is False
-            assert event.sent == [], "کاربر عادی نباید هیچ پاسخی بگیرد"
-        assert access.engine_enabled(GROUP) is False
-        assert access.is_allowed(GROUP, FRIEND_ID) is False
+            control(bot, event)
+            # هیچ تغییری در وضعیت رخ نمی‌دهد
+            assert access.engine_enabled(GROUP) is False
+            assert access.is_allowed(GROUP, FRIEND_ID) is False
+            # ولی کاربر عادی پیامِ «مخصوص مالک» را می‌گیرد (نه سکوت)
+            assert event.sent, f"{text}: کاربر عادی باید پاسخ بگیرد"
+            assert texts.NOT_OWNER in event.sent[0][0]
+
+    def test_03b_stranger_toggle_is_consumed_but_fox_words_are_not(self):
+        bot = FakeBot()
+        for text, consumed in (("هوش روباه روشن", True),
+                               ("هوش روباه خاموش", True),
+                               ("fox", False),
+                               ("لغو fox", False)):
+            event = FakeEvent(text, user_id=STRANGER_ID,
+                              replied=FakeMessage(7, "hi", FRIEND_ID))
+            assert control(bot, event) is consumed, text
 
     def test_unrelated_text_is_not_consumed(self):
         bot = FakeBot()
@@ -1453,9 +1465,19 @@ class TestFollowThrough:
         return engine_module.get_engine()
 
     def _ask_then_answer(self, question, answer, *, start):
+        """تا وقتی روباه واقعاً یک پرسش باز نکند، سؤال تکرار می‌شود.
+
+        پرسیدنِ ادامه‌دهنده احتمالی است، پس تست باید قطعی باشد.
+        """
         engine = self._engine()
-        engine.consider(GROUP, FRIEND_ID, question, now=start)
-        return engine.consider(GROUP, FRIEND_ID, answer, now=start + 12)
+        stamp = start
+        for _attempt in range(8):
+            engine.consider(GROUP, FRIEND_ID, question, now=stamp)
+            session = memory.session(GROUP, FRIEND_ID, now=stamp)
+            if followthrough.open_question(session, stamp + 1):
+                break
+            stamp += 12
+        return engine.consider(GROUP, FRIEND_ID, answer, now=stamp + 12)
 
     def test_78_dodgy_answer_gets_a_real_reply(self):
         decision = self._ask_then_answer("تو اهل کجایی؟", "هیچ سرکارم", start=60_000.0)
@@ -1485,13 +1507,18 @@ class TestFollowThrough:
 
     def test_82_open_question_is_closed_after_the_reply(self):
         engine = self._engine()
-        engine.consider(GROUP, FRIEND_ID, "تو اهل کجایی؟", now=64_000.0)
-        session = memory.session(GROUP, FRIEND_ID, now=64_000.0)
-        assert followthrough.open_question(session, 64_001.0)
-        decision = engine.consider(GROUP, FRIEND_ID, "هیچی", now=64_012.0)
+        stamp = 64_000.0
+        for _attempt in range(8):
+            engine.consider(GROUP, FRIEND_ID, "تو اهل کجایی؟", now=stamp)
+            session = memory.session(GROUP, FRIEND_ID, now=stamp)
+            if followthrough.open_question(session, stamp + 1):
+                break
+            stamp += 12
+        assert followthrough.open_question(session, stamp + 1)
+        decision = engine.consider(GROUP, FRIEND_ID, "هیچی", now=stamp + 12)
         assert decision is not None
-        session = memory.session(GROUP, FRIEND_ID, now=64_012.0)
-        assert followthrough.open_question(session, 64_013.0) is None, \
+        session = memory.session(GROUP, FRIEND_ID, now=stamp + 12)
+        assert followthrough.open_question(session, stamp + 13) is None, \
             "بعد از واکنش، پرسش باید بسته شود تا روباه دوباره نپرسد"
 
     def test_83_real_city_answer_still_stores_the_fact(self):
@@ -1522,3 +1549,61 @@ class TestShortReplies:
             decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
             assert decision is not None, text
             assert decision.kind == "answer", (text, decision.kind)
+
+
+# ---------------------------------------------------------------------------
+# شوخی‌های دوستانه: بوس، زن خواستن، خواستگاری، «کجایی»
+# ---------------------------------------------------------------------------
+class TestFlirtyFriendly:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_86_kiss_tease_gets_a_funny_friendly_reply(self):
+        engine = self._engine()
+        stamp = 80_000.0
+        for text in ("لباتو بخورم", "بوس بده", "ماچم کن"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.kind == "answer", (text, decision.kind)
+            assert decision.intent in {"FLIRT_KISS", "HUG_REQUEST"}, (text, decision.intent)
+
+    def test_87_asking_for_a_wife_is_answered_playfully(self):
+        engine = self._engine()
+        stamp = 81_000.0
+        for text in ("زن میخام", "یه زن میخوام", "همسر میخوام"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "WANT_WIFE", (text, decision.intent)
+
+    def test_88_proposal_is_a_friendly_no_not_a_robot_answer(self):
+        engine = self._engine()
+        stamp = 82_000.0
+        for text in ("زنم میشی", "عشقم میشی", "با من ازدواج میکنی"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "PROPOSE", (text, decision.intent)
+            # پاسخِ گرم و دوستانه، نه «نفهمیدم» و نه خطِ هوش مصنوعی
+            assert "نگرفتم" not in decision.text
+            assert "هوش روباه دوستانه" not in decision.text
+
+    def test_89_where_are_you_is_answered(self):
+        engine = self._engine()
+        stamp = 83_000.0
+        for text in ("کجایی", "کجایی تو", "تو کجایی"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "ASK_WHERE_ARE_YOU", (text, decision.intent)
+
+    def test_90_flirty_intents_never_trigger_insult_pools(self):
+        for intent in intents.INTENTS:
+            if intent.name not in {"FLIRT_KISS", "WANT_WIFE", "PROPOSE",
+                                   "ASK_WHERE_ARE_YOU"}:
+                continue
+            assert intent.responses
+            for line in intent.responses:
+                assert "فحش" not in line and "بی‌ادب" not in line

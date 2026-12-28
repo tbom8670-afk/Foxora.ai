@@ -99,7 +99,8 @@ _STRICT_INTENTS = frozenset({
     "INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT", "SHUT_UP",
     "ASK_CREATOR", "ASK_BOT_NAME", "ASK_BOT_AGE", "RL_REQUEST", "NOTHING",
     "CONTINUE_ASK", "SLANG_COOL", "PRAISE_USER", "TELL_NEWS", "ENCOURAGE_ME",
-    "DAY_DONE", "UNSURE",
+    "DAY_DONE", "UNSURE", "FLIRT_KISS", "WANT_WIFE", "PROPOSE",
+    "ASK_WHERE_ARE_YOU",
 })
 
 
@@ -432,6 +433,11 @@ class FoxHumanChat:
                      or intent_name in {"NOTHING", "CONTINUE_ASK"})
                 and (intent_name not in _STRICT_INTENTS
                      or intent_name in {"NOTHING", "CONTINUE_ASK"})
+                # اگر نیتِ شناسایی‌شده‌ای دارد (مثلاً «بوس بده» = شیطنت)، همان
+                # جواب می‌دهد؛ مسیرِ «پاسخ به سؤال» فقط برای حرفِ بی‌نیت است.
+                and (intent_name in {"NOTHING", "CONTINUE_ASK"}
+                     or not result.candidates
+                     or result.candidates[0].score < config.DOMINANT_THRESHOLD)
                 and not _is_question_like(result, norm.match)
                 and len(norm.match.split()) <= 12):
             ft_text, ft_fp, _ft_question = followthrough.respond(
