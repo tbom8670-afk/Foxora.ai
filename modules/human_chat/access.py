@@ -56,20 +56,40 @@ def _access(data: dict) -> dict:
 
 
 def _trim_groups(data: dict) -> None:
+    """هرسِ گروه‌های قدیمی — **گروه‌های فعال و دارای مجوز هرگز حذف نمی‌شوند**.
+
+    باگِ قبلی: در رباتی که در بیش از ``MAX_STORED_GROUPS`` گروه است، هرس
+    قدیمی‌ترین‌ها را بی‌توجه به وضعیت حذف می‌کرد؛ نتیجه «هر بار روشنش می‌کنیم
+    باز کار نمی‌کند» بود چون گروهِ روشن بعد از مدتی از فایل می‌افتاد.
+    """
     from . import config
 
     groups = _groups(data)
     if len(groups) <= config.MAX_STORED_GROUPS:
         return
-    ordered = sorted(
-        groups.items(),
+    access = _access(data)
+
+    def _protected(group: str, entry) -> bool:
+        if isinstance(entry, dict) and entry.get("enabled"):
+            return True
+        bucket = access.get(group)
+        return bool(isinstance(bucket, dict) and any(
+            isinstance(record, dict) and record.get("active", True)
+            for record in bucket.values()
+        ))
+
+    trimmable = [
+        (group, entry) for group, entry in groups.items()
+        if not _protected(group, entry)
+    ]
+    trimmable.sort(
         key=lambda item: float(item[1].get("updated", 0) or 0)
-        if isinstance(item[1], dict)
-        else 0.0,
+        if isinstance(item[1], dict) else 0.0
     )
-    for group, _ in ordered[: len(groups) - config.MAX_STORED_GROUPS]:
+    excess = len(groups) - config.MAX_STORED_GROUPS
+    for group, _ in trimmable[:excess]:
         groups.pop(group, None)
-        _access(data).pop(group, None)
+        access.pop(group, None)
 
 
 # ---------------------------------------------------------------------------

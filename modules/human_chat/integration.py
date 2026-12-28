@@ -23,6 +23,12 @@ _LOG = logging.getLogger(__name__)
 
 GRANT_WORD = "fox"
 REVOKE_WORD = "لغو fox"
+STATUS_COMMANDS = (
+    "هوش روباه وضعیت",
+    "وضعیت هوش روباه",
+    "هوش روباه چرا کار نمیکنه",
+    "هوش روباه چرا کار نمی کند",
+)
 ON_COMMAND = "هوش روباه روشن"
 OFF_COMMAND = "هوش روباه خاموش"
 
@@ -62,6 +68,9 @@ def parse_command(text: str):
         return "on", None
     if key == _command_key(OFF_COMMAND):
         return "off", None
+    for probe in STATUS_COMMANDS:
+        if key == _command_key(probe):
+            return "status", None
     if key == GRANT_WORD:
         return "grant", None
     if key.startswith(GRANT_WORD + " "):
@@ -413,6 +422,60 @@ async def _resolve_quoted(bot, event, chat_id) -> None:
         _log(bot, f"FOX HUMAN CHAT QUOTE RESOLVED chat_id={chat_id} msg={reply_id} ours=0")
 
 
+def _status_text(bot, event, chat_id, actor_id) -> str:
+    """چک‌لیستِ کاملِ شرط‌های لازم برای اینکه روباه جواب بدهد."""
+    enabled = access.engine_enabled(chat_id)
+    feature = config.feature_available()
+    allowed = len(access.allowed_users(chat_id))
+    user_allowed = access.is_allowed(chat_id, actor_id) if actor_id else False
+    owner = access.owner_label(chat_id)
+    bot_identifier = threads.bot_id(bot, event)
+    storage_ok = _storage_ok()
+    note = _status_note(enabled, feature, allowed, user_allowed, storage_ok)
+    return texts.status_card(
+        group=_group_title(event, chat_id),
+        enabled=enabled,
+        feature=feature,
+        allowed=allowed,
+        user_allowed=user_allowed,
+        reply_only=config.REPLY_ONLY,
+        owner=owner,
+        bot_id=bot_identifier,
+        storage_ok=storage_ok,
+        note=note,
+    )
+
+
+def _status_note(enabled, feature, allowed, user_allowed, storage_ok) -> str:
+    """یک جملهٔ ساده: مهم‌ترین دلیلِ «کار نمی‌کند» چیست."""
+    if not feature:
+        return "کلید سراسری خاموش است؛ در تنظیمات FOX_HUMAN_CHAT=1 کنید"
+    if not storage_ok:
+        return "فایل وضعیت قابل نوشتن نیست؛ پوشهٔ داده را بررسی کنید"
+    if not enabled:
+        return "روشن نیست؛ بنویسید: هوش روباه روشن"
+    if allowed <= 0:
+        return "هیچ کاربری مجاز نیست؛ روی پیام کاربر ریپلای بزنید و بنویسید: fox"
+    if not user_allowed:
+        return "شما مجاز نیستید؛ مالک باید روی پیام‌تان ریپلای کند و بنویسد: fox"
+    return "همه‌چیز روشن است؛ فقط روی پیام روباه ریپلای بزنید"
+
+
+def _storage_ok() -> bool:
+    """آیا فایل وضعیت قابل نوشتن است؟ (بدون تغییرِ داده)"""
+    try:
+        from . import storage
+
+        path = storage.state_store.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        probe = path.parent / ".write_probe"
+        probe.write_text("1", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
 async def handle_control(bot, event, chat_id, text, *, sender=None,
                          is_private=None) -> bool:
     """پردازش دستورهای مالک. خروجی ``True`` یعنی پیام مصرف شد."""
@@ -447,11 +510,20 @@ async def handle_control(bot, event, chat_id, text, *, sender=None,
     group_title = _group_title(event, chat_id)
     owner_label = await _owner_display(bot, chat_id)
 
+    if kind == "status":
+        await _send(event, bot, _status_text(bot, event, chat_id, actor_id))
+        return True
+
     if kind == "on":
         changed = access.set_engine_enabled(
             chat_id, True, actor_id, _actor_username(event, sender)
         )
         _log(bot, f"FOX HUMAN CHAT ON chat_id={chat_id} by={actor_id} changed={changed}")
+        if not access.engine_enabled(chat_id):
+            # نوشتن روی دیسک شکست خورده (پوشهٔ فقط‌خواندنی/پر شده)
+            _log(bot, f"FOX HUMAN CHAT ON SAVE FAILED chat_id={chat_id}", error=True)
+            await _send(event, bot, texts.SAVE_FAILED)
+            return True
         if changed:
             # گرم‌کردن موتور در پس‌زمینه: اولین پیام کاربران دیگر هزینهٔ
             # import تنبل را نمی‌پردازد.

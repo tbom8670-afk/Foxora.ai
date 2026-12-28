@@ -1932,3 +1932,57 @@ class TestStatementUnderstanding:
         decision = engine.consider(GROUP, FRIEND_ID, "چخبر از مدیریتت", now=121_010.0)
         assert decision is not None
         assert "مدیر" in decision.text
+
+
+# ---------------------------------------------------------------------------
+# تشخیصِ «چرا کار نمی‌کند»: دستورِ وضعیت، خطای ذخیره، هرسِ گروه‌های فعال
+# ---------------------------------------------------------------------------
+class TestDiagnostics:
+    def test_112_status_command_reports_every_gate(self):
+        bot = FakeBot()
+        event = FakeEvent("هوش روباه وضعیت", user_id=OWNER_ID)
+        consumed = control(bot, event)
+        assert consumed is True and event.sent
+        text = event.sent[0][0]
+        for needle in ("وضعیت هوش روباه", "هوش روباه :", "کاربران مجاز",
+                       "فقط با ریپلای", "ذخیره‌سازی وضعیت", "مالک ثبت شده"):
+            assert needle in text, needle
+
+    def test_113_status_points_at_the_real_problem(self):
+        # موتور روشن است ولی هیچ کاربری مجاز نیست ⇒ پیام باید همان را بگوید
+        from modules.human_chat import access as _access
+
+        _access.set_engine_enabled(GROUP, True, OWNER_ID, "owner")
+        bot = FakeBot()
+        event = FakeEvent("وضعیت هوش روباه", user_id=OWNER_ID)
+        control(bot, event)
+        text = event.sent[0][0]
+        assert "fox" in text, "باید راهِ مجوز دادن را نشان بدهد"
+
+    def test_114_non_owner_status_gets_the_owner_only_card(self):
+        bot = FakeBot()
+        event = FakeEvent("وضعیت هوش روباه", user_id=STRANGER_ID)
+        control(bot, event)
+        assert event.sent and texts.NOT_OWNER in event.sent[0][0]
+
+    def test_115_failed_persist_is_reported_not_faked(self, monkeypatch):
+        from modules.human_chat import access as _access
+
+        monkeypatch.setattr(
+            _access, "set_engine_enabled", lambda *a, **k: False
+        )
+        bot = FakeBot()
+        event = FakeEvent("هوش روباه روشن", user_id=OWNER_ID)
+        control(bot, event)
+        assert event.sent
+        assert texts.SAVE_FAILED in event.sent[0][0]
+        assert texts.ON_TITLE not in event.sent[0][0], "نباید موفقیتِ الکی اعلام شود"
+
+    def test_116_trimming_never_drops_an_enabled_group(self, monkeypatch):
+        from modules.human_chat import access as _access
+
+        monkeypatch.setattr(config, "MAX_STORED_GROUPS", 2)
+        _access.set_engine_enabled(-1001, True, OWNER_ID, "owner")
+        _access.set_engine_enabled(-1002, False, OWNER_ID, "owner")
+        _access.set_engine_enabled(-1003, False, OWNER_ID, "owner")
+        assert _access.engine_enabled(-1001) is True, "گروهِ روشن هرگز هرس نمی‌شود"

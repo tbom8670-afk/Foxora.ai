@@ -55,6 +55,8 @@ NOT_GRANTED = "❝ ◾️ این کاربر دسترسی ندارد ❞"
 ENGINE_OFF_FIRST = "❝ ◾️ اول هوش روباه را روشن کنید | هوش روباه روشن ❞"
 SELF_TARGET = "❝ ◾️ مالک همیشه دسترسی دارد؛ برای خودتان مجوز لازم نیست ❞"
 PV_BLOCKED = "❝ ◾️ هوش روباه فقط در گروه ها کار میکند ❞"
+SAVE_FAILED = "❝ ◾️ ثبت نشد؛ فضای ذخیره‌سازیِ ربات قابل نوشتن نیست ❞"
+STATUS_TITLE = "❝ وضعیت هوش روباه ❞"
 ALREADY_ON = "❝ ◾️ هوش روباه از قبل روشن است ❞"
 ALREADY_OFF = "❝ ◾️ هوش روباه از قبل خاموش است ❞"
 
@@ -123,3 +125,31 @@ def revoke_card(user_label: str) -> str:
         REVOKE_BODY,
     )
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# کارتِ «وضعیت هوش روباه» (ابزار تشخیصیِ مالک)
+# ---------------------------------------------------------------------------
+def _yes(value: bool) -> str:
+    return "روشن" if value else "خاموش"
+
+
+def status_card(*, group: str, enabled: bool, feature: bool, allowed: int,
+                user_allowed: bool, reply_only: bool, owner: str, bot_id,
+                storage_ok: bool, note: str = "") -> str:
+    """کارتِ تشخیص: هر شرطِ لازم برای جواب دادنِ روباه، با وضعیتش."""
+    rows = [
+        STATUS_TITLE,
+        f"⏣ گروه شما : {group}",
+        f"⏣ مالک ثبت شده : {owner}",
+        f"❝ ◾️ هوش روباه : {_yes(enabled)} ❞",
+        f"❝ ◾️ کلید سراسری (FOX_HUMAN_CHAT) : {_yes(feature)} ❞",
+        f"❝ ◾️ کاربران مجاز : {allowed} نفر ❞",
+        f"❝ ◾️ مجوز شما : {_yes(user_allowed)} ❞",
+        f"❝ ◾️ فقط با ریپلای : {_yes(reply_only)} ❞",
+        f"❝ ◾️ ذخیره‌سازی وضعیت : {'سالم' if storage_ok else 'قابل نوشتن نیست'} ❞",
+        f"⏣ شناسه روباه : {bot_id if bot_id else 'نامعلوم'}",
+    ]
+    if note:
+        rows.append(f"❝ ◾️ {note} ❞")
+    return "\n".join(rows)
