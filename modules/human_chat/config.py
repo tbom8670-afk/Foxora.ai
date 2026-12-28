@@ -144,3 +144,7 @@ EXPLAIN_SKIPS_COOLDOWN = _env_float("FOX_CHAT_EXPLAIN_COOLDOWN", 15.0)
 #: گزارشِ خطا و راه‌حل به پیوی مالکِ سراسری (اگر هوش روباه در گروهی روشن بود و
 #: نتوانست جواب بدهد). با FOX_CHAT_REPORT_TO_OWNER=0 خاموش می‌شود.
 REPORT_TO_OWNER = _env_bool("FOX_CHAT_REPORT_TO_OWNER", True)
+
+#: اگر بهترین نیتِ پیام از این آستانه بالاتر باشد، «پاسخ به پرسشِ روباه» جایز
+#: نیست و همان نیت جواب می‌دهد (وگرنه جملهٔ بی‌ربط جای موضوعِ واقعی می‌نشیند).
+FOLLOWTHROUGH_MAX_SCORE = _env_float("FOX_CHAT_FOLLOWTHROUGH_MAX_SCORE", 0.30)

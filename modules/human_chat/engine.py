@@ -499,7 +499,8 @@ class FoxHumanChat:
                 # جواب می‌دهد؛ مسیرِ «پاسخ به سؤال» فقط برای حرفِ بی‌نیت است.
                 and (intent_name in {"NOTHING", "CONTINUE_ASK"}
                      or not result.candidates
-                     or result.candidates[0].score < config.DOMINANT_THRESHOLD)
+                     or result.candidates[0].score
+                     < config.FOLLOWTHROUGH_MAX_SCORE)
                 and not _is_question_like(result, norm.match)
                 and len(norm.match.split()) <= 12):
             ft_text, ft_fp, _ft_question = followthrough.respond(

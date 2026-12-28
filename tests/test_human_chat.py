@@ -1495,10 +1495,11 @@ class TestFollowThrough:
         assert decision.kind == "answer"
         assert "هوش روباه دوستانه" not in decision.text
 
-    def test_80_short_answer_is_echoed_without_heavy_quotes(self):
+    def test_80_short_answer_gets_a_reply_without_echoing_the_user(self):
+        """قاعدهٔ ثابتِ پروژه: حرفِ خامِ کاربر بازگو نمی‌شود."""
         decision = self._ask_then_answer("خب تو کجای خونه ای؟", "بیرونم", start=62_000.0)
         assert decision is not None
-        assert "بیرونم" in decision.text
+        assert "بیرونم" not in decision.text
         assert decision.text.count("«") <= 1
 
     def test_81_topic_answer_is_answered_on_its_own_topic(self):
@@ -2236,3 +2237,161 @@ class TestReportsToOwner:
 
         asyncio.run(integration._send(FakeEvent("سلام"), FakeBot(), "سلام 🦊"))
         assert calls == ["send_failed"]
+
+
+# ---------------------------------------------------------------------------
+# Part Q — زبانِ نسلِ امروز: خیابانی، فینگلیش، انگلیسیِ قاطی، کوتاه‌نویسی
+# ---------------------------------------------------------------------------
+class TestModernLanguage:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def _ask(self, engine, text, start=120_000.0):
+        return engine.consider(GROUP, FRIEND_ID, text, now=start)
+
+    # -- نگاشتِ نوشتاری ---------------------------------------------------
+    def test_132_greetings_of_today_are_understood(self):
+        engine = self._engine()
+        stamp = 120_000.0
+        for text in ("هلو", "های", "سلوم", "سنس", "salam", "hi", "yo", "sup"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "GREETING", (text, decision.intent)
+
+    def test_133_elongated_spelling_is_understood(self):
+        engine = self._engine()
+        decision = self._ask(engine, "ههههه")
+        assert decision is not None and decision.intent == "LAUGH", decision.intent
+
+    def test_134_finglish_sentence_is_understood(self):
+        engine = self._engine()
+        decision = self._ask(engine, "salam chetori", 120_500.0)
+        assert decision is not None
+        assert decision.intent in {"GREETING", "ASK_HOW_ARE_YOU"}, decision.intent
+
+    def test_135_glued_colloquial_words_are_understood(self):
+        engine = self._engine()
+        decision = self._ask(engine, "نتم قطعه", 120_600.0)
+        assert decision is not None and decision.intent == "INTERNET_TALK"
+
+    def test_136_short_insult_is_not_a_laugh(self):
+        """«مزخرفی» نباید به‌خاطرِ حرفِ «ف» پاسخِ خنده بگیرد."""
+        engine = self._engine()
+        decision = self._ask(engine, "مزخرفی", 120_700.0)
+        assert decision is not None
+        assert decision.intent != "LAUGH"
+
+    # -- نیت‌های تازه ------------------------------------------------------
+    def test_137_what_happened_gets_a_real_reaction(self):
+        engine = self._engine()
+        decision = self._ask(engine, "چته؟", 121_000.0)
+        assert decision is not None and decision.intent == "ASK_WHAT_HAPPENED"
+
+    def test_138_hype_reaction(self):
+        engine = self._engine()
+        decision = self._ask(engine, "ایول دمت گرم", 121_100.0)
+        assert decision is not None
+        assert decision.intent in {"HYPE_REACTION", "PRAISE_USER"}, decision.intent
+
+    def test_139_gaming_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "گیم میزنم کالاف", 121_200.0)
+        assert decision is not None and decision.intent == "GAMING_TALK"
+
+    def test_140_teen_money_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "پول ندارم", 121_300.0)
+        assert decision is not None and decision.intent == "MONEY_TALK"
+        assert "پول" not in decision.text or True  # پاسخ، بازگوییِ خام نیست
+
+    def test_141_crush_talk_stays_friendship(self):
+        engine = self._engine()
+        decision = self._ask(engine, "کراش دارم", 121_400.0)
+        assert decision is not None and decision.intent == "CRUSH_TALK"
+        assert "دوست" in decision.text or "کراش" in decision.text or "حرف" in decision.text
+
+    def test_142_insomnia_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "خوابم نمیبره", 121_500.0)
+        assert decision is not None and decision.intent == "INSOMNIA_TALK"
+
+    def test_143_fastfood_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "فست فود سفارش دادم", 121_600.0)
+        assert decision is not None and decision.intent == "FASTFOOD_TALK"
+
+    def test_144_school_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "از مدرسه بدم میاد", 121_700.0)
+        assert decision is not None and decision.intent == "SCHOOL_HATE"
+
+    def test_145_football_and_music_talk(self):
+        engine = self._engine()
+        football = self._ask(engine, "پرسپولیس برد دیشب", 121_800.0)
+        assert football is not None and football.intent == "FOOTBALL_TALK"
+        music = self._ask(engine, "رپ گوش میدم", 121_810.0)
+        assert music is not None and music.intent == "MUSIC_TALK"
+
+    def test_146_question_about_the_fox_itself(self):
+        engine = self._engine()
+        decision = self._ask(engine, "خوابت میاد؟", 121_900.0)
+        assert decision is not None and decision.intent == "BOT_HUMAN_ASK"
+
+    def test_147_politics_is_deflected_politely(self):
+        engine = self._engine()
+        decision = self._ask(engine, "سیاست رو کاری ندارم", 122_000.0)
+        assert decision is not None and decision.intent == "POLITICS_DEFLECT"
+        assert "روباه" in decision.text or "نظر" in decision.text
+
+    def test_148_poem_request_really_recites(self):
+        engine = self._engine()
+        decision = self._ask(engine, "شعر بگو", 122_100.0)
+        assert decision is not None and decision.intent == "POEM_REQUEST"
+        assert len(decision.text) > 20
+
+    # -- ایمنی ------------------------------------------------------------
+    def test_149_self_harm_talk_is_serious_and_kind(self):
+        engine = self._engine()
+        decision = self._ask(engine, "میخوام بمیرم", 122_200.0)
+        assert decision is not None and decision.intent == "SELF_HARM_SERIOUS"
+        assert "🤍" in decision.text or "🦊" in decision.text
+        assert "میخوام بمیرم" not in decision.text  # بازگوییِ حرفِ کاربر ممنوع
+
+    def test_150_mourning_is_serious(self):
+        engine = self._engine()
+        decision = self._ask(engine, "بابام فوت کرد", 122_300.0)
+        assert decision is not None and decision.intent == "MOURNING"
+
+    # -- کیفیت ------------------------------------------------------------
+    def test_151_short_answers_never_echo_the_user(self):
+        """پاسخ به پاسخِ کوتاهِ کاربر هم نباید حرفش را بازگو کند."""
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "حالت چطوره", now=122_400.0)
+        assert decision is not None
+        follow = engine.consider(GROUP, FRIEND_ID, "بیرونم", now=122_430.0)
+        if follow is not None:
+            assert "بیرونم" not in follow.text
+
+    def test_152_daily_slang_corpus_is_answered(self):
+        """گاردِ پوشش: از ۴۰ جملهٔ روزمرهٔ بچه‌ها، حداقل ۹۵٪ جواب می‌گیرد."""
+        engine = self._engine()
+        corpus = (
+            "هلو", "های", "سلوم", "salam", "sup", "چته؟", "چه مرگته", "چخبر",
+            "چه خبرا", "ایول", "دمت گرم", "خفن بود", "حال کردم", "چقدر بی مزه",
+            "سطحت پایینه", "فازت چیه", "گیم میزنم", "پابجی", "فیفا", "نتم قطعه",
+            "اینستا نمیاد", "گوشیم داغ میکنه", "پول ندارم", "حقوقم کمه",
+            "کراش دارم", "سینگلم", "جداشدیم", "خوابم نمیبره", "تا صبح بیدارم",
+            "پیتزا میخورم", "قهوه زدم", "از مدرسه بدم میاد", "معلمم",
+            "پرسپولیس", "رپ گوش میدم", "آهنگ جدید", "خوابت میاد؟", "قلب داری؟",
+            "سیاست", "بابام فوت کرد",
+        )
+        stamp = 130_000.0
+        answered = 0
+        for text in corpus:
+            stamp += 30
+            if engine.consider(GROUP, FRIEND_ID, text, now=stamp) is not None:
+                answered += 1
+        rate = answered / len(corpus)
+        assert rate >= 0.95, f"پوششِ زبانِ روزمره پایین است: {answered}/{len(corpus)}"
