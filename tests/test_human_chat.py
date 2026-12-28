@@ -1877,3 +1877,58 @@ class TestQuotedResolution:
             decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
             assert decision is not None, text
             assert decision.intent == "CALL_NAME", (text, decision.intent)
+
+
+# ---------------------------------------------------------------------------
+# جواب دادن به جمله‌های کوتاهِ خودمونی (نه بازگوییِ خام، نه جوابِ بی‌ربط)
+# ---------------------------------------------------------------------------
+class TestStatementUnderstanding:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_108_short_self_statements_are_understood(self):
+        engine = self._engine()
+        stamp = 110_000.0
+        expectations = {
+            "من همین جام": "HERE_NOW",
+            "بقیه دوست خوبیم": "FRIEND_TALK",
+            "چخبر از مدیریتت": "MANAGER_ASK",
+        }
+        for text, intent in expectations.items():
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == intent, (text, decision.intent)
+
+    def test_109_greetings_are_never_silent(self):
+        engine = self._engine()
+        stamp = 111_000.0
+        for text in ("خوبی", "خوبین", "چطوری", "حال شما چطوره", "خوبی عزیزم"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, f"{text} بی‌جواب ماند"
+            assert decision.intent == "ASK_HOW_ARE_YOU", (text, decision.intent)
+
+    def test_110_followthrough_never_echoes_the_raw_text(self):
+        """««حرفِ کاربر» رو گرفتم» رباتیک است و نباید تولید شود."""
+        session = memory.session(GROUP, FRIEND_ID, now=120_000.0)
+        session.last_question = "تو کجایی؟"
+        session.question_at = 120_000.0
+        for reply in ("من رفتم بازار و خرید کردم", "امروز کلی کار داشتم",
+                      "با دوستم بیرون بودم"):
+            text, _fingerprint, _q = followthrough.respond(
+                session, "تو کجایی؟", reply, now=120_001.0
+            )
+            assert "«" not in text and "»" not in text, text
+            assert "رو گرفتم" not in text, text
+            assert text.strip()
+
+    def test_111_friend_and_management_small_talk_are_warm(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "بقیه دوست خوبیم", now=121_000.0)
+        assert decision is not None
+        assert "رفیق" in decision.text or "دوست" in decision.text
+        decision = engine.consider(GROUP, FRIEND_ID, "چخبر از مدیریتت", now=121_010.0)
+        assert decision is not None
+        assert "مدیر" in decision.text
