@@ -34,7 +34,7 @@ class Session:
         "turns", "topics", "last_intent", "last_family", "last_question",
         "pending_clarify", "pending_reply", "responses", "asked_questions",
         "tone", "humor", "facts", "topic_switches", "answered",
-        "pending_until", "texts",
+        "pending_until", "texts", "question_at",
     )
 
     def __init__(self, chat_id, user_id, *, now: float | None = None) -> None:
@@ -62,6 +62,8 @@ class Session:
         self.texts: deque = deque(maxlen=config.MAX_TEXT_MEMORY)
         # پنجرهٔ کوتاه «در حال ارسال» تا دو پاسخ هم‌زمان برای یک نشست ساخته نشود
         self.pending_until = 0.0
+        # لحظهٔ پرسیدنِ آخرین سؤال (برای رفتارِ «منتظرِ جواب»)
+        self.question_at = 0.0
 
     # -- چرخهٔ عمر ---------------------------------------------------------
     def touch(self, now: float) -> None:
@@ -94,6 +96,7 @@ class Session:
         if question:
             self.last_question = question
             self.asked_questions.append(question)
+            self.question_at = now
         self.last_bot_at = now
         self.answered += 1
 
@@ -130,6 +133,11 @@ class Session:
 
     def recent_question(self, question: str) -> bool:
         return question in self.asked_questions
+
+    def clear_question(self) -> None:
+        """پرسشِ باز بسته شد (کاربر جواب داد یا روباه واکنش نشان داد)."""
+        self.last_question = None
+        self.question_at = 0.0
 
     def clear_clarify(self) -> None:
         self.pending_clarify = ()

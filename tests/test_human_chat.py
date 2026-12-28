@@ -31,6 +31,7 @@ from modules.human_chat import (  # noqa: E402
     engine as engine_module,
     formats,
     generation,
+    followthrough,
     improvement,
     integration,
     intents,
@@ -1441,3 +1442,71 @@ class TestEverydayChat:
         assert len(generation.FRIENDLY_QUESTIONS) >= 15
         assert len(generation.CONTINUE_LINES) >= 5
         assert len(intents.INTENTS) >= 74
+
+
+# ---------------------------------------------------------------------------
+# پاسخ به پرسشِ خودِ روباه: طفره، پاسخِ کوتاه، پاسخِ موضوعی
+# ---------------------------------------------------------------------------
+class TestFollowThrough:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def _ask_then_answer(self, question, answer, *, start):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, question, now=start)
+        return engine.consider(GROUP, FRIEND_ID, answer, now=start + 12)
+
+    def test_78_dodgy_answer_gets_a_real_reply(self):
+        decision = self._ask_then_answer("تو اهل کجایی؟", "هیچ سرکارم", start=60_000.0)
+        assert decision is not None, "پاسخِ طفره‌آمیز نباید بی‌جواب بماند"
+        assert decision.kind == "answer"
+        # «سرِ کار» گرفته می‌شود (نه جملهٔ بی‌ربط، نه خطِ «خارج از ذهن»)
+        assert "کار" in decision.text or "نگیم" in decision.text
+        assert "هوش روباه دوستانه" not in decision.text
+        assert "دایرةالمعارف" not in decision.text
+
+    def test_79_pure_dodge_is_acknowledged_and_not_off_topic(self):
+        decision = self._ask_then_answer("اسمت چیه؟", "نمیدونم", start=61_000.0)
+        assert decision is not None
+        assert decision.kind == "answer"
+        assert "هوش روباه دوستانه" not in decision.text
+
+    def test_80_short_answer_is_echoed_without_heavy_quotes(self):
+        decision = self._ask_then_answer("خب تو کجای خونه ای؟", "بیرونم", start=62_000.0)
+        assert decision is not None
+        assert "بیرونم" in decision.text
+        assert decision.text.count("«") <= 1
+
+    def test_81_topic_answer_is_answered_on_its_own_topic(self):
+        decision = self._ask_then_answer("چیکار میکنی؟", "رفتم باشگاه", start=63_000.0)
+        assert decision is not None
+        assert ("ورزش" in decision.text or "باشگاه" in decision.text), decision.text
+
+    def test_82_open_question_is_closed_after_the_reply(self):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, "تو اهل کجایی؟", now=64_000.0)
+        session = memory.session(GROUP, FRIEND_ID, now=64_000.0)
+        assert followthrough.open_question(session, 64_001.0)
+        decision = engine.consider(GROUP, FRIEND_ID, "هیچی", now=64_012.0)
+        assert decision is not None
+        session = memory.session(GROUP, FRIEND_ID, now=64_012.0)
+        assert followthrough.open_question(session, 64_013.0) is None, \
+            "بعد از واکنش، پرسش باید بسته شود تا روباه دوباره نپرسد"
+
+    def test_83_real_city_answer_still_stores_the_fact(self):
+        engine = self._engine()
+        engine.consider(GROUP, FRIEND_ID, "تو اهل کجایی؟", now=65_000.0)
+        decision = engine.consider(GROUP, FRIEND_ID, "من شیراز", now=65_012.0)
+        assert decision is not None
+        assert memory.facts(GROUP, FRIEND_ID).get("city") == "شیراز"
+
+    def test_84_question_about_where_the_fox_lives_is_answered(self):
+        engine = self._engine()
+        stamp = 65_100.0
+        for text in ("خب تو کجای خونه ای؟", "تو کجای خونه هستی؟", "خونه کجاست؟"):
+            stamp += 12
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.kind == "answer", (text, decision.kind)
+            assert "هوش روباه دوستانه" not in decision.text, text

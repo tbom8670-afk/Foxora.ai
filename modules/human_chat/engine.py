@@ -22,6 +22,7 @@ from . import (
     config,
     generation,
     improvement,
+    followthrough,
     knowledge,
     memory,
     normalizer,
@@ -397,6 +398,33 @@ class FoxHumanChat:
                     fingerprint=dyn_fp, facts=new_facts,
                 )
 
+        # ۰.۵) کاربر دارد به پرسشِ خودِ روباه جواب می‌دهد: پاسخ باید به همان
+        # چیزی که گفت واکنش بدهد (نه سکوت، نه جملهٔ بی‌ربط، نه «خارج از ذهن»).
+        pending_question = followthrough.open_question(session, stamp)
+        if (pending_question
+                and (decision_kind in {"ignore", "clarify"}
+                     or intent_name in {"NOTHING", "CONTINUE_ASK"})
+                and (intent_name not in _STRICT_INTENTS
+                     or intent_name in {"NOTHING", "CONTINUE_ASK"})
+                and not _is_question_like(result, norm.match)
+                and len(norm.match.split()) <= 12):
+            ft_text, ft_fp, _ft_question = followthrough.respond(
+                session, pending_question, norm.match,
+                name=facts.get("name"), now=stamp)
+            if ft_text and not session.is_repeating_text(ft_text):
+                session.record_answer(ft_fp, None, stamp, ft_text)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "answered",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=ft_text, intent=intent_name or "FOLLOWTHROUGH",
+                    score=score, fingerprint=ft_fp, facts=new_facts,
+                )
+
         if decision_kind == "ignore":
             # گفتهٔ دوستانه‌ای که نیتِ مشخصی ندارد: به‌جای سکوت، یک پاسخِ
             # کوتاهِ تازه (هرگز تکراری) داده می‌شود — «بعضی سوالات رو جواب
@@ -492,7 +520,11 @@ class FoxHumanChat:
 
         if (decision_kind == "clarify" and config.FRIENDLY_FALLBACK
                 and _is_question_like(result, norm.match)
-                and intent_name not in _STRICT_INTENTS):
+                and intent_name not in _STRICT_INTENTS
+                # اگر یک نیتِ محتمل هست، همان جواب می‌دهد؛ خطِ «خارج از ذهن»
+                # فقط وقتی است که هیچ نیتی حتی به آستانهٔ غالب نرسیده باشد.
+                and (not result.candidates
+                     or result.candidates[0].score < config.DOMINANT_THRESHOLD)):
             text_out, fingerprint, _q = generation.out_of_scope(session)
             if text_out and not session.is_repeating_text(text_out):
                 session.record_answer(fingerprint, None, stamp, text_out)
