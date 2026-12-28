@@ -296,7 +296,35 @@ def set_rng(rng) -> None:
     _RNG = rng
 
 
-def _polish(text: str) -> str:
+#: دنباله‌های تازه برای وقتی که همهٔ واریانت‌های یک نیت در این گفتگو استفاده
+#: شده‌اند. هدف: هرگز «همان جملهٔ قبلی» و هرگز سکوت.
+VARY_TAILS = (
+    "",
+    " 🦊",
+    " 🙂",
+    " راستی، تو چطوری؟",
+    " تو بگو، من گوش می‌دم",
+    " بازم بگو ببینم",
+    " حالا نوبتِ توئه",
+    " 😄",
+    " همین‌جوری ادامه بدیم؟",
+    " من پایه‌ام، تو بگو",
+)
+
+
+def vary(session, text: str) -> str | None:
+    """اگر جمله در این گفتگو تکرار می‌شود، نسخهٔ تازه‌ای با دنبالهٔ متفاوت بساز."""
+    base = _polish(text)
+    if not base:
+        return None
+    for tail in VARY_TAILS:
+        candidate = _polish(base + tail)
+        if candidate and not session.is_repeating_text(candidate):
+            return candidate
+    return None
+
+
+def _polish(text: str):
     text = _SPACE_RE.sub(" ", str(text or "")).strip()
     text = re.sub(r"([،؛:])\s+([!؟])", r"\1\2", text)
     text = re.sub(r"\s+([،؛.!؟])", r"\1", text)

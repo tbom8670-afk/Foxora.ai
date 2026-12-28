@@ -65,6 +65,13 @@ FRIENDLY_MARKERS = frozenset({
 })
 
 # نیت‌هایی که «گفتهٔ دوستانه» نیستند و هرگز پاسخِ دوستانهٔ عمومی نمی‌گیرند.
+#: نیت‌هایی که با یک کلمه هم جواب می‌گیرند (نه سکوت)
+_SHORT_SOCIAL_OK = frozenset({
+    "ASK_HOW_ARE_YOU", "THANKS", "GOODBYE", "GOOD_NIGHT", "GOOD_MORNING",
+    "LAUGH", "AGREE", "TIRED", "SAD", "BORED", "HUNGRY", "ALONE",
+    "ASK_ANYTHING", "SLANG_COOL", "COMPLIMENT", "HYPE_REACTION",
+})
+
 _NO_FRIENDLY = frozenset({
     "INSULT", "RL_REQUEST", "DISAGREE", "ANGRY",
 })
@@ -248,6 +255,17 @@ def _dominant(result) -> bool:
     return False
 
 
+def _fresh(session, text: str, intent_name: str | None) -> str | None:
+    """جملهٔ تازه؛ اگر تکراری بود یک نسخهٔ متنوع، و اگر نیتِ حساس بود سکوت."""
+    if not text:
+        return None
+    if not session.is_repeating_text(text):
+        return text
+    if intent_name in _STRICT_INTENTS:
+        return None
+    return generation.vary(session, text)
+
+
 def _friendly_eligible(result, norm, tok, session=None) -> bool:
     """آیا این پیام شایستهٔ یک پاسخِ دوستانهٔ کوتاه است؟"""
     if not tok or not tok.tokens:
@@ -256,7 +274,8 @@ def _friendly_eligible(result, norm, tok, session=None) -> bool:
     if len(tokens) == 1:
         # پاسخِ یک‌کلمه‌ایِ معنادار («نمیدونم»، «خسته‌ام») هم واکنش می‌گیرد
         word = str(tokens[0])
-        if len(word) < 4 or word in _TRIVIAL_WORDS:
+        # «خوب»، «خسته»، «مرسی» سه‌حرفی/چهارحرفی‌اند و در چت خیلی رایج
+        if len(word) < 3 or word in _TRIVIAL_WORDS:
             return False
     elif len(norm.match) < config.FRIENDLY_FALLBACK_MIN_CHARS:
         return False
@@ -265,6 +284,10 @@ def _friendly_eligible(result, norm, tok, session=None) -> bool:
     top = result.candidates[0] if result.candidates else None
     if top is not None and top.name in _NO_FRIENDLY:
         return False
+    # پاسخِ کوتاهِ آشنای چت («خوبم»، «خوبممم!»، «مرسی») هم واکنش می‌گیرد؛
+    # وگرنه در گروه، کاربر یک کلمه می‌نویسد و روباه ساکت می‌ماند.
+    if top is not None and top.name in _SHORT_SOCIAL_OK:
+        return True
     # پرسش، خطاب به روباه، یا جملهٔ محاوره‌ای با نشانهٔ دوستانه
     if result.question or result.vocative:
         return True
@@ -685,7 +708,8 @@ class FoxHumanChat:
             self.stats["ignored"] += 1
             return None
 
-        if session.is_repeating_text(text_out):
+        text_out = _fresh(session, text_out, intent_name)
+        if not text_out:
             self.stats["ignored"] += 1
             return None
         session.record_answer(fingerprint, question or _question_from_text(text_out), stamp, text_out)

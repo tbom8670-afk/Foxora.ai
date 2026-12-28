@@ -2395,3 +2395,103 @@ class TestModernLanguage:
                 answered += 1
         rate = answered / len(corpus)
         assert rate >= 0.95, f"پوششِ زبانِ روزمره پایین است: {answered}/{len(corpus)}"
+
+
+# ---------------------------------------------------------------------------
+# Part R — بچهٔ امروزی در پیام‌رسان: کیبوردِ اشتباه، غلط تایپی، یک‌کلمه‌ای‌ها
+# ---------------------------------------------------------------------------
+class TestMessengerTyping:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def _ask(self, engine, text, start):
+        return engine.consider(GROUP, FRIEND_ID, text, now=start)
+
+    # -- نجاتِ غلط‌تایپ ----------------------------------------------------
+    def test_153_english_keyboard_layout_is_rescued(self):
+        """«سلام» با کیبوردِ انگلیسی = sghl — باید فهمیده شود."""
+        from modules.human_chat import keyboard
+
+        assert keyboard.layout_flip("sghl") == "سلام"
+        engine = self._engine()
+        decision = self._ask(engine, "sghl", 150_000.0)
+        assert decision is not None and decision.intent == "GREETING"
+
+    def test_154_layout_flip_sentence(self):
+        engine = self._engine()
+        decision = self._ask(engine, "sghl v,hd", 150_100.0)
+        assert decision is not None
+        assert decision.intent in {"GREETING", "ASK_HOW_ARE_YOU"}, decision.intent
+
+    def test_155_mistyped_letters_are_rescued(self):
+        """«هال خوبه؟» با «ه» به‌جای «ح» هم باید فهمیده شود."""
+        engine = self._engine()
+        decision = self._ask(engine, "هال خوبه؟", 150_200.0)
+        assert decision is not None
+        assert decision.intent == "ASK_HOW_ARE_YOU", decision.intent
+
+    def test_156_rescue_never_invents_words(self):
+        from modules.human_chat import synonyms
+
+        assert synonyms._rescue("قققققق") is None
+        assert synonyms._rescue("،،،") is None
+
+    def test_157_rescue_is_cached_and_resettable(self):
+        from modules.human_chat import synonyms
+
+        synonyms._rescue("sghl")
+        before = synonyms.rescue_stats()["cached"]
+        synonyms._rescue("sghl")
+        assert synonyms.rescue_stats()["cached"] == before
+        synonyms.reset_rescue_cache()
+        assert synonyms.rescue_stats()["cached"] == 0
+
+    # -- خطاب و نیت‌های پیام‌رسانی -----------------------------------------
+    def test_158_messenger_address_words(self):
+        engine = self._engine()
+        assert self._ask(engine, "داش چخبر", 150_300.0) is not None
+        assert self._ask(engine, "حاجی خوبی", 150_310.0) is not None
+        assert self._ask(engine, "دادا کجایی", 150_320.0) is not None
+
+    def test_159_anyone_here(self):
+        engine = self._engine()
+        for index, text in enumerate(("کسی هست؟", "هیشکی نیست", "یکی جواب بده")):
+            decision = self._ask(engine, text, 150_400.0 + index * 30)
+            assert decision is not None, text
+            assert decision.intent == "ANYONE_HERE", (text, decision.intent)
+
+    def test_160_stress_talk(self):
+        engine = self._engine()
+        decision = self._ask(engine, "استرس دارم", 150_500.0)
+        assert decision is not None and decision.intent == "STRESS_TALK"
+
+    def test_161_open_up_is_not_a_place_question(self):
+        """«میدونی چیه» شروعِ حرف است، نه «آدرسِ جایی را می‌دانی؟»."""
+        engine = self._engine()
+        decision = self._ask(engine, "میدونی چیه", 150_600.0)
+        assert decision is not None
+        assert decision.intent != "PLACE_ASK", decision.intent
+
+    # -- یک‌کلمه‌ای‌های چت ---------------------------------------------------
+    def test_162_lone_short_answer_is_never_silent(self):
+        engine = self._engine()
+        decision = self._ask(engine, "خوبممم", 150_700.0)
+        assert decision is not None
+        assert decision.text
+
+    def test_163_repeating_the_same_word_keeps_getting_answers(self):
+        """۲۰ بار «خوبم» پشتِ‌سرِهم — پاسخ همیشه هست و یکسان نیست."""
+        engine = self._engine()
+        seen = []
+        for index in range(20):
+            decision = self._ask(engine, "خوبم", 160_000.0 + index * 30)
+            assert decision is not None, f"پیام {index} بی‌پاسخ ماند"
+            seen.append(decision.text)
+        assert len(set(seen)) >= 3, "پاسخ‌ها باید متنوع باشند"
+
+    def test_164_street_insult_gets_a_cold_answer_not_silence(self):
+        engine = self._engine()
+        decision = self._ask(engine, "کصافط", 161_000.0)
+        assert decision is not None and decision.intent == "INSULT"
+        assert "کصافط" not in decision.text

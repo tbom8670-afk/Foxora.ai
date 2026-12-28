@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+from . import keyboard as _keyboard
+
 # --- یک‌توکنی ---------------------------------------------------------------
 TOKEN_MAP = {
     # سؤال کردن / فعالیت
@@ -120,6 +122,7 @@ MODERN_TOKENS = {
     "chetori": "چطور", "chetorin": "چطور", "khoobi": "خوب", "khooby": "خوب",
     "khabar": "خبر", "chikhabar": "چه_خبر", "merci": "تشکر", "mersi": "تشکر",
     "thanks": "تشکر", "thx": "تشکر", "tnx": "تشکر", "thankyou": "تشکر",
+    "مر30": "تشکر", "مر۳۰": "تشکر", "mmm": "تشکر",
     "bye": "خداحافظ", "goodbye": "خداحافظ", "cya": "خداحافظ", "byebye": "خداحافظ",
     "yes": "بله", "yep": "بله", "yeah": "بله", "no": "خیر", "nope": "خیر",
     "lol": "خنده", "lmao": "خنده", "rofl": "خنده", "haha": "خنده", "hehe": "خنده",
@@ -180,6 +183,22 @@ MODERN_TOKENS = {
     "اهنگ": "آهنگ", "آهنگ": "آهنگ", "پلیلیست": "آهنگ", "پلی_لیست": "آهنگ",
     # --- خودِ روباه -------------------------------------------------------
     "خوابی": "خواب", "میخوابی": "خواب", "میخوری": "میخوری",
+    # --- خطاب و فیلرهای چت -------------------------------------------------
+    "داش": "داداش", "داشی": "داداش", "دادا": "داداش", "حاجی": "داداش",
+    "گایز": "بچه_ها", "گایس": "بچه_ها", "بچس": "بچه_ها", "بچه‌ها": "بچه_ها",
+    "رفقا": "بچه_ها", "بچه‌هاا": "بچه_ها",
+    # --- اصطلاح‌های امروزی -------------------------------------------------
+    "کیوت": "خفن", "کیوتی": "خفن", "گنگ": "خفن", "فان": "خنده", "فانه": "خنده",
+    "چیل": "آرام", "چیله": "آرام", "بنگی": "آرام",
+    "استرس": "استرس", "استرسی": "استرس", "دلشوره": "دلشوره", "اضطراب": "دلشوره",
+    "بنر": "بنر",
+    # --- فحش و حرفِ جنسیِ خیابانی (همه به مسیرِ خودش می‌رود) ----------------
+    "کیر": "سکس", "کیری": "سکس", "کیرم": "سکس", "کص": "سکس", "کصشعر": "چرت",
+    "کصشعر": "چرت", "کون": "سکس", "جق": "سکس", "لختی": "برهنه", "لخت": "برهنه",
+    "جنده": "کثافت", "جندگی": "کثافت", "کصافط": "کثافت", "کسافت": "کثافت",
+    "زر": "چرت", "زرتو": "چرت", "اسکل": "احمق", "خنگ": "احمق", "گاو": "الاغ",
+    "بی‌شعور": "کودن", "بیشعور": "کودن", "بی‌ادب": "بیادب", "بیشرف": "عوضی",
+    "دیوث": "عوضی", "کثیف": "کثافت",
     "عاشق": "عاشق", "عاشقش": "عاشق", "عاشقشدم": "عاشق",
 }
 
@@ -212,12 +231,22 @@ MODERN_PHRASES = {
     ("چرت", "نگو"): "چرت",
     ("فازت", "چیه"): "فاز",
     # خواب / شب
+    ("زر", "مزنی"): "چرت",
+    ("زر", "میزنی"): "چرت",
+    ("بوس", "بده"): "بوس",
+    ("لب", "بده"): "سکس",
     ("اعصابم", "خورده"): "حرص",
     ("اعصابم", "خرد"): "حرص",
     ("اعصاب", "خورده"): "حرص",
     ("دپ", "شدم"): "افسرده",
     ("کی", "ساخنت"): "سازندت",
     ("کی", "ساختت"): "سازندت",
+    ("حال", "خوب"): "چه_حال",
+    ("حال", "خوبه"): "چه_حال",
+    ("خوب", "هستی"): "خوب",
+    ("میدونی", "چیه"): "میدونی_چیه",
+    ("می", "دونی", "چیه"): "میدونی_چیه",
+    ("باید", "بگم"): "میدونی_چیه",
     ("فست", "فود"): "فست_فود",
     ("سفارش", "دادم"): "فست_فود",
     ("نت", "قطعه"): "اینترنت",
@@ -276,10 +305,78 @@ PHRASE_MAP.update(MODERN_PHRASES)
 _MAX_PHRASE_LEN = max(len(key) for key in PHRASE_MAP)
 
 
+
+# ---------------------------------------------------------------------------
+# نجاتِ غلط‌تایپ (Part R)
+# ---------------------------------------------------------------------------
+# در پیام‌رسان‌ها این‌ها هر روز اتفاق می‌افتد: کیبورد روی انگلیسی مانده و
+# «سلام» می‌شود «sghl»؛ یا «حال» با «ه» تایپ می‌شود («هال»). اینجا فقط توکنِ
+# **ناشناخته** یک بار نجات داده می‌شود و اگر به واژه‌ای شناخته‌شده رسید، همان
+# حساب می‌شود. متنِ کاربر هرگز بازنویسی نمی‌شود.
+_RESCUE_CACHE: dict = {}
+_RESCUE_CACHE_LIMIT = 4000
+
+
+def _known(word: str) -> str | None:
+    """اگر واژه شناخته‌شده بود، شکلِ کانونیکش را برمی‌گرداند."""
+    mapped = TOKEN_MAP.get(word)
+    if mapped is not None:
+        return mapped
+    if word in _keyboard.KNOWN:
+        return word
+    return None
+
+
+def _rescue(token: str) -> str | None:
+    cached = _RESCUE_CACHE.get(token)
+    if cached is not None or token in _RESCUE_CACHE:
+        return cached
+
+    found = None
+    flipped = _keyboard.layout_flip(token)
+    if flipped:
+        found = _known(flipped)
+        if found is None:
+            for variant in _keyboard.double_letter_variants(flipped):
+                found = _known(variant)
+                if found:
+                    break
+    if found is None:
+        for variant in _keyboard.confusion_variants(token):
+            found = _known(variant)
+            if found:
+                break
+    if found is None:
+        for variant in _keyboard.double_letter_variants(token):
+            found = _known(variant)
+            if found:
+                break
+
+    if len(_RESCUE_CACHE) >= _RESCUE_CACHE_LIMIT:
+        _RESCUE_CACHE.clear()
+    _RESCUE_CACHE[token] = found
+    return found
+
+
+def rescue_stats() -> dict:
+    return {"cached": len(_RESCUE_CACHE)}
+
+
+def reset_rescue_cache() -> None:
+    _RESCUE_CACHE.clear()
+
+
 def canonicalize(tokens: list[str]) -> list[str]:
     """توکن‌ها را به شکل کانونیک تبدیل می‌کند (با ادغام ترکیب‌های چندواژه‌ای)."""
     if not tokens:
         return []
+    # پیش‌پاس: توکنِ **ناشناخته** پیش از ادغامِ عبارت‌ها نجات داده می‌شود تا
+    # غلط‌تایپ‌ها هم به عبارت‌های چندواژه‌ای برسند («هال خوبه» → «حال خوبه»).
+    if any(token not in TOKEN_MAP for token in tokens):
+        tokens = [
+            token if token in TOKEN_MAP else (_rescue(token) or token)
+            for token in tokens
+        ]
     merged: list[str] = []
     index = 0
     total = len(tokens)
@@ -298,7 +395,10 @@ def canonicalize(tokens: list[str]) -> list[str]:
         if matched:
             continue
         token = tokens[index]
-        merged.append(TOKEN_MAP.get(token, token))
+        mapped = TOKEN_MAP.get(token)
+        if mapped is None:
+            mapped = _rescue(token)
+        merged.append(mapped if mapped is not None else token)
         index += 1
     return merged
 
