@@ -506,3 +506,49 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---------------------------------------------------------------------------
+# ۶) بخش ۸ — هوش انسانیِ خودِ روباه
+# ---------------------------------------------------------------------------
+FOX_AI_TITLE = (
+    "🧠 برای روشن کردن هوش انسانی خود روباه برای چت دوستانه با روباه بنویسید"
+)
+FOX_AI_COMMANDS = "هوش روباه روشن\nهوش روباه خاموش"
+
+
+def test_section_8_has_the_fox_human_chat_block_first():
+    messages = build_section_messages(8)
+    text, entities = messages[0]
+    option, description = ADMIN_MENU_OPTIONS[7]
+    # سرپیام: خط گزینه (نقل‌قول) + توضیح، بعد بلوکِ تازه و بعد بقیهٔ ردیف‌ها.
+    assert text.startswith(f"{option}\n{description}\n\n{FOX_AI_TITLE}\n{FOX_AI_COMMANDS}")
+
+
+def test_section_8_description_is_bold_and_commands_share_one_quote():
+    messages = build_section_messages(8)
+    text, entities = messages[0]
+    spans = [(type(entity).__name__, _span(text, entity)) for entity in entities]
+
+    # ۱) توضیح: فقط Bold (بدونِ نقل‌قول)
+    assert ("MessageEntityBold", FOX_AI_TITLE) in spans
+    assert ("MessageEntityBlockquote", FOX_AI_TITLE) not in spans
+
+    # ۲) هر دو دستور با هم، داخلِ **یک** نقل‌قول
+    quotes = [span for kind, span in spans
+              if kind == "MessageEntityBlockquote"]
+    assert FOX_AI_COMMANDS in quotes, quotes
+    assert quotes.count(FOX_AI_COMMANDS) == 1
+    # هیچ دستوری به‌تنهایی نقل‌قولِ جدا نگرفته
+    assert "هوش روباه روشن" not in quotes
+    assert "هوش روباه خاموش" not in quotes
+
+    # ۳) خودِ دستورها هم Bold هستند
+    assert ("MessageEntityBold", "هوش روباه روشن") in spans
+    assert ("MessageEntityBold", "هوش روباه خاموش") in spans
+
+
+def test_section_8_keeps_the_previous_rows():
+    text, _entities = build_section_messages(8)[0]
+    assert "فعال کردن هوش مصنوعی گوگل" in text
+    assert "مجاز" in text and "غیر مجاز" in text
