@@ -82,10 +82,19 @@ _EXPLAIN_MARKERS = ("چیکار", "چه کار", "چیه", "چیست", "چطور
 _UNKNOWN_ASK_MARKERS = ("توضیح بده", "یعنی چی", "یعنی چی؟", "میخوام بدونم",
                         "می‌خوام بدونم", "بگو چیه", "بلد نیستی")
 
+#: واژه‌هایی که نشان می‌دهند پرسش، پرسشِ «دانشی» است (نه گپِ روزمره).
+_KNOWLEDGE_WORDS = (
+    "علم", "فیزیک", "شیمی", "نجوم", "زیست", "ریاضی", "تاریخ", "جغرافیا",
+    "دنیا", "جهان", "ستاره", "سیاره", "اتم", "سلول", "قانون", "نظریه",
+    "معنی", "یعنی", "دلیل", "علت", "کدام", "چندمین",
+)
+
 #: نیت‌هایی که هرگز پاسخِ گرمِ عمومی/شفاف‌سازی نمی‌گیرند و همیشه با خودشان جواب می‌دهند.
 _STRICT_INTENTS = frozenset({
     "INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT", "SHUT_UP",
     "ASK_CREATOR", "ASK_BOT_NAME", "ASK_BOT_AGE", "RL_REQUEST", "NOTHING",
+    "CONTINUE_ASK", "SLANG_COOL", "PRAISE_USER", "TELL_NEWS", "ENCOURAGE_ME",
+    "DAY_DONE",
 })
 
 
@@ -96,9 +105,19 @@ def _session_asked_for_name(session) -> bool:
 
 
 def _is_question_like(result, match_text: str) -> bool:
-    if result.question:
+    """آیا این پیام یک پرسشِ محتوایی است که «جواب ندارم» برایش درست است؟
+
+    جمله‌های کوتاهِ گفت‌وگویی («بعد چی؟»، «چی شد؟»، «خب؟») پرسشِ دانشی
+    نیستند؛ روباه باید ادامه بدهد، نه خطِ «خارج از ذهنِ روباه» بگوید.
+    """
+    text = str(match_text or "")
+    if any(marker in text for marker in _UNKNOWN_ASK_MARKERS):
         return True
-    return any(marker in match_text for marker in _UNKNOWN_ASK_MARKERS)
+    if not result.question:
+        return False
+    if any(word in text for word in _KNOWLEDGE_WORDS):
+        return True
+    return len(text.split()) >= 4
 
 
 def _dynamic_answer(intent_name, result, match_text, session, facts):
@@ -107,6 +126,16 @@ def _dynamic_answer(intent_name, result, match_text, session, facts):
         # توهین/تمسخر هرگز نباید پاسخِ ملایم یا دانشِ عمومی بگیرد
         if intent_name in {"INSULT", "INSULT_MILD", "MOCK_BACK"}:
             return None
+        # پیامی که فقط ایموجی است (😂❤️👍) → واکنشِ متناسب با همان ایموجی
+        emoji = generation.emoji_reply(session, match_text)
+        if emoji is not None:
+            return emoji
+        # «بعد چی؟» / «چی شد؟» → ادامهٔ گفت‌وگو، هرگز «نفهمیدم»
+        if intent_name == "CONTINUE_ASK":
+            text_cont, fp_cont, q_cont = generation.continuation(
+                session, facts.get("name"))
+            if text_cont:
+                return text_cont, fp_cont, q_cont
         # «دستور قفل چیکار میکنه؟» → توضیح از هندلرِ واقعیِ همان دستور
         if any(marker in match_text for marker in _EXPLAIN_MARKERS):
             name = capabilities.find_command_in(match_text)
@@ -286,15 +315,18 @@ class FoxHumanChat:
         self._ensure_rules()
 
         raw = str(text or "").strip()
-        if len(raw) < config.MIN_TEXT_CHARS:
+        # پیامِ تک‌ایموجی («👍»، «🔥») از سدِ حداقلِ طول رد نمی‌شود ولی جواب دارد.
+        if len(raw) < config.MIN_TEXT_CHARS and generation.emoji_kind(raw) is None:
             return None
         if len(raw) > config.MAX_TEXT_CHARS:
             raw = raw[: config.MAX_TEXT_CHARS]
 
         norm = normalizer.normalize(raw)
         if not normalizer.is_meaningful(norm.match):
-            self.stats["blocked"] += 1
-            return None
+            # پیامِ فقط‌ایموجی («😂😂»، «❤️») هم جواب دارد؛ فقط پیامِ خالی/بی‌معنا نه.
+            if generation.emoji_kind(norm.match) is None:
+                self.stats["blocked"] += 1
+                return None
 
         tok = tokenizer.tokenize(norm.match)
         if _is_command_like(tok.tokens, norm.match):

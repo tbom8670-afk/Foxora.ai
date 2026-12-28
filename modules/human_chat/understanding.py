@@ -238,6 +238,12 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
         # نیتِ عمومیِ کار یا سؤال روشن‌کننده برود.
         if pattern_score >= 0.999:
             total += 0.10
+        # پیام **عیناً** همان عبارت است («حال کردم»، «دعام کن») → نشانهٔ قوی
+        flat_message = str(norm.match or "")
+        if flat_message and any(
+                str(phrase).replace("_", " ") == flat_message
+                for phrase in intent.phrases):
+            total += 0.30
         # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
         if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
             total *= 0.55

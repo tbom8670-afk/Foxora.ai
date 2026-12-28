@@ -33,6 +33,7 @@ from modules.human_chat import (  # noqa: E402
     generation,
     improvement,
     integration,
+    intents,
     memory,
     normalizer,
     queue as chat_queue,
@@ -1337,3 +1338,106 @@ class TestCardQuotes:
             for line in card.split("\n"):
                 if line.strip().startswith("❝"):
                     assert line.strip().endswith("❞"), (card, line)
+
+
+# ---------------------------------------------------------------------------
+# گفت‌وگوی روزمره: دستورِ زبان، ادامهٔ گفت‌وگو، ایموجی و لحنِ بچه‌های امروزی
+# ---------------------------------------------------------------------------
+class TestEverydayChat:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_71_creator_reply_uses_correct_persian_mood(self):
+        engine = self._engine()
+        stamp = 50_000.0
+        for text in ("صاحبت کیه؟", "سازندت کیه؟", "عماد کجاست؟"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None
+            assert "سراغت اومد" not in decision.text, decision.text
+        # هیچ پاسخی نباید فعلِ نادرست داشته باشد
+        for intent in intents.INTENTS:
+            for response in intent.responses:
+                assert "می‌گم سراغت اومد" not in response
+
+    def test_72_short_followup_continues_instead_of_out_of_scope(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "بعد چی", now=51_000.0)
+        assert decision is not None
+        assert decision.intent == "CONTINUE_ASK"
+        assert "هوش روباه دوستانه" not in decision.text
+        decision = engine.consider(GROUP, FRIEND_ID, "چی شد", now=51_010.0)
+        assert decision is not None
+        assert "هوش روباه دوستانه" not in decision.text
+
+    def test_73_out_of_scope_only_for_substantive_questions(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "بهترین فیلم تاریخ چیه؟",
+                                   now=52_000.0)
+        assert decision is not None
+        assert ("هوش روباه دوستانه" in decision.text
+                or "دایرةالمعارف" in decision.text or "ذهنِ روباه بیرونه" in decision.text)
+        decision = engine.consider(GROUP, FRIEND_ID, "بعد چی", now=52_010.0)
+        assert decision is not None
+        assert "دایرةالمعارف" not in decision.text
+
+    def test_74_emoji_only_messages_get_a_matching_reaction(self):
+        engine = self._engine()
+        stamp = 53_000.0
+        for text in ("😂😂😂", "❤️", "👍", "🔥", "🙏"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.kind == "answer", (text, decision.kind)
+
+    def test_75_ordinary_sentences_are_all_answered(self):
+        engine = self._engine()
+        battery = (
+            "سلام روباه", "چه خبر داداش", "چطوری خفن", "امروز خیلی خسته ام",
+            "رفتم دانشگاه", "سر کلاس خوابم برد", "امتحان داشتم", "نمره م اومد",
+            "بابام گیر داده", "مامانم دعوام کرد", "با رفیقم دعوا کردم",
+            "دلم گرفته", "حالم خوب نیست", "خیلی خوشحالم", "امروز روز خوبی بود",
+            "غذا خوردم", "چای می‌خورم", "میخوام بخوابم", "بیدار شدم",
+            "فوتبال دیدم", "بازی کردم", "آهنگ گوش دادم", "فیلم دیدم",
+            "کتاب می‌خونم", "درس می‌خونم", "کار می‌کنم", "شیفتم تموم شد",
+            "تو چیکار می‌کنی", "دلم برات تنگ شده", "دوستت دارم",
+            "بغلم کن", "شوخی کردم", "حوصلم سر رفته", "بهم انگیزه بده",
+            "گرسنه ام", "خسته ام", "اعصابم خورده", "کلافه ام",
+            "خداحافظ", "شب بخیر", "صبح بخیر", "ممنون", "مرسی داداش",
+            "ببخشید", "اوکی", "باشه", "آره", "نه",
+            "حال کردم", "دمت گرم", "ایول", "خفن بود", "فاز داد",
+            "بعد چی", "چی شد", "بیشتر بگو", "یه خبر دارم", "بیا گپ بزنیم",
+        )
+        stamp = 54_000.0
+        for text in battery:
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, f"بی‌جواب: {text}"
+            assert decision.kind == "answer", (text, decision.kind)
+            assert "هوش روباه دوستانه" not in decision.text, text
+            assert "دایرةالمعارف" not in decision.text, text
+
+    def test_76_slang_routes_to_the_right_intents(self):
+        engine = self._engine()
+        cases = {
+            "حال کردم": {"SLANG_COOL"},
+            "دعام کن": {"ENCOURAGE_ME"},
+            "امروز کارم تموم شد": {"DAY_DONE"},
+            "دمت گرم": {"THANKS", "PRAISE_USER"},
+            "یه خبر دارم": {"TELL_NEWS"},
+        }
+        stamp = 55_000.0
+        for text, expected in cases.items():
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent in expected, (text, decision.intent)
+
+    def test_77_response_bank_is_large_enough(self):
+        from modules.human_chat import generation
+
+        assert len(generation.FRIENDLY_FALLBACKS) >= 40
+        assert len(generation.FRIENDLY_QUESTIONS) >= 15
+        assert len(generation.CONTINUE_LINES) >= 5
+        assert len(intents.INTENTS) >= 74
