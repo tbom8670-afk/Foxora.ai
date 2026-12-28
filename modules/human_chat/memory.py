@@ -194,6 +194,13 @@ def set_fact(chat_id, user_id, slot: str, value) -> bool:
     value = str(value or "").strip()
     if not slot or not value:
         return False
+    try:
+        from . import slots as _slots
+
+        if _slots._questionable(value):
+            return False
+    except Exception:
+        pass
     bucket = _facts_bucket(chat_id, user_id)
     if bucket.get(slot) == value:
         return False

@@ -1180,6 +1180,14 @@ def _schedule_reply(bot, event, *args, **kwargs):
                         _vp = getattr(bot, 'virtual_protocols', None)
                         if _vp is not None:
                             _vp.remember_bot_message(_origin_chat_id, _reply_id)
+                        # 🦊 «فقط با ریپلای»: شناسهٔ پیامِ خودِ ربات ثبت می‌شود
+                        # تا نوبتِ گفتگو با یک lookup حافظه‌ای تشخیص داده شود
+                        # (بدون RPC، بدون I/O؛ برای هر پیام یک dict.get).
+                        try:
+                            from modules.human_chat import threads as _fox_threads
+                            _fox_threads.register_bot_message(_origin_chat_id, _reply_id)
+                        except Exception:
+                            pass
             except Exception:
                 pass
         except Exception as error:
@@ -3574,6 +3582,18 @@ async def send_activation_message(bot, event, chat_id, title):
             length=u16_length(activation_hint),
         ),
     ]
+    # 📝 اگر مالک برای «فعال سازی» قالبِ متنی تنظیم کرده باشد، همان متن
+    # ارسال می‌شود؛ عکسِ دستور (اگر باشد) هم مثل قبل روی آن سوار می‌ماند.
+    try:
+        from handlers.command_template_handler import render_for_event
+        _tpl_text, _tpl_keep = render_for_event("فعال سازی", activation_text, event)
+        if _tpl_text is not None:
+            activation_text = _tpl_text
+            if not _tpl_keep:
+                entities = None
+    except Exception as _template_error:
+        bot.logger.log_error(
+            f"COMMAND TEMPLATE ACTIVATION FAILED {_template_error!r}")
     from handlers.command_photo_handler import send_activation
     await send_activation(bot, event, activation_text, entities)
 
@@ -3932,6 +3952,15 @@ async def handle_fast_moderation_command(
             or getattr(getattr(event, "message", None), "edit_date", None)):
         from handlers.command_photo_handler import install_on_event
         install_on_event(bot, event, clean_text)
+        # 📝 قالبِ متنیِ دستور: همان قاعدهٔ عکس، فقط جای متن پاسخ.
+        try:
+            from handlers.command_template_handler import (
+                install_on_event as _install_command_template,
+            )
+            _install_command_template(bot, event, clean_text)
+        except Exception as _template_error:
+            bot.logger.log_error(
+                f"COMMAND TEMPLATE INSTALL FAILED {_template_error!r}")
 
     if clean_text in {"قفل", "باز"}:
         action = "lock" if clean_text == "قفل" else "unlock"
@@ -5042,6 +5071,17 @@ async def handle_new_message(bot, event):
                     bot, event, chat_id, photo_actor, message_text):
                 return
 
+        # 📝 قالبِ متنیِ دستور («تنظیم قالب …» / «لغو قالب …»): فقط مالک یا
+        # اپراتور پشتیبانی، فقط در گروه. متنِ ثبت‌شده در همان فایلِ تنظیمات
+        # ذخیره می‌شود و از آن به بعد جای پاسخِ همان دستور ارسال می‌شود.
+        if not getattr(event, "is_private", False):
+            from handlers import command_template_handler
+            template_actor = (getattr(event, "sender_id", None)
+                              or getattr(getattr(event, "sender", None), "id", None))
+            if await command_template_handler.handle_setup(
+                    bot, event, chat_id, template_actor, message_text):
+                return
+
         # One command-photo entry point BEFORE every ordinary group handler.
         # Future commands added below automatically inherit the same behavior;
         # owner photo registration itself returns above without any overlay.
@@ -5060,6 +5100,17 @@ async def handle_new_message(bot, event):
                     skip_if_game_active=True)
             from handlers.command_photo_handler import bind_overlay
             command_photo_token = bind_overlay(overlay)
+            try:
+                from handlers.command_template_handler import (
+                    install_on_event as _install_command_template,
+                    bind_overlay as _bind_command_template,
+                )
+                _bind_command_template(_install_command_template(
+                    bot, event, normalize_command(message_text),
+                    skip_if_game_active=True))
+            except Exception as _template_error:
+                bot.logger.log_error(
+                    f"COMMAND TEMPLATE INSTALL FAILED {_template_error!r}")
 
         # Pilot music gallery: only a command, a short-lived choice, or a
         # global-owner reply triggers work. Existing server-side media is reused.

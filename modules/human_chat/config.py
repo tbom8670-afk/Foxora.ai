@@ -93,5 +93,23 @@ FOLLOWUP_PROBABILITY = _env_float("FOX_CHAT_FOLLOWUP_PROBABILITY", 0.55)
 IMPROVEMENT_MAX_BYTES = _env_int("FOX_CHAT_IMPROVEMENT_MAX_BYTES", 512 * 1024)
 IMPROVEMENT_MEMORY = _env_int("FOX_CHAT_IMPROVEMENT_MEMORY", 300)
 
+# ---------------------------------------------------------------------------
+# «فقط با ریپلای»: موتور تنها وقتی جواب می‌دهد که کاربر روی پیامِ روباه
+# ریپلای زده باشد. پیام‌های آزادِ گروه هرگز پاسخ نمی‌گیرند.
+#   FOX_CHAT_REPLY_ONLY=0        → رفتار قبلی (پاسخ به هر پیام مجاز)
+#   FOX_CHAT_REPLY_ONLY_STRICT=1 → اگر فرستندهٔ پیامِ نقل‌شده معلوم نبود،
+#                                  پاسخ نده (پیش‌فرض: پاسخ بده تا ربات ساکت نشود)
+# ---------------------------------------------------------------------------
+REPLY_ONLY = _env_bool("FOX_CHAT_REPLY_ONLY", True)
+REPLY_ONLY_STRICT = _env_bool("FOX_CHAT_REPLY_ONLY_STRICT", False)
+
+# پاسخِ دوستانهٔ کوتاه برای گفته‌های محاوره‌ای که نیت مشخصی ندارند
+# (رفعِ «بعضی سوالات رو جواب نمی‌ده»)، با احترامِ کامل به ضدتکرار.
+FRIENDLY_FALLBACK = _env_bool("FOX_CHAT_FRIENDLY_FALLBACK", True)
+FRIENDLY_FALLBACK_MIN_CHARS = _env_int("FOX_CHAT_FALLBACK_MIN_CHARS", 4)
+
+# سقفِ پاسخ‌های اخیر که برای ضدتکرارِ «متنِ دقیق» نگه داشته می‌شود
+MAX_TEXT_MEMORY = _env_int("FOX_CHAT_TEXT_MEMORY", 10)
+
 # صف پس‌زمینه: نوشتن روی دیسک هرگز در مسیر پیام انجام نمی‌شود.
 QUEUE_CAPACITY = _env_int("FOX_CHAT_QUEUE_CAPACITY", 512)

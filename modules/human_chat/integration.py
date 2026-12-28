@@ -15,7 +15,7 @@ import logging
 import re
 import time
 
-from . import access, config, engine as engine_module, formats, texts
+from . import access, config, engine as engine_module, formats, texts, threads
 
 _LOG = logging.getLogger(__name__)
 
@@ -513,6 +513,15 @@ def offer_conversation(bot, event, chat_id, user_id, sender, clean_text,
         if not access.engine_enabled(chat_id):
             return False
         if user_id is None or not access.is_allowed(chat_id, user_id):
+            return False
+        # «فقط با ریپلای»: کاربر باید روی یکی از پیام‌های روباه ریپلای زده
+        # باشد؛ پیام‌های آزادِ گروه پاسخ نمی‌گیرند (پیش‌فرض روشن).
+        if config.REPLY_ONLY and not threads.is_reply_to_bot(event, chat_id, bot=bot):
+            _log(
+                bot,
+                f"FOX HUMAN CHAT SKIP reason=not_a_reply chat_id={chat_id} "
+                f"user_id={user_id}",
+            )
             return False
         text = str(raw_text or clean_text or "").strip()
         if not text or _looks_like_link(text) or _is_forwarded(event):

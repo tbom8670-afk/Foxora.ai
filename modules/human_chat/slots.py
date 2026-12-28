@@ -27,6 +27,9 @@ _NAME_PATTERNS = (
 
 _CITY_PATTERNS = (
     re.compile(f"^من اهل ([{PERSIAN_LETTERS}]{{2,20}})"),
+    # «من شیرازی ام» → شهر «شیراز» (وگرنه به‌اشتباه «شیرازی» نام می‌شد)
+    re.compile(f"^من ([{PERSIAN_LETTERS}]{{2,19}})ی ام$"),
+    re.compile(f"^من ([{PERSIAN_LETTERS}]{{2,19}})ی هستم$"),
     re.compile(f"^اهل ([{PERSIAN_LETTERS}]{{2,20}})"),
     re.compile(f"^شهرم ([{PERSIAN_LETTERS}]{{2,20}})$"),
 )
@@ -58,6 +61,32 @@ _H_NAMES = frozenset({
     "سعیده", "حمیده", "مجیده", "وحیده", "نادره", "پروانه", "فرزانه",
 })
 
+# واژه‌های پرسشی/عمومی که هرگز نباید «شهر»، «شغل» یا «سرگرمی» کاربر شوند.
+# بدون این فهرست، «اهل کجایی؟» («اهل» + «کجایی») به شهرِ «کجایی» تبدیل می‌شد و
+# تا آخرِ مکالمه همان پاسخ تکراری «پس کجایی‌ای هستی» فرستاده می‌شد.
+_STOP_FACTS = frozenset({
+    "کجا", "کجایی", "کجاست", "کجایید", "کدوم", "کدام", "چی", "چیه", "چیست",
+    "کی", "کیه", "چطور", "چطوری", "چرا", "چند", "چقدر", "آیا", "ایا",
+    "شهر", "شهرم", "شهرت", "خونه", "خانه", "ایران", "خارج", "همین", "همون",
+    "هستی", "نیستی", "بودی", "بگی", "بگم", "بگو", "میکنم", "میکنی", "دارم",
+    "خوبی", "خوبم", "بده", "باشه", "زندگی", "کار", "کارم", "شغلم", "چیکار",
+})
+
+
+def _questionable(value: str) -> bool:
+    """آیا این مقدار «واژهٔ پرسشی/عمومی» است و نباید در حافظه ذخیره شود؟"""
+    text = _clean(value)
+    if not text:
+        return True
+    if text in _STOP_FACTS or text in _STOP_NAMES:
+        return True
+    # «کجایی؟» و «چیه؟» و هر چیزی که علامت پرسش دارد واقعیت کاربر نیست.
+    if any(mark in text for mark in ("?", "؟", "!")):
+        return True
+    stem = text.rstrip("هی").strip()
+    return stem in _STOP_FACTS
+
+
 _STOP_NAMES = frozenset({
     "چیه", "چیست", "کیه", "کی", "خوب", "خوبم", "بده", "باشه", "این", "اون",
     "چیزی", "همین", "همون", "امروز", "دیروز", "فردا", "روباه", "ربات",
@@ -72,6 +101,11 @@ def _clean(value: str) -> str:
 def _valid_name(candidate: str) -> str | None:
     value = _clean(candidate)
     if not value or value in _STOP_NAMES:
+        return None
+    if value in _STOP_FACTS:
+        return None
+    # «شیرازی»، «تهرانی»، «دانشجویی» صفت/نسبت است، نه نامِ کوچک.
+    if len(value) >= 4 and value.endswith("ی") and not _known_name(value):
         return None
     if not _NAME_ONLY.match(value):
         return None
@@ -119,6 +153,9 @@ def extract(match_text: str) -> dict:
     text = _clean(match_text)
     if not text:
         return {}
+    # «اهل کجایی؟» / «اسم من چیه؟» سؤال است، نه اعلامِ واقعیت.
+    if text.endswith(("?", "؟")) or "?" in text:
+        return {}
     found: dict = {}
 
     for pattern in _NAME_PATTERNS:
@@ -133,7 +170,7 @@ def extract(match_text: str) -> dict:
         hit = pattern.search(text)
         if hit:
             city = _clean(hit.group(1))
-            if city and city not in _STOP_NAMES:
+            if city and not _questionable(city):
                 found["city"] = city
                 break
 
@@ -141,7 +178,7 @@ def extract(match_text: str) -> dict:
         hit = pattern.search(text)
         if hit:
             job = _clean(hit.group(1))
-            if job and job not in _STOP_NAMES and len(job) <= 30:
+            if job and not _questionable(job) and len(job) <= 30:
                 found["job"] = job
                 break
 
@@ -149,7 +186,7 @@ def extract(match_text: str) -> dict:
         hit = pattern.search(text)
         if hit:
             hobby = _clean(hit.group(1))
-            if hobby and hobby not in _STOP_NAMES and len(hobby) <= 30:
+            if hobby and not _questionable(hobby) and len(hobby) <= 30:
                 found["hobby"] = hobby
                 break
 

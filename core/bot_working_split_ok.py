@@ -1077,6 +1077,14 @@ class SoroushAntiSpamBot:
                 install_client(self)
                 self.logger.log_info(
                     f"COMMAND PHOTO WRAP AFTER RECONNECT ok={verify_wrappers(self)}")
+                from handlers.command_template_handler import (
+                    install_client as _install_template_client,
+                    verify_wrappers as _verify_template_wrappers,
+                )
+                _install_template_client(self)
+                self.logger.log_info(
+                    "COMMAND TEMPLATE WRAP AFTER RECONNECT "
+                    f"ok={_verify_template_wrappers(self)}")
             if getattr(self, "performance_monitor", None) is not None:
                 self.performance_monitor.update_client(new_client)
             self.admin_actions = AdminActions(
@@ -1350,6 +1358,14 @@ class SoroushAntiSpamBot:
         _warm_command_photos()
         from handlers.command_photo_handler import install_client as _install_photo_client
         _install_photo_client(self)
+        # 📝 همان دو کار برای قالبِ متنیِ دستورها: یک بار خواندن از فایلِ
+        # تنظیمات و یک لایهٔ سبک روی send_message (برای پیام‌های بی‌قالب بی‌اثر).
+        from handlers.command_template_handler import warm_config as _warm_command_templates
+        _warm_command_templates()
+        from handlers.command_template_handler import (
+            install_client as _install_command_template_client,
+        )
+        _install_command_template_client(self)
         # 🔎 لایهٔ عکس روی client.send_message جانشین می‌شود و لایهٔ ارسال
         # هم همان متد را می‌پیچد؛ اگر ترتیب نصب به‌هم بخورد، عکسِ دستورها
         # بی‌صدا ارسال نمی‌شود (فقط در بعضی گروه‌ها و بعد از ری‌استارت).
@@ -1365,6 +1381,19 @@ class SoroushAntiSpamBot:
         except Exception as _photo_wrap_error:
             self.logger.log_error(
                 f"COMMAND PHOTO WRAP CHECK FAILED {_photo_wrap_error!r}"
+            )
+        # 📝 همین بررسی برای لایهٔ قالبِ متنیِ دستورها.
+        try:
+            from handlers.command_template_handler import (
+                verify_wrappers as _verify_template_wrappers,
+            )
+            self.logger.log_info(
+                "COMMAND TEMPLATE WRAP "
+                f"ok={_verify_template_wrappers(self)}"
+            )
+        except Exception as _template_wrap_error:
+            self.logger.log_error(
+                f"COMMAND TEMPLATE WRAP CHECK FAILED {_template_wrap_error!r}"
             )
         # One process-wide watchdog: any AWAIT START without a terminal line
         # after (deadline + grace) is logged and its inner RPC task cancelled.

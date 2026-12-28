@@ -187,6 +187,11 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
             + config.W_CONTEXT * context_score
             + config.W_SYNTAX * syntax_score
         )
+        # «چرا؟» و «بیشتر بگو» فقط برای پیام‌های کوتاه‌اند؛ در جملهٔ کامل
+        # (مثل «چرا جواب نمیدی») نباید با نیت اصلی رقابت کنند و آن را به
+        # «سؤال روشن‌کننده» تبدیل کنند.
+        if intent.family == "followup" and len(tok.tokens) > 2:
+            total *= 0.55
         # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
         if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
             total *= 0.55

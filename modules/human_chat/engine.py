@@ -57,6 +57,33 @@ class Decision:
         }
 
 
+FRIENDLY_MARKERS = frozenset({
+    "روباه", "داداش", "رفیق", "عزیز", "جان", "گلم", "دوستم", "بچه", "داش",
+})
+
+# نیت‌هایی که «گفتهٔ دوستانه» نیستند و هرگز پاسخِ دوستانهٔ عمومی نمی‌گیرند.
+_NO_FRIENDLY = frozenset({
+    "INSULT", "RL_REQUEST", "DISAGREE", "ANGRY",
+})
+
+
+def _friendly_eligible(result, norm, tok) -> bool:
+    """آیا این پیام شایستهٔ یک پاسخِ دوستانهٔ کوتاه است؟"""
+    if not tok or not tok.tokens:
+        return False
+    if len(tok.tokens) < 2 or len(norm.match) < config.FRIENDLY_FALLBACK_MIN_CHARS:
+        return False
+    if result.serious or result.negated:
+        return False
+    top = result.candidates[0] if result.candidates else None
+    if top is not None and top.name in _NO_FRIENDLY:
+        return False
+    # پرسش، خطاب به روباه، یا جملهٔ محاوره‌ای با نشانهٔ دوستانه
+    if result.question or result.vocative:
+        return True
+    return bool(tok.token_set & FRIENDLY_MARKERS)
+
+
 def _is_command_like(tokens, match: str) -> bool:
     """آیا متن یک «دستور ربات» است که نباید گفتگو گرفته شود؟"""
     if not tokens:
@@ -205,6 +232,31 @@ class FoxHumanChat:
         session.clear_clarify()
 
         if decision_kind == "ignore":
+            # گفتهٔ دوستانه‌ای که نیتِ مشخصی ندارد: به‌جای سکوت، یک پاسخِ
+            # کوتاهِ تازه (هرگز تکراری) داده می‌شود — «بعضی سوالات رو جواب
+            # نمی‌ده» را همین مسیر می‌بندد.
+            if (_friendly_eligible(result, norm, tok)
+                    and config.FRIENDLY_FALLBACK):
+                text_out, fingerprint, question = generation.friendly_fallback(
+                    session, result, name=facts.get("name"))
+                if text_out and not session.is_repeating_text(text_out):
+                    session.record_answer(fingerprint, question, stamp, text_out)
+                    session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                    memory.mark_group_reply(chat_id, stamp)
+                    self.stats["answered"] += 1
+                    improvement.record(
+                        chat_id, user_id, norm.match, "friendly",
+                        intent=intent_name, score=score,
+                        candidates=result.candidates,
+                    )
+                    return Decision(
+                        kind="answer",
+                        text=text_out,
+                        intent=None,
+                        score=score,
+                        fingerprint=fingerprint,
+                        facts=new_facts,
+                    )
             self.stats["ignored"] += 1
             improvement.record(
                 chat_id, user_id, norm.match, "ignored",
@@ -223,6 +275,10 @@ class FoxHumanChat:
 
         if decision_kind == "clarify":
             text_out, fingerprint, question = generation.clarify(result, session, facts)
+            if session.is_repeating_text(text_out):
+                self.stats["ignored"] += 1
+                return None
+            session.record_answer(fingerprint, question, stamp, text_out)
             session.pending_until = stamp + PENDING_WINDOW_SECONDS
             session.last_bot_at = stamp
             memory.mark_group_reply(chat_id, stamp)
@@ -248,7 +304,10 @@ class FoxHumanChat:
             self.stats["ignored"] += 1
             return None
 
-        session.record_answer(fingerprint, question, stamp)
+        if session.is_repeating_text(text_out):
+            self.stats["ignored"] += 1
+            return None
+        session.record_answer(fingerprint, question, stamp, text_out)
         session.pending_until = stamp + PENDING_WINDOW_SECONDS
         memory.mark_group_reply(chat_id, stamp)
         self.stats["answered"] += 1

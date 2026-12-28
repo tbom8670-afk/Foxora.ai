@@ -311,6 +311,9 @@ def classify_priority(text, event=None):
         from handlers.command_photo_handler import photo_for
         if photo_for(raw) is not None:
             return PRIORITY_COMMAND, LANE_COMMAND
+        from handlers.command_template_handler import has_template
+        if has_template(raw):
+            return PRIORITY_COMMAND, LANE_COMMAND
     except Exception:
         pass
     # فراخوانی مستقیم روباه نباید پشت موج پیام‌های عادی بماند.

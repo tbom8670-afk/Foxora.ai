@@ -12,7 +12,18 @@ from __future__ import annotations
 import time
 from collections import deque
 
+import re
+
 from . import config
+
+_SPACE_RE = re.compile(r"\s+")
+
+
+def normalize_text(text: str) -> str:
+    """کلید مقایسهٔ جمله: فاصله‌ها، نیم‌فاصله و اعرابِ اضافی یکسان می‌شوند."""
+    value = str(text or "").replace("\u200c", " ").replace("ي", "ی").replace("ك", "ک")
+    value = _SPACE_RE.sub(" ", value)
+    return value.strip().lower()
 
 
 class Session:
@@ -23,7 +34,7 @@ class Session:
         "turns", "topics", "last_intent", "last_family", "last_question",
         "pending_clarify", "pending_reply", "responses", "asked_questions",
         "tone", "humor", "facts", "topic_switches", "answered",
-        "pending_until",
+        "pending_until", "texts",
     )
 
     def __init__(self, chat_id, user_id, *, now: float | None = None) -> None:
@@ -47,6 +58,8 @@ class Session:
         self.facts: dict = {}
         self.topic_switches = 0
         self.answered = 0
+        # متنِ دقیقِ پاسخ‌های اخیر: ضدتکرارِ جمله‌به‌جمله (نه فقط اثرانگشت)
+        self.texts: deque = deque(maxlen=config.MAX_TEXT_MEMORY)
         # پنجرهٔ کوتاه «در حال ارسال» تا دو پاسخ هم‌زمان برای یک نشست ساخته نشود
         self.pending_until = 0.0
 
@@ -74,8 +87,10 @@ class Session:
         return shifted
 
     def record_answer(self, fingerprint: str, question: str | None,
-                      now: float) -> None:
+                      now: float, text: str | None = None) -> None:
         self.responses.append(fingerprint)
+        if text:
+            self.texts.append(normalize_text(text))
         if question:
             self.last_question = question
             self.asked_questions.append(question)
@@ -85,6 +100,12 @@ class Session:
     # -- کارهای تصمیم ------------------------------------------------------
     def is_repeating(self, fingerprint: str) -> bool:
         return fingerprint in self.responses
+
+    def is_repeating_text(self, text: str) -> bool:
+        """آیا همین جمله (کلمه‌به‌کلمه) اخیراً برای همین کاربر فرستاده شده؟"""
+        if not text:
+            return False
+        return normalize_text(text) in self.texts
 
     def context_affinity(self, intent_name: str, family: str) -> float:
         """امتیاز C فرمول: چقدر این نیت با موضوع جاری مکالمه هم‌خوان است."""

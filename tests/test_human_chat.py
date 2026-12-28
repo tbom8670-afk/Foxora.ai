@@ -39,9 +39,13 @@ from modules.human_chat import (  # noqa: E402
     slots,
     storage,
     texts,
+    threads,
     tokenizer,
     understanding,
 )
+
+BOT_MESSAGE_ID = 900
+BOT_MESSAGE = SimpleNamespace(id=BOT_MESSAGE_ID)
 
 OWNER_ID = 424242
 STRANGER_ID = 909090
@@ -76,13 +80,14 @@ class FakeMessage:
 
 
 class FakeReplyTo:
-    def __init__(self, message_id):
+    def __init__(self, message_id, from_id=None):
         self.reply_to_msg_id = message_id
+        self.from_id = from_id
 
 
 class FakeEvent:
     def __init__(self, text="", *, chat_id=GROUP, user_id=OWNER_ID,
-                 is_private=False, message_id=1, replied=None,
+                 is_private=False, message_id=1, replied=BOT_MESSAGE,
                  fwd_from=None, chat_title="گروه تست"):
         self.chat_id = chat_id
         self.is_private = is_private
@@ -90,7 +95,8 @@ class FakeEvent:
         self.sender = SimpleNamespace(id=user_id, username=None, first_name="کاربر")
         self.chat = SimpleNamespace(id=chat_id, title=chat_title)
         self.message = FakeMessage(message_id, text, user_id, fwd_from)
-        self.reply_to = FakeReplyTo(replied.id) if replied is not None else None
+        self.reply_to = (FakeReplyTo(replied.id, getattr(replied, "from_id", None))
+                         if replied is not None else None)
         self.reply_to_msg_id = replied.id if replied is not None else None
         self._replied = replied
         self.sent = []
@@ -145,6 +151,9 @@ def isolated(tmp_path, monkeypatch):
 
     storage.reset_for_tests()
     memory.reset_for_tests()
+    threads.reset_for_tests()
+    # پیامِ روباه که کاربران رویش ریپلای می‌زنند (قاعدهٔ «فقط با ریپلای»)
+    threads.register_bot_message(GROUP, BOT_MESSAGE_ID)
     engine_module.reset_for_tests()
     improvement.reset_for_tests()
     chat_queue.reset_for_tests()
@@ -163,6 +172,7 @@ def isolated(tmp_path, monkeypatch):
     yield
     storage.reset_for_tests()
     memory.reset_for_tests()
+    threads.reset_for_tests()
     chat_queue.reset_for_tests()
 
 
@@ -856,6 +866,9 @@ class TestCoreWiring:
         assert "simple_reply = None if _fox_chat_claimed else SIMPLE_REPLIES.get(clean_text)" in source
         # هیچ مسیر PV به موتور داده نمی‌شود
         assert source.count('if not getattr(event, "is_private", False):') > 0
+        # «فقط با ریپلای»: شناسهٔ پیامِ ربات برای تشخیص نوبتِ گفتگو ثبت می‌شود
+        assert "modules.human_chat import threads" in source
+        assert "_fox_threads.register_bot_message(" in source
 
     def test_handler_module_still_imports(self):
         import importlib
@@ -863,3 +876,153 @@ class TestCoreWiring:
         module = importlib.import_module("handlers.message_handler")
         assert hasattr(module, "handle_new_message")
         assert hasattr(module, "_schedule_reply")
+
+
+# ---------------------------------------------------------------------------
+# «فقط با ریپلای» — پیام آزاد گروه پاسخ نمی‌گیرد، ریپلای روی روباه پاسخ می‌گیرد
+# ---------------------------------------------------------------------------
+class TestReplyOnly:
+    def _allow(self):
+        _grant()
+
+    def test_20_free_message_is_ignored(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID, replied=None)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False
+        assert event.sent == []
+
+    def test_21_reply_to_bot_is_answered(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID)  # ریپلای روی BOT_MESSAGE
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is True and event.sent
+
+    def test_22_reply_sender_id_is_enough_even_if_not_registered(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        bot = FakeBot()
+        bot.bot_account_id = 777
+        event = FakeEvent(
+            "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+            replied=SimpleNamespace(id=5555, from_id=SimpleNamespace(user_id=777)),
+        )
+        claimed = integration.offer_conversation(
+            bot, event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is True
+        # از این به بعد همان پیام در رجیستری شناخته می‌شود (بدون RPC)
+        assert threads.is_bot_message(GROUP, 5555) is True
+
+    def test_23_reply_to_another_user_is_ignored(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        self._allow()
+        bot = FakeBot()
+        bot.bot_account_id = 777
+        event = FakeEvent(
+            "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+            replied=SimpleNamespace(id=5556, from_id=SimpleNamespace(user_id=12345)),
+        )
+        claimed = integration.offer_conversation(
+            bot, event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False and event.sent == []
+
+    def test_24_strict_mode_blocks_unknown_sender(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", True)
+        monkeypatch.setattr(config, "REPLY_ONLY_STRICT", True)
+        self._allow()
+        event = FakeEvent(
+            "روباه چیکار میکنی؟", user_id=FRIEND_ID,
+            replied=SimpleNamespace(id=5557),  # فرستنده نامعلوم
+        )
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is False and event.sent == []
+
+    def test_25_reply_only_can_be_disabled(self, monkeypatch):
+        monkeypatch.setattr(config, "REPLY_ONLY", False)
+        self._allow()
+        event = FakeEvent("روباه چیکار میکنی؟", user_id=FRIEND_ID, replied=None)
+        claimed = integration.offer_conversation(
+            FakeBot(), event, GROUP, FRIEND_ID, event.sender,
+            event.message.message, event.message.message, schedule_reply=scheduled,
+        )
+        assert claimed is True
+
+
+def _grant():
+    from modules.human_chat import access as _access
+    _access.set_engine_enabled(GROUP, True, OWNER_ID, "owner")
+    return _access.grant(GROUP, FRIEND_ID, "friend", OWNER_ID)
+
+
+# ---------------------------------------------------------------------------
+# کیفیت پاسخ: خطای «اهل کجایی» → شهرِ «کجایی»، تکرار عین جمله، پوشش سؤال‌ها
+# ---------------------------------------------------------------------------
+class TestAnswerQuality:
+    def _session(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_30_city_question_never_becomes_a_user_fact(self):
+        engine = self._session()
+        engine.consider(GROUP, FRIEND_ID, "اهل کجایی؟", now=1000.0)
+        assert "city" not in memory.facts(GROUP, FRIEND_ID)
+
+    def test_31_city_question_does_not_echo_a_fake_city(self):
+        engine = self._session()
+        decision = engine.consider(GROUP, FRIEND_ID, "اهل کجایی؟", now=1000.0)
+        assert decision is not None
+        assert "کجایی‌ای هستی" not in decision.text
+        assert "کجاییای هستی" not in decision.text
+        assert decision.intent != "CITY_SET"
+
+    def test_32_same_message_never_gets_identical_answer_twice(self):
+        engine = self._session()
+        answers = []
+        for index in range(6):
+            decision = engine.consider(GROUP, FRIEND_ID, "روباه چیکار میکنی؟",
+                                       now=2000.0 + index * 10)
+            if decision is not None and decision.text:
+                answers.append(decision.text)
+        assert len(answers) >= 3
+        assert len(set(answers)) == len(answers)  # هیچ جملهٔ تکراری
+
+    def test_33_family_and_complaint_questions_are_answered(self):
+        engine = self._session()
+        for index, text in enumerate((
+            "مامانت کجاست؟",
+            "چرا جواب نمیدی؟",
+            "یه سوال دارم",
+            "شیراز میدونی کجاست؟",
+            "خانواده داری؟",
+        )):
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=3000.0 + index * 10)
+            assert decision is not None, text
+            assert decision.text and "{" not in decision.text, text
+
+    def test_34_unknown_friendly_question_still_gets_an_answer(self):
+        engine = self._session()
+        decision = engine.consider(
+            GROUP, FRIEND_ID, "روباه نظرت دربارهٔ کتاب خوندن چیه؟", now=4000.0)
+        assert decision is not None and decision.text
+
+    def test_35_serious_talk_is_not_joked_about(self):
+        engine = self._session()
+        decision = engine.consider(
+            GROUP, FRIEND_ID, "روباه یه مشکلی برام پیش اومده که جدیه", now=5000.0)
+        if decision is not None:
+            assert "😂" not in decision.text

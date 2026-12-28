@@ -57,6 +57,42 @@ FALLBACKS = (
     "من یه روباهم دیگه، این جمله رو نفهمیدم 🦊 بیشتر توضیح می‌دی؟",
 )
 
+# پاسخِ «دوستانه» برای گفته‌های محاوره‌ای بی‌نیت (نه اعتراف به نفهمیدن).
+FRIENDLY_FALLBACKS = (
+    "چه حرف قشنگی {name} 🦊",
+    "داری راست می‌گی رفیق، منم همین‌جوری فکر می‌کنم",
+    "خب بگو ببینم {name}، بیشتر توضیح بده",
+    "ای بابا، این چیزیه که گفتی؛ باحاله 😄",
+    "من پایه‌ام {name}، بشین بگو",
+    "باحال گفتی {name} 😁",
+    "هوم، بهش فکر می‌کنم؛ تو چی می‌گی؟",
+    "دقیقاً {name}! همینه",
+    "چه خبر خوبی؛ خوشحال شدم 🦊",
+    "رفیق، حرفات برای من همیشه شنیدنیه 😄",
+    "چشم، حساب کن گفتی و منم گوش دادم 🦊",
+    "می‌دونی چیه {name}؟ راستش خوشم اومد",
+)
+
+FRIENDLY_QUESTIONS = (
+    "بیشتر بگو 🦊",
+    "بعدش چی شد؟",
+    "الان چه حالی داری؟",
+    "تو چی فکر می‌کنی؟",
+    "امروز چه خبر؟",
+)
+
+# بازگویی‌های کوتاهِ تازه وقتی همهٔ ترکیب‌های یک نیت تکرار شده‌اند.
+SHORT_VARIATIONS = (
+    "ها، چه جالب 🦊",
+    "جدی می‌گی؟ 😄",
+    "خب، ادامه بده",
+    "من گوش می‌دم، بگو 🦊",
+    "عجب! بعدش؟",
+    "هوم، باحاله 😁",
+    "داری چیز جدیدی می‌گی",
+    "نوکرتم رفیق 🦊",
+)
+
 # برچسب فارسی نیت‌ها برای پرسش روشن‌کننده (نه نام فنی)
 INTENT_LABELS = {
     "GREETING": "سلام کردن",
@@ -98,6 +134,11 @@ INTENT_LABELS = {
     "FOLLOWUP_MORE": "توضیح بیشتر",
     "FOLLOWUP_MEANING": "معنی",
     "OPINION_ASK": "نظر",
+    "ASK_FAMILY": "خانواده",
+    "ASK_QUESTION_OFFER": "سؤال پرسیدن",
+    "COMPLAIN_NO_ANSWER": "گلایه از جواب ندادن",
+    "PLACE_ASK": "شناختن شهرها",
+    "ASK_HOMETOWN": "شهر و خونهٔ من",
 }
 
 _SLOT_RE = re.compile(r"\{(\w+)\}")
@@ -253,33 +294,48 @@ def build(intent_name: str, understanding, session, tone, facts) -> tuple[str, s
     openers = OPENERS.get(tone.humor, OPENERS[3])
     emojis = TRAIL_EMOJI if tone.humor >= 2 else ("", "")
 
-    for _attempt in range(8):
+    attempts = max(16, min(48, 6 * len(cores) * max(1, len(openers))))
+    for _attempt in range(attempts):
         core_index, core = _RNG.choice(cores)
         opener = _RNG.choice(openers)
         question = None
         if intent.questions and _RNG.random() < config.FOLLOWUP_PROBABILITY:
             question = _pick_question(intent, session, values)
         emoji = _RNG.choice(emojis)
+        if opener and core.lower().startswith(opener.lower()):
+            opener = ""  # «راستش راستش …» هرگز ساخته نمی‌شود
         parts = [opener, core]
         if emoji and emoji not in core and not _has_emoji(core):
             parts.append(emoji)
-        if question and not _repeats(core, question):
+        # اگر خودِ هسته با سؤال تمام شده، سؤالِ دوم اضافه نمی‌شود.
+        core_is_question = core.rstrip().endswith(("?", "؟"))
+        if question and not core_is_question and not _repeats(core, question):
             parts.append(question)
         text = _polish(" ".join(part for part in parts if part))
         fingerprint = f"{intent.name}|{core_index}|{openers.index(opener)}|{question}"
-        if not session.is_repeating(fingerprint):
+        if session.is_repeating(fingerprint) or session.is_repeating_text(text):
+            continue
+        return text, fingerprint, question
+
+    # همهٔ ترکیب‌ها تکراری شدند: واریاسیون ساختاری (سؤال اول، سپس هسته)
+    for _attempt in range(max(8, len(cores) * 3)):
+        core_index, core = _RNG.choice(cores)
+        question = _pick_question(intent, session, values)
+        if question and not core.rstrip().endswith(("?", "؟")):
+            text = _polish(f"{question} {core}")
+            fingerprint = f"{intent.name}|{core_index}|shift|{question}"
+        else:
+            text = _polish(core)
+            fingerprint = f"{intent.name}|{core_index}|plain|"
+        if not session.is_repeating_text(text):
             return text, fingerprint, question
 
-    # همهٔ ترکیب‌های تازه تمام شد: واریاسیون ساختاری (سؤال اول، سپس هسته)
-    core_index, core = _RNG.choice(cores)
-    question = _pick_question(intent, session, values)
-    if question:
-        text = _polish(f"{question} {core}")
-        fingerprint = f"{intent.name}|{core_index}|shift|{question}"
-    else:
-        text = _polish(core)
-        fingerprint = f"{intent.name}|{core_index}|plain|"
-    return text, fingerprint, question
+    # آخرین مرحله: بازگوییِ کوتاه و تازه (هرگز همان جملهٔ قبلی)
+    for _attempt in range(12):
+        text = _polish(_RNG.choice(SHORT_VARIATIONS))
+        if not session.is_repeating_text(text):
+            return text, "variation", None
+    return _polish(_RNG.choice(SHORT_VARIATIONS)), "variation", None
 
 
 def clarify(understanding, session, facts) -> tuple[str, str, None]:
@@ -289,23 +345,63 @@ def clarify(understanding, session, facts) -> tuple[str, str, None]:
         INTENT_LABELS.get(candidate.name, candidate.name)
         for candidate in understanding.candidates[:2]
     ]
+    # اگر برچسب فارسیِ یک نیت تعریف نشده باشد، نامِ فنیِ انگلیسی هرگز به
+    # کاربر نشان داده نمی‌شود؛ همان جملهٔ عمومی استفاده می‌شود.
+    if any(not label or any("a" <= ch.lower() <= "z" for ch in label)
+           for label in labels):
+        labels = []
+    pool = []
     if len(labels) >= 2 and labels[0] != labels[1]:
-        template = _RNG.choice(CLARIFY_TEMPLATES)
-        text = template.format(
-            name=values.get("name") or "رفیق",
-            first=labels[0],
-            second=labels[1],
-        )
-    else:
-        text = _RNG.choice(CLARIFY_SINGLE)
-    text = _polish(text)
+        for template in CLARIFY_TEMPLATES:
+            pool.append(template.format(
+                name=values.get("name") or "رفیق",
+                first=labels[0],
+                second=labels[1],
+            ))
+    pool.extend(CLARIFY_SINGLE)
+    text = None
+    for _attempt in range(len(pool) * 2):
+        candidate = _polish(_RNG.choice(pool))
+        if not session.is_repeating_text(candidate):
+            text = candidate
+            break
+    if text is None:
+        # همهٔ پرسش‌های روشن‌کننده تکراری بودند → جملهٔ تازهٔ کوتاه
+        for _attempt in range(12):
+            candidate = _polish(_RNG.choice(SHORT_VARIATIONS))
+            if not session.is_repeating_text(candidate):
+                text = candidate
+                break
+    if text is None:
+        text = _polish(_RNG.choice(SHORT_VARIATIONS))
     session.set_clarify([candidate.name for candidate in understanding.candidates[:2]])
     return text, "clarify", None
 
 
 def fallback(session, understanding=None) -> tuple[str, str, None]:
-    text = _RNG.choice(FALLBACKS)
-    return _polish(text), "fallback", None
+    for _attempt in range(len(FALLBACKS) * 2):
+        text = _polish(_RNG.choice(FALLBACKS))
+        if not session.is_repeating_text(text):
+            return text, "fallback", None
+    return _polish(_RNG.choice(FALLBACKS)), "fallback", None
+
+
+def friendly_fallback(session, understanding=None, *, name=None) -> tuple[str, str, str | None]:
+    """پاسخِ دوستانه برای گفته‌ای که نیتِ مشخصی ندارد (ضدتکرار و کوتاه)."""
+    question = None
+    if _RNG.random() < config.FOLLOWUP_PROBABILITY:
+        question = _RNG.choice(FRIENDLY_QUESTIONS)
+    for _attempt in range(len(FRIENDLY_FALLBACKS) * 3):
+        core = _RNG.choice(FRIENDLY_FALLBACKS)
+        if name and _RNG.random() < 0.5:
+            core = core.replace("{name}", str(name))
+        core = core.replace("{name}", "رفیق")
+        text = _polish(core)
+        if question and _RNG.random() < 0.5 and not _repeats(core, question):
+            text = _polish(f"{text} {question}")
+        if not session.is_repeating_text(text):
+            return text, "friendly", question
+    return _polish(_RNG.choice(FRIENDLY_FALLBACKS).replace("{name}", "رفیق")), "friendly", None
 
 
 def greeting_fallback() -> str:
