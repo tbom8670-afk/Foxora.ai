@@ -1104,3 +1104,84 @@ class TestEmotionalRegister:
         result = understanding.classify(tok, norm, memory.session(GROUP, FRIEND_ID))
         assert result.best == "SULK_AT_BOT"
         assert result.decision == "answer"
+
+
+# ---------------------------------------------------------------------------
+# توهین/تمسخر، دانشِ علمی، قابلیت‌ها و خطِ «خارج از ذهنِ روباه»
+# ---------------------------------------------------------------------------
+class TestInsultMockAndKnowledge:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def test_50_insult_gets_a_sharp_reply_not_an_apology(self):
+        engine = self._engine()
+        stamp = 30_000.0
+        for text in ("احمقی روباه", "بیعرضه", "کودن"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent == "INSULT", (text, decision.intent)
+            assert "عذر می‌خوام" not in decision.text and "شرمنده" not in decision.text
+
+    def test_51_mockery_gets_a_funny_comeback_and_never_repeats(self):
+        engine = self._engine()
+        stamp = 31_000.0
+        seen = set()
+        for _ in range(4):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, "مسخره‌ای ها", now=stamp)
+            assert decision is not None
+            assert decision.intent == "MOCK_BACK"
+            seen.add(decision.text)
+        assert len(seen) >= 3, seen
+
+    def test_52_science_questions_are_answered_locally(self):
+        engine = self._engine()
+        stamp = 32_000.0
+        for text, needle in (("چرا آسمان آبی است؟", "آبی"),
+                             ("قانون جاذبه چیه؟", "جاذبه"),
+                             ("دایناسورها چرا منقرض شدن؟", "دایناسور")):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert needle in decision.text, (text, decision.text)
+
+    def test_53_unknown_question_uses_the_fox_line(self):
+        engine = self._engine()
+        decision = engine.consider(
+            GROUP, FRIEND_ID, "نظریه ریسمان رو توضیح بده", now=33_000.0)
+        assert decision is not None
+        assert "هوش روباه" in decision.text or "دایرةالمعارف" in decision.text
+
+    def test_54_capability_answer_uses_real_command_registry(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "چه کارهایی بلدی؟", now=34_000.0)
+        assert decision is not None
+        assert "لیست ادمینی" in decision.text
+        from modules.human_chat import capabilities
+
+        assert capabilities.command_count() > 0
+
+    def test_55_command_explain_comes_from_the_registry(self):
+        engine = self._engine()
+        decision = engine.consider(
+            GROUP, FRIEND_ID, "دستور قفل چیکار میکنه؟", now=35_000.0)
+        assert decision is not None and "قفل" in decision.text
+
+    def test_56_intro_answers_with_identity(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "خودت رو معرفی کن", now=36_000.0)
+        assert decision is not None and "روباه" in decision.text
+
+    def test_57_name_is_learned_from_a_phrase_and_from_a_full_sentence(self):
+        engine = self._engine()
+        decision = engine.consider(GROUP, FRIEND_ID, "روباه به من بگو امیر", now=37_000.0)
+        assert decision is not None
+        assert memory.facts(GROUP, FRIEND_ID).get("name") == "امیر"
+
+        decision = engine.consider(
+            GROUP, FRIEND2_ID, "اسم من محمد هست تو اسمت چیه؟", now=37_010.0)
+        assert decision is not None
+        assert memory.facts(GROUP, FRIEND2_ID).get("name") == "محمد"
+        assert "روباه" in decision.text  # روباه خودش را هم معرفی می‌کند

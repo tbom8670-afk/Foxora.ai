@@ -18,9 +18,11 @@ from dataclasses import dataclass, field
 
 from . import (
     access,
+    capabilities,
     config,
     generation,
     improvement,
+    knowledge,
     memory,
     normalizer,
     personality,
@@ -65,6 +67,68 @@ FRIENDLY_MARKERS = frozenset({
 _NO_FRIENDLY = frozenset({
     "INSULT", "RL_REQUEST", "DISAGREE", "ANGRY",
 })
+
+
+_BOT_NAME_ASK = ("اسمت چیه", "اسم تو چیه", "تو اسمت چیه", "اسم شما چیه")
+
+
+def _asks_bot_name(text: str) -> bool:
+    flat = str(text or "").replace("\u200c", " ").replace("ي", "ی").replace("ك", "ک")
+    return any(probe in flat for probe in _BOT_NAME_ASK)
+
+
+_EXPLAIN_MARKERS = ("چیکار", "چه کار", "چیه", "چیست", "چطور کار", "چجوری کار",
+                    "کار میکنه", "کار می‌کنه", "یعنی چی", "توضیح بده", "بگو چیه")
+_UNKNOWN_ASK_MARKERS = ("توضیح بده", "یعنی چی", "یعنی چی؟", "میخوام بدونم",
+                        "می‌خوام بدونم", "بگو چیه", "بلد نیستی")
+
+#: نیت‌هایی که هرگز پاسخِ گرمِ عمومی/شفاف‌سازی نمی‌گیرند و همیشه با خودشان جواب می‌دهند.
+_STRICT_INTENTS = frozenset({"INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT"})
+
+
+def _is_question_like(result, match_text: str) -> bool:
+    if result.question:
+        return True
+    return any(marker in match_text for marker in _UNKNOWN_ASK_MARKERS)
+
+
+def _dynamic_answer(intent_name, result, match_text, session, facts):
+    """پاسخ‌هایی که از دادهٔ خودِ پروژه/بانکِ محلی ساخته می‌شوند."""
+    try:
+        # توهین/تمسخر هرگز نباید پاسخِ ملایم یا دانشِ عمومی بگیرد
+        if intent_name in {"INSULT", "INSULT_MILD", "MOCK_BACK"}:
+            return None
+        # «دستور قفل چیکار میکنه؟» → توضیح از هندلرِ واقعیِ همان دستور
+        if any(marker in match_text for marker in _EXPLAIN_MARKERS):
+            name = capabilities.find_command_in(match_text)
+            if name:
+                text = capabilities.explain_command(name)
+                if text:
+                    return f"{text} 🦊", f"command_explain:{name}", None
+        # «اسم من محمد هست، تو اسمت چیه؟» → اسم یاد گرفته شود و روباه خودش را بگوید
+        if facts.get("name") and _asks_bot_name(match_text):
+            return generation.build("NAME_INTRO", result, session,
+                                    personality.Tone(humor=3, warmth=2,
+                                                     verbosity=1, serious=False),
+                                    facts)
+        if intent_name in {"ASK_CAPABILITY", "COMMAND_ASK"}:
+            text = capabilities.summary() if intent_name == "ASK_CAPABILITY" \
+                else capabilities.sections()
+            if text:
+                return f"{text} 🦊", f"capabilities:{intent_name}", None
+        if intent_name in {"SCIENCE_ASK", "FACT_REQUEST"}:
+            text = knowledge.answer(match_text) or generation.friendly_fallback(
+                session, result, name=facts.get("name"))[0]
+            if text:
+                return text, "knowledge", None
+        # پرسشِ علمی/دانستنی که نیتِ مشخصی نگرفت
+        if _is_question_like(result, match_text) or result.decision in {"ignore", "clarify"}:
+            text = knowledge.answer(match_text)
+            if text:
+                return text, "knowledge", None
+    except Exception:
+        return None
+    return None
 
 
 def _dominant(result) -> bool:
@@ -180,6 +244,8 @@ class FoxHumanChat:
             from modules import did_you_know
 
             did_you_know.get_fact()
+            # فهرستِ واقعیِ دستورها (برای «چه دستوراتی داری؟») یک بار ساخته شود
+            capabilities.warmup()
             # گرم‌کردن مسیر پردازش یک پیام نمونه
             norm = normalizer.normalize("سلام روباه چطوری")
             tok = tokenizer.tokenize(norm.match)
@@ -260,10 +326,46 @@ class FoxHumanChat:
         session.record_turn(intent_name, result.family, score, stamp)
         session.clear_clarify()
 
+        # ۰) پاسخ‌های داینامیکِ محلی (بدون API): دانشِ عمومی و قابلیت‌های خودِ ربات
+        dynamic = _dynamic_answer(intent_name, result, norm.match, session, facts)
+        if dynamic is not None:
+            dyn_text, dyn_fp, dyn_question = dynamic
+            if dyn_text and not session.is_repeating_text(dyn_text):
+                session.record_answer(dyn_fp, dyn_question, stamp, dyn_text)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "answered",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=dyn_text, intent=intent_name,
+                    score=max(score, config.ANSWER_THRESHOLD),
+                    fingerprint=dyn_fp, facts=new_facts,
+                )
+
         if decision_kind == "ignore":
             # گفتهٔ دوستانه‌ای که نیتِ مشخصی ندارد: به‌جای سکوت، یک پاسخِ
             # کوتاهِ تازه (هرگز تکراری) داده می‌شود — «بعضی سوالات رو جواب
             # نمی‌ده» را همین مسیر می‌بندد.
+            if (_is_question_like(result, norm.match) and config.FRIENDLY_FALLBACK
+                    and intent_name not in _STRICT_INTENTS):
+                text_out, fingerprint, question = generation.out_of_scope(session)
+                if text_out and not session.is_repeating_text(text_out):
+                    session.record_answer(fingerprint, question, stamp, text_out)
+                    session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                    memory.mark_group_reply(chat_id, stamp)
+                    self.stats["answered"] += 1
+                    improvement.record(
+                        chat_id, user_id, norm.match, "out_of_scope",
+                        intent=intent_name, score=score,
+                        candidates=result.candidates,
+                    )
+                    return Decision(
+                        kind="answer", text=text_out, intent=None, score=score,
+                        fingerprint=fingerprint, facts=new_facts,
+                    )
             if (_friendly_eligible(result, norm, tok, session)
                     and config.FRIENDLY_FALLBACK):
                 text_out, fingerprint, question = generation.friendly_fallback(
@@ -317,6 +419,41 @@ class FoxHumanChat:
                 return Decision(
                     kind="answer", text=text_out, intent=intent_name,
                     score=score, fingerprint=fingerprint, facts=new_facts,
+                )
+
+        if decision_kind == "clarify" and intent_name in _STRICT_INTENTS:
+            text_out, fingerprint, question = generation.build(
+                intent_name, result, session, tone, facts)
+            if text_out and not session.is_repeating_text(text_out):
+                session.record_answer(fingerprint, question, stamp, text_out)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "answered",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=text_out, intent=intent_name, score=score,
+                    fingerprint=fingerprint, facts=new_facts,
+                )
+
+        if (decision_kind == "clarify" and config.FRIENDLY_FALLBACK
+                and _is_question_like(result, norm.match)
+                and intent_name not in _STRICT_INTENTS):
+            text_out, fingerprint, _q = generation.out_of_scope(session)
+            if text_out and not session.is_repeating_text(text_out):
+                session.record_answer(fingerprint, None, stamp, text_out)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "out_of_scope",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=text_out, intent=intent_name, score=score,
+                    fingerprint=fingerprint, facts=new_facts,
                 )
 
         if decision_kind == "clarify" and not result.question and config.FRIENDLY_FALLBACK:

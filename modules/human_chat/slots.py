@@ -16,6 +16,14 @@ _NAME_ONLY = re.compile(f"^[{PERSIAN_LETTERS}]{{2,20}}$")
 _DIGITS = re.compile(r"[0-9]{1,3}")
 
 _NAME_PATTERNS = (
+    # «به من بگو امیر» / «منو امیر صدا کن» / «اسم من محمد هست»
+    re.compile(f"^به من بگو ([{PERSIAN_LETTERS}]{{2,20}})$"),
+    re.compile(f"^منو ([{PERSIAN_LETTERS}]{{2,20}}) صدا کن$"),
+    re.compile(f"^منو ([{PERSIAN_LETTERS}]{{2,20}}) خطاب کن$"),
+    re.compile(f"^اسم من ([{PERSIAN_LETTERS}]{{2,20}}) هست$"),
+    re.compile(f"^اسم من ([{PERSIAN_LETTERS}]{{2,20}}) است$"),
+    re.compile(f"^اسمم ([{PERSIAN_LETTERS}]{{2,20}}) هست$"),
+    re.compile(f"^من ([{PERSIAN_LETTERS}]{{2,20}}) هستم$"),
     re.compile(f"^اسم من ([{PERSIAN_LETTERS}]{{2,20}})$"),
     re.compile(f"^اسمم ([{PERSIAN_LETTERS}]{{2,20}})(?:ه|است)?$"),
     re.compile(f"^من ([{PERSIAN_LETTERS}]{{2,20}}) هستم$"),
@@ -165,6 +173,20 @@ def extract(match_text: str) -> dict:
             if name:
                 found["name"] = name
                 break
+    if "name" not in found:
+        # «روباه به من بگو امیر» / «اسم من محمد هست تو اسمت چیه» — نامِ معتبر
+        # وسطِ جمله هم پذیرفته می‌شود.
+        for loose_pattern in (
+            f"به من بگو ([{PERSIAN_LETTERS}]{{2,20}})",
+            f"اسم من ([{PERSIAN_LETTERS}]{{2,20}})(?: هست| است|$| ،)",
+            f"اسمم ([{PERSIAN_LETTERS}]{{2,20}})(?: هست| است|$| ،)",
+        ):
+            loose = re.search(loose_pattern, text)
+            if loose:
+                name = _valid_name(loose.group(1))
+                if name:
+                    found["name"] = name
+                    break
 
     for pattern in _CITY_PATTERNS:
         hit = pattern.search(text)

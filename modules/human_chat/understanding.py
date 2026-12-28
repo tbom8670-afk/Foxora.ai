@@ -141,9 +141,15 @@ def _keyword_score(intent, tok: Tokenized) -> float:
     return min(1.0, 0.75 * max(hits) + 0.25 * coverage)
 
 
-def _pattern_score(intent, tok: Tokenized) -> float:
-    """بهترین تطبیق الگوی جمله؛ الگوی بلندتر امتیاز بیشتری می‌گیرد."""
+def _pattern_score(intent, tok: Tokenized, match_text: str = "") -> float:
+    """بهترین تطبیق الگوی جمله؛ الگوی بلندتر امتیاز بیشتری می‌گیرد.
+
+    علاوه بر n-gram توکن‌ها، خودِ عبارت در متنِ نرمال‌شده هم جست‌وجو می‌شود؛
+    چون ریشه‌یابی «می‌کنی» را به «کن» تبدیل می‌کند و الگوی چندواژه‌ایِ اصلی
+    دیگر با n-gram جور نمی‌شود («چجوری کار می‌کنی»).
+    """
     best = 0.0
+    flat_text = str(match_text or "")
     for phrase in intent.phrases:
         flat = str(phrase).replace(" ", "_")
         if (
@@ -154,6 +160,11 @@ def _pattern_score(intent, tok: Tokenized) -> float:
         ):
             size = flat.count("_") + 1
             best = max(best, min(1.0, 0.55 + 0.15 * size))
+        elif flat_text:
+            probe = str(phrase).replace("_", " ")
+            if probe and probe in flat_text:
+                size = probe.count(" ") + 1
+                best = max(best, min(1.0, 0.55 + 0.15 * size))
     return best
 
 
@@ -203,7 +214,7 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
     penalized_followup = set()
     for intent in intents_module.INTENTS:
         keyword_score = _keyword_score(intent, tok)
-        pattern_score = _pattern_score(intent, tok)
+        pattern_score = _pattern_score(intent, tok, norm.match)
         if keyword_score <= 0.0 and pattern_score <= 0.0:
             continue
         context_score = session.context_affinity(intent.name, intent.family)
@@ -220,6 +231,10 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
         if intent.family == "followup" and len(tok.tokens) > 2:
             total *= 0.55
             penalized_followup.add(intent.name)
+        # تطبیقِ کاملِ یک عبارت، برندهٔ برابرهاست: «چجوری کار میکنی» نباید به
+        # نیتِ عمومیِ کار یا سؤال روشن‌کننده برود.
+        if pattern_score >= 0.999:
+            total += 0.10
         # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
         if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
             total *= 0.55

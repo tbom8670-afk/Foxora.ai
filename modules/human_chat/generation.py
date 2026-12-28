@@ -91,6 +91,13 @@ FRIENDLY_QUESTIONS = (
     "امروز چه خبر؟",
 )
 
+# پاسخِ پرسش‌هایی که بیرون از دانشِ محلیِ روباه است (بدون ادعا و بدون سرهم‌بندی)
+OUT_OF_SCOPE = (
+    "مگه هوش مصنوعی گیر آوردی؟ دوست من؛ من یک هوش روباه دوستانه هستم 🦊",
+    "هوووم، این یکی از ذهنِ روباه بیرونه 😅 من یه هوش روباهِ دوستانه‌ام، نه هوش مصنوعی",
+    "این سؤال رو نمی‌تونم جواب بدم رفیق؛ من روباهم، نه دایرةالمعارف 🦊",
+)
+
 # بازگویی‌های کوتاهِ تازه وقتی همهٔ ترکیب‌های یک نیت تکرار شده‌اند.
 SHORT_VARIATIONS = (
     "ها، چه جالب 🦊",
@@ -425,6 +432,15 @@ def fallback(session, understanding=None) -> tuple[str, str, None]:
         if not session.is_repeating_text(text):
             return text, "fallback", None
     return _polish(_RNG.choice(FALLBACKS)), "fallback", None
+
+
+def out_of_scope(session) -> tuple[str, str, None]:
+    """خطِ ثابتِ «خارج از ذهنِ روباه» با پرهیز از تکرار."""
+    for _attempt in range(len(OUT_OF_SCOPE) * 2):
+        text = _polish(_RNG.choice(OUT_OF_SCOPE))
+        if not session.is_repeating_text(text):
+            return text, "out_of_scope", None
+    return _polish(_RNG.choice(OUT_OF_SCOPE)), "out_of_scope", None
 
 
 def friendly_fallback(session, understanding=None, *, name=None) -> tuple[str, str, str | None]:
