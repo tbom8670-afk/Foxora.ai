@@ -84,9 +84,32 @@ class Understanding:
         }
 
 
+# پسوندهای چسبیدهٔ رایجِ فارسی: «قهر＋م»، «حرف＋ی»، «دوست＋ت»، «کتاب＋ها»
+_CLITICS = frozenset({
+    "م", "ی", "ه", "ت", "ش", "ام", "ای", "است", "یم", "ید", "ند", "ها", "های",
+    "هام", "هایم", "هایی", "مان", "تان", "شان", "مون", "تون", "شون", "و", "رو",
+    "کار", "کردم", "کردی", "کرد", "می", "مو",
+})
+
+
+def _clitic_hit(keyword: str, token: str) -> bool:
+    """«قهرم» با کلیدواژهٔ «قهر» هم پیدا شود (بدون افزودنِ ده‌ها واریانت)."""
+    if len(keyword) < 3 or not token.startswith(keyword):
+        return False
+    return token[len(keyword):] in _CLITICS
+
+
 def _keyword_hit(keyword: str, tok: Tokenized) -> bool:
     if keyword in tok.token_set or keyword in tok.stem_set:
         return True
+    loose = getattr(tok, "loose_set", None)
+    if loose is not None:
+        # مجموعهٔ آماده در tokenizer ساخته می‌شود؛ این‌جا فقط یک lookup.
+        return keyword in loose
+    if " " not in keyword and "_" not in keyword:
+        for token in tok.tokens:
+            if _clitic_hit(keyword, token):
+                return True
     if "_" in keyword:
         parts = tuple(part for part in keyword.split("_") if part)
         if parts and all(part in tok.stem_set or part in tok.token_set for part in parts):
@@ -174,6 +197,7 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
     serious = bool(tok.token_set & SERIOUS_TOKENS)
 
     scored = []
+    penalized_followup = set()
     for intent in intents_module.INTENTS:
         keyword_score = _keyword_score(intent, tok)
         pattern_score = _pattern_score(intent, tok)
@@ -192,6 +216,7 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
         # «سؤال روشن‌کننده» تبدیل کنند.
         if intent.family == "followup" and len(tok.tokens) > 2:
             total *= 0.55
+            penalized_followup.add(intent.name)
         # نفی: «خوب نیستم» نباید «خوبم» فهمیده شود
         if negated and intent.name in {"ASK_HOW_ARE_YOU", "COMPLIMENT"}:
             total *= 0.55
@@ -215,6 +240,13 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
             question=norm.has_question,
         )
 
+    # اگر تنها نیتِ شناخته‌شده خودِ «چرا/بیشتر بگو» باشد، جریمهٔ بالا برنمی‌گردد
+    if penalized_followup and all(item.name in penalized_followup for item in scored):
+        scored = [
+            Candidate(item.name, item.score / 0.55, item.keyword, item.pattern,
+                      item.context, item.syntax)
+            for item in scored
+        ]
     scored.sort(key=lambda item: item.score, reverse=True)
     best = scored[0]
     runner_up = scored[1].score if len(scored) > 1 else 0.0
@@ -251,7 +283,14 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
     elif best.name.startswith("FOLLOWUP_") and session.last_intent:
         followup = True
 
-    if best.score >= config.ANSWER_THRESHOLD and (margin >= _MIN_MARGIN or followup):
+    # اگر یک نیت با نشانهٔ قوی (الگوی کامل یا کلیدواژهٔ کامل) و حاشیهٔ کافی
+    # جلوتر است، «سؤال روشن‌کننده» بی‌مورد پرسیده نمی‌شود.
+    dominant = (best.score >= config.ANSWER_THRESHOLD) or (
+        best.score >= config.DOMINANT_THRESHOLD
+        and max(best.pattern, best.keyword) >= 0.9
+        and margin >= _MIN_MARGIN
+    )
+    if dominant and (margin >= _MIN_MARGIN or followup):
         decision = "answer"
     elif best.score >= config.CLARIFY_THRESHOLD:
         decision = "clarify"

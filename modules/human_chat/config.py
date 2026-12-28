@@ -58,6 +58,9 @@ W_SYNTAX = _env_float("FOX_CHAT_W_SYNTAX", 0.15)
 # آستانهٔ تصمیم: بالاتر = جواب، میانه = سؤال روشن‌کننده، پایین‌تر = سکوت.
 ANSWER_THRESHOLD = _env_float("FOX_CHAT_ANSWER_THRESHOLD", 0.55)
 CLARIFY_THRESHOLD = _env_float("FOX_CHAT_CLARIFY_THRESHOLD", 0.32)
+# نیتِ غالب: با تطبیقِ کاملِ یک الگو/کلیدواژه، حتی زیر آستانهٔ پاسخ هم جواب
+# داده می‌شود تا کاربر «سؤال روشن‌کنندهٔ» بی‌مورد نبیند.
+DOMINANT_THRESHOLD = _env_float("FOX_CHAT_DOMINANT_THRESHOLD", 0.42)
 
 # ---------------------------------------------------------------------------
 # حافظه و سقف‌ها (ضد Memory Leak)

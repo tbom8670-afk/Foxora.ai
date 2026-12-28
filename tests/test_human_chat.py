@@ -693,9 +693,12 @@ class TestImprovement:
     def test_unknown_message_is_recorded(self):
         engine = engine_module.get_engine()
         access.set_engine_enabled(GROUP, True, OWNER_ID)
-        assert engine.consider(GROUP, FRIEND_ID, "قرمه سبزی با نان سنگک", now=9000.0) is None
+        # پیامِ بی‌نیت: یا سکوت یا پاسخِ گرمِ عمومی؛ در هر دو حالت باید
+        # به‌عنوان نمونهٔ قابلِ‌یادگیری ثبت شود (نه دور ریخته شود).
+        engine.consider(GROUP, FRIEND_ID, "قرمه سبزی با نان سنگک", now=9000.0)
         report = improvement.report()
-        assert report["stats"]["ignored"] >= 1
+        stats = report["stats"]
+        assert stats.get("ignored", 0) + stats.get("friendly", 0) >= 1
         run(chat_queue.drain())
         path = storage.memory_store.path.with_name("human_chat_improvement.jsonl")
         assert path.exists(), "مکالمهٔ ناموفق باید روی دیسک ثبت شود"
@@ -1026,3 +1029,78 @@ class TestAnswerQuality:
             GROUP, FRIEND_ID, "روباه یه مشکلی برام پیش اومده که جدیه", now=5000.0)
         if decision is not None:
             assert "😂" not in decision.text
+
+
+# ---------------------------------------------------------------------------
+# لایهٔ عاطفی/صمیمی/کنایه — دقیقاً جملاتِ گزارش‌شده توسط مالک
+# ---------------------------------------------------------------------------
+class TestEmotionalRegister:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    CASES = {
+        "دوست دارم عاشقت بشم 😍": {"LOVE_DECLARATION"},
+        "عاشقتم روباه": {"LOVE_DECLARATION"},
+        "روباه قهرم باهات": {"SULK_AT_BOT"},
+        "قهرم باهات": {"SULK_AT_BOT"},
+        "گوگولی مگولی دوستم داری؟": {"AFFECTION_TEASE", "AFFECTION_ASK"},
+        "منو دوست داری؟": {"AFFECTION_ASK"},
+        "مسخرش کردی": {"INSULT_MILD"},
+        "چقدر بی‌ادبی": {"INSULT_MILD"},
+        "بغلم کن": {"HUG_REQUEST"},
+        "نازت": {"AFFECTION_TEASE"},
+        "دلم برات تنگ شده": {"MISS_YOU"},
+        "خفن هستی": {"COMPLIMENT"},
+        "تو خیلی خوشمزه ای": {"COMPLIMENT"},
+        "باهات شوخی کردم": {"JOKING"},
+        "چه حرفی بزنیم؟": {"TOPIC_SUGGEST"},
+        "چرا اینطوری میگی": {"FOLLOWUP_WHY"},
+    }
+
+    def test_40_emotional_sentences_reach_the_right_intent(self):
+        engine = self._engine()
+        stamp = 20_000.0
+        for text, expected in self.CASES.items():
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent in expected, (text, decision.intent, decision.text)
+            assert decision.text and "{" not in decision.text, text
+
+    def test_41_statement_never_gets_a_cold_clarification(self):
+        engine = self._engine()
+        stamp = 21_000.0
+        for text in ("کتاب می‌خونم", "امروز رفتم پارک", "منم بیکارم", "روباه قهرم باهات"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is None or decision.kind == "answer", text
+            if decision is not None:
+                assert "نگرفتم" not in decision.text, text
+
+    def test_42_serious_emotions_are_not_mocked(self):
+        engine = self._engine()
+        stamp = 22_000.0
+        for text in ("مسخرش کردی", "قهرم باهات"):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None
+            assert "😂" not in decision.text and "😁" not in decision.text, text
+
+    def test_43_friendly_answers_do_not_repeat_the_same_sentence(self):
+        engine = self._engine()
+        stamp = 23_000.0
+        answers = []
+        for _ in range(5):
+            stamp += 10
+            decision = engine.consider(GROUP, FRIEND_ID, "امروز رفتم پارک", now=stamp)
+            if decision is not None:
+                answers.append(decision.text)
+        assert len(set(answers)) == len(answers), answers
+
+    def test_44_clitic_keywords_are_matched(self):
+        norm = normalizer.normalize("قهرم باهات")
+        tok = tokenizer.tokenize(norm.match)
+        result = understanding.classify(tok, norm, memory.session(GROUP, FRIEND_ID))
+        assert result.best == "SULK_AT_BOT"
+        assert result.decision == "answer"

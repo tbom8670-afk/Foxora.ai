@@ -24,6 +24,14 @@ _RNG = random.Random()
 
 _SPACE_RE = re.compile(r"\s+")
 
+# اگر جمله با این واژه‌ها شروع شود، آپنرِ اضافه حذف می‌شود تا ترکیبِ
+# ناسازگار ساخته نشود («راستش اِ؟ ناراحتت کردم…»).
+_NO_OPENER_STARTS = frozenset({
+    "اِ", "ای", "آره", "بله", "خب", "ببین", "قبول", "چشم", "باشه", "بدون",
+    "دیدی", "قربون", "حق", "نقده", "معلومه", "شرمنده", "چه", "من", "چون",
+    "خیلی", "تو", "این", "الان", "حواسم", "واقعاً", "بیا",
+})
+
 OPENERS = {
     0: ("", "", "ببین", "راستش", "واقعاً"),
     1: ("", "", "خب", "راستش", "آره"),
@@ -46,9 +54,11 @@ CLARIFY_TEMPLATES = (
 )
 
 CLARIFY_SINGLE = (
-    "دقیق نفهمیدم رفیق، یه کم بیشتر توضیح می‌دی؟",
-    "منظورت رو نگرفتم؛ می‌تونی یه جور دیگه بگی؟",
-    "یه کم گیج شدم، بیشتر بگو 🦊",
+    "هومم، درست نگرفتم رفیق؛ یه جور دیگه بگو تا درست جواب بدم 🦊",
+    "ببخشید، منظورت رو کامل نگرفتم؛ یه بار دیگه بگو؟",
+    "یه کم گیج شدم 😅 ولی پایه‌ام، بیشتر توضیح بده",
+    "منو ببخش، این یکی رو نگرفتم؛ ساده‌تر بگو رفیق 🦊",
+    "حواسم هست، فقط جمله‌ت رو کامل نفهمیدم؛ بگو تا جواب بدم",
 )
 
 FALLBACKS = (
@@ -60,17 +70,17 @@ FALLBACKS = (
 # پاسخِ «دوستانه» برای گفته‌های محاوره‌ای بی‌نیت (نه اعتراف به نفهمیدن).
 FRIENDLY_FALLBACKS = (
     "چه حرف قشنگی {name} 🦊",
-    "داری راست می‌گی رفیق، منم همین‌جوری فکر می‌کنم",
-    "خب بگو ببینم {name}، بیشتر توضیح بده",
+    "خب بگو ببینم {name}، بعدش چی شد؟",
     "ای بابا، این چیزیه که گفتی؛ باحاله 😄",
     "من پایه‌ام {name}، بشین بگو",
     "باحال گفتی {name} 😁",
-    "هوم، بهش فکر می‌کنم؛ تو چی می‌گی؟",
+    "هوم، بگو بیشتر بشنوم 🦊",
     "دقیقاً {name}! همینه",
     "چه خبر خوبی؛ خوشحال شدم 🦊",
     "رفیق، حرفات برای من همیشه شنیدنیه 😄",
-    "چشم، حساب کن گفتی و منم گوش دادم 🦊",
     "می‌دونی چیه {name}؟ راستش خوشم اومد",
+    "جدی می‌گی؟ برام جالبه 🦊",
+    "ادامه بده {name}، خوب داری می‌گی",
 )
 
 FRIENDLY_QUESTIONS = (
@@ -139,6 +149,15 @@ INTENT_LABELS = {
     "COMPLAIN_NO_ANSWER": "گلایه از جواب ندادن",
     "PLACE_ASK": "شناختن شهرها",
     "ASK_HOMETOWN": "شهر و خونهٔ من",
+    "LOVE_DECLARATION": "حرف عاشقانه",
+    "SULK_AT_BOT": "دلخوری از من",
+    "AFFECTION_TEASE": "حرف صمیمی و شیرین",
+    "AFFECTION_ASK": "پرسیدن دوستی",
+    "MISS_YOU": "دلتنگی",
+    "HUG_REQUEST": "بغل و محبت",
+    "JOKING": "شوخی",
+    "INSULT_MILD": "گلایه از بی‌احترامی",
+    "TOPIC_SUGGEST": "پیشنهاد موضوع",
 }
 
 _SLOT_RE = re.compile(r"\{(\w+)\}")
@@ -148,6 +167,21 @@ _EMOJI_ANY = re.compile(
     "\u2764\u2665\U00002B00-\U00002BFF]",
     flags=re.UNICODE,
 )
+
+
+def _join_text(core: str, extra: str) -> str:
+    """چسباندنِ جملهٔ دوم با نشانهٔ درست («… همین‌جام، با من رفاقت می‌کنی؟»)."""
+    if not extra:
+        return core
+    tail = core.rstrip()
+    if not tail:
+        return extra
+    last = tail[-1]
+    if last in "؟?!.…،؛:»\"'":
+        return f"{tail} {extra}"
+    if _EMOJI_ANY.match(last):  # type: ignore[arg-type]
+        return f"{tail} {extra}"
+    return f"{tail}، {extra}"
 
 
 def _has_emoji(text: str) -> bool:
@@ -299,19 +333,22 @@ def build(intent_name: str, understanding, session, tone, facts) -> tuple[str, s
         core_index, core = _RNG.choice(cores)
         opener = _RNG.choice(openers)
         question = None
-        if intent.questions and _RNG.random() < config.FOLLOWUP_PROBABILITY:
+        if (intent.questions and not tone.serious
+                and _RNG.random() < config.FOLLOWUP_PROBABILITY):
             question = _pick_question(intent, session, values)
         emoji = _RNG.choice(emojis)
         if opener and core.lower().startswith(opener.lower()):
             opener = ""  # «راستش راستش …» هرگز ساخته نمی‌شود
+        if opener and core.split(" ", 1)[0] in _NO_OPENER_STARTS:
+            opener = ""
         parts = [opener, core]
         if emoji and emoji not in core and not _has_emoji(core):
             parts.append(emoji)
         # اگر خودِ هسته با سؤال تمام شده، سؤالِ دوم اضافه نمی‌شود.
         core_is_question = core.rstrip().endswith(("?", "؟"))
-        if question and not core_is_question and not _repeats(core, question):
-            parts.append(question)
         text = _polish(" ".join(part for part in parts if part))
+        if question and not core_is_question and not _repeats(core, question):
+            text = _polish(_join_text(text, question))
         fingerprint = f"{intent.name}|{core_index}|{openers.index(opener)}|{question}"
         if session.is_repeating(fingerprint) or session.is_repeating_text(text):
             continue

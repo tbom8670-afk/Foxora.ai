@@ -27,10 +27,15 @@ from . import synonyms
 
 _MAX_REPORT_TOKENS = 40
 
+# 「friendly」= پیامی که نیتِ شناخته‌شده نداشت و پاسخِ گرمِ عمومی گرفت؛
+# برای یادگیری همان‌قدر ارزشِ «ignored» را دارد.
+_LEARNABLE = {"ignored", "clarified", "friendly"}
+
 STATS = {
     "answered": 0,
     "clarified": 0,
     "ignored": 0,
+    "friendly": 0,
     "duplicates": 0,
     "flushes": 0,
 }
@@ -54,7 +59,7 @@ def record(chat_id, user_id, text: str, outcome: str, *,
     STATS[outcome] = STATS.get(outcome, 0) + 1
     if intent:
         _intent_counter[intent] += 1
-    if outcome in {"ignored", "clarified"} and text:
+    if outcome in _LEARNABLE and text:
         _recent.append({
             "t": int(time.time()),
             "c": _short_hash(chat_id),
@@ -71,7 +76,7 @@ def record(chat_id, user_id, text: str, outcome: str, *,
             names = tuple(sorted([candidates[0].name, candidates[1].name]))
             if candidates[0].score - candidates[1].score < 0.08:
                 _pairs[names] += 1
-    if outcome in {"ignored", "clarified"} or STATS["answered"] % 25 == 0:
+    if outcome in _LEARNABLE or STATS["answered"] % 25 == 0:
         _flush()
 
 

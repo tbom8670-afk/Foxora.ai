@@ -22,6 +22,22 @@ _SUFFIXES = (
 _MIN_STEM = 3
 _MIN_TOKEN_FOR_STEM = 4
 
+# پسوندهای چسبیدهٔ محاوره‌ای: «قهرم»→«قهر»، «حرفی»→«حرف»، «دوستت»→«دوست»
+_CLITIC_SUFFIXES = (
+    "هایم", "هایت", "هایش", "های", "ها", "ام", "ای", "است", "یم", "ید", "ند",
+    "مان", "تان", "شان", "مون", "تون", "شون", "کردم", "کردی", "کرد",
+    "م", "ی", "ه", "ت", "ش", "و", "رو",
+)
+
+
+def loose_forms(token: str) -> set:
+    """شکل‌های «بدون پسوندِ چسبیده» برای تطبیقِ کلیدواژه (بدون regex)."""
+    forms = set()
+    for suffix in _CLITIC_SUFFIXES:
+        if token.endswith(suffix) and len(token) - len(suffix) >= _MIN_STEM:
+            forms.add(token[: -len(suffix)])
+    return forms
+
 
 def stem(token: str) -> str:
     """ریشهٔ سبک یک توکن فارسی (بدون تغییر شکل اگر مطمئن نیستیم)."""
@@ -55,6 +71,7 @@ class Tokenized(NamedTuple):
     stem_gram_index: frozenset  # n-gram های ۱..۴ توکنی (ریشه)
     flat_gram_index: frozenset = frozenset()       # همان n-gramها با چسب «_»
     flat_stem_gram_index: frozenset = frozenset()
+    loose_set: frozenset = frozenset()  # توکن‌ها + شکلِ بی‌پسوندِ چسبیده
 
     def __len__(self) -> int:
         return len(self.tokens)
@@ -88,6 +105,9 @@ def tokenize(match_text: str) -> Tokenized:
     raw = [token for token in str(match_text or "").split(" ") if token]
     tokens = canonicalize(raw)
     stems = [stem(token) for token in tokens]
+    loose = set(tokens)
+    for token in tokens:
+        loose |= loose_forms(token)
     grams = ngrams(tokens)
     stem_grams = ngrams(stems)
     return Tokenized(
@@ -97,6 +117,7 @@ def tokenize(match_text: str) -> Tokenized:
         stem_set=_with_parts(tuple(stems)),
         gram_index=grams,
         stem_gram_index=stem_grams,
+        loose_set=frozenset(loose),
         flat_gram_index=flat_ngrams(grams),
         flat_stem_gram_index=flat_ngrams(stem_grams),
     )

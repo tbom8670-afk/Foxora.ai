@@ -67,7 +67,18 @@ _NO_FRIENDLY = frozenset({
 })
 
 
-def _friendly_eligible(result, norm, tok) -> bool:
+def _dominant(result) -> bool:
+    """آیا یک نیت آن‌قدر پررنگ است که پرسیدنِ «منظورت چی بود؟» بی‌مورد باشد؟"""
+    top = result.candidates[0] if result.candidates else None
+    if top is None:
+        return False
+    second = result.candidates[1].score if len(result.candidates) > 1 else 0.0
+    return (top.score >= config.DOMINANT_THRESHOLD
+            and max(top.keyword, top.pattern) >= 0.9
+            and (top.score - second) >= 0.05)
+
+
+def _friendly_eligible(result, norm, tok, session=None) -> bool:
     """آیا این پیام شایستهٔ یک پاسخِ دوستانهٔ کوتاه است؟"""
     if not tok or not tok.tokens:
         return False
@@ -81,7 +92,13 @@ def _friendly_eligible(result, norm, tok) -> bool:
     # پرسش، خطاب به روباه، یا جملهٔ محاوره‌ای با نشانهٔ دوستانه
     if result.question or result.vocative:
         return True
-    return bool(tok.token_set & FRIENDLY_MARKERS)
+    if tok.token_set & FRIENDLY_MARKERS:
+        return True
+    # در یک گفتگوی فعال (کاربر روی پیام روباه ریپلای زده) گفتهٔ معمولی هم
+    # پاسخِ کوتاه و گرم می‌گیرد تا حس «خشک بودن» پیش نیاید.
+    if session is not None and session.turns:
+        return True
+    return False
 
 
 def _is_command_like(tokens, match: str) -> bool:
@@ -235,7 +252,7 @@ class FoxHumanChat:
             # گفتهٔ دوستانه‌ای که نیتِ مشخصی ندارد: به‌جای سکوت، یک پاسخِ
             # کوتاهِ تازه (هرگز تکراری) داده می‌شود — «بعضی سوالات رو جواب
             # نمی‌ده» را همین مسیر می‌بندد.
-            if (_friendly_eligible(result, norm, tok)
+            if (_friendly_eligible(result, norm, tok, session)
                     and config.FRIENDLY_FALLBACK):
                 text_out, fingerprint, question = generation.friendly_fallback(
                     session, result, name=facts.get("name"))
@@ -272,6 +289,42 @@ class FoxHumanChat:
         tone = personality.evaluate(intent, result, session)
         session.tone = "serious" if tone.serious else "normal"
         session.humor = tone.humor
+
+        if decision_kind == "clarify" and _dominant(result):
+            text_out, fingerprint, question = generation.build(
+                result.best, result, session, tone, facts)
+            if (text_out and not session.is_repeating_text(text_out)):
+                session.record_answer(fingerprint, question, stamp, text_out)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "answered",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=text_out, intent=intent_name,
+                    score=score, fingerprint=fingerprint, facts=new_facts,
+                )
+
+        if decision_kind == "clarify" and not result.question and config.FRIENDLY_FALLBACK:
+            # جملهٔ دوستانه/عاطفی که مدل مطمئن نیست، نباید جوابِ سردِ
+            # «نفهمیدم» بگیرد؛ یک واکنشِ گرمِ کوتاه داده می‌شود.
+            warm_text, warm_fp, warm_q = generation.friendly_fallback(
+                session, result, name=facts.get("name"))
+            if warm_text and not session.is_repeating_text(warm_text):
+                session.record_answer(warm_fp, warm_q, stamp, warm_text)
+                session.pending_until = stamp + PENDING_WINDOW_SECONDS
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "friendly",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(
+                    kind="answer", text=warm_text, intent=intent_name,
+                    score=score, fingerprint=warm_fp, facts=new_facts,
+                )
 
         if decision_kind == "clarify":
             text_out, fingerprint, question = generation.clarify(result, session, facts)
