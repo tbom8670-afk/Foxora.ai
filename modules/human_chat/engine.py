@@ -30,7 +30,7 @@ from . import (
     slots,
     tokenizer,
 )
-from . import nicknames
+from . import brain, nicknames
 from . import understanding as understanding_module
 from .intents import COMMAND_GUARD, INDEX as INTENT_INDEX
 
@@ -608,6 +608,16 @@ class FoxHumanChat:
             decision_kind = "ignore"
             score = 0.0
 
+        # ── لایهٔ افزونه‌ایِ مغز (Part U): فقط ثبتِ موضوع ──────────────────
+        # هیچ تصمیمی اینجا گرفته نمی‌شود؛ فقط مفهومِ جاری برای انسجام و
+        # جمله‌سازی ذخیره می‌شود (هزینه: چند عملِ دیکشنری).
+        try:
+            if brain.enabled("topic"):
+                brain.topic.observe(chat_id, user_id, tok.token_set, intent_name,
+                                    match_text=norm.match, now=stamp)
+        except Exception:
+            pass
+
         session.record_turn(intent_name, result.family, score, stamp)
         session.clear_clarify()
 
@@ -698,6 +708,16 @@ class FoxHumanChat:
                 )
 
         if decision_kind == "ignore":
+            # ۰) نمونهٔ یادگیری: پیام‌هایی که موتور مطمئن نفهمید (فقط واژه‌های
+            #    ناشناخته، محدود و بدونِ اعمالِ خودکار).
+            if brain.enabled("learn"):
+                try:
+                    unknown = [token for token in tok.tokens
+                               if token not in _KNOWN_TOKENS]
+                    if unknown:
+                        brain.learn.note(unknown, now=stamp)
+                except Exception:
+                    pass
             # گفتهٔ دوستانه‌ای که نیتِ مشخصی ندارد: به‌جای سکوت، یک پاسخِ
             # کوتاهِ تازه (هرگز تکراری) داده می‌شود — «بعضی سوالات رو جواب
             # نمی‌ده» را همین مسیر می‌بندد.
@@ -718,6 +738,13 @@ class FoxHumanChat:
                         kind="answer", text=text_out, intent=None, score=score,
                         fingerprint=fingerprint, facts=new_facts,
                     )
+            # ۲) لایهٔ مغز: پاسخِ مفهوم‌محور یا جملهٔ ساخته‌شده (اگر داشت)
+            brain_decision = self._brain_answer(
+                chat_id, user_id, tok, session, facts, stamp, result, new_facts,
+                norm.match)
+            if brain_decision is not None:
+                return brain_decision
+
             shaped = generation.shape_reaction(session, norm, tok.tokens)
             if shaped and shaped[0] and not session.is_repeating_text(shaped[0]):
                 text_out, fingerprint, _q = shaped
@@ -768,6 +795,17 @@ class FoxHumanChat:
         tone = personality.evaluate(intent, result, session)
         session.tone = "serious" if tone.serious else "normal"
         session.humor = tone.humor
+
+        if (decision_kind == "clarify"
+                # خطِ «خارج از ذهن» (قاعدهٔ ثابتِ محصول) اولویت دارد و لایهٔ
+                # مفهومی هرگز جای آن را نمی‌گیرد.
+                and not _is_question_like(result, norm.match)
+                and (intent_name is None or score < config.DOMINANT_THRESHOLD)):
+            brain_decision = self._brain_answer(
+                chat_id, user_id, tok, session, facts, stamp, result, new_facts,
+                norm.match)
+            if brain_decision is not None:
+                return brain_decision
 
         if decision_kind == "clarify" and _dominant(result):
             text_out, fingerprint, question = generation.build(
@@ -902,6 +940,69 @@ class FoxHumanChat:
             facts=new_facts,
         )
 
+    # -- لایهٔ افزونه‌ایِ مغز (Part U) ---------------------------------------
+    def _brain_answer(self, chat_id, user_id, tok, session, facts, stamp,
+                      result, new_facts, match_text: str = ""):
+        """پاسخِ افزودنیِ مغز (مفهوم‌محور یا جملهٔ ساخته‌شده) یا ``None``.
+
+        فقط در مسیرهایی صدا زده می‌شود که موتور مطمئن نیست یا نیت ندارد؛ پس
+        هیچ پاسخِ فعلی را عوض نمی‌کند. کلِ متد در برابرِ خطا ایمن است.
+        """
+        try:
+            if not (brain.enabled("semantics") or brain.enabled("compose")):
+                return None
+            hint = None
+            if brain.enabled("semantics"):
+                current = brain.state.get(chat_id, user_id, stamp).concept
+                hint = brain.semantics.suggest(
+                    tok.token_set, match_text=match_text,
+                    current_concept=current)
+            if hint and brain.semantics.acceptable(hint, min_score=0.40):
+                text_out, fingerprint, question = brain.semantics.render(
+                    hint["intent"], session, name=facts.get("name"))
+                if text_out and not session.is_repeating_text(text_out):
+                    session.record_answer(fingerprint, question, stamp, text_out)
+                    _set_pending(session, stamp)
+                    memory.mark_group_reply(chat_id, stamp)
+                    self.stats["answered"] += 1
+                    improvement.record(
+                        chat_id, user_id, tok.tokens, "semantic",
+                        intent=hint["intent"], score=hint["score"],
+                        candidates=result.candidates if result else None,
+                    )
+                    return Decision(kind="answer", text=text_out,
+                                    intent=hint["intent"], score=hint["score"],
+                                    fingerprint=fingerprint, facts=new_facts or {})
+            if brain.enabled("compose"):
+                concept = (hint or {}).get("concept")
+                if concept is None:
+                    # فقط اگر همین پیام ادامهٔ همان موضوع باشد؛ وگرنه موضوعِ
+                    # کهنه در جمله بازتاب داده نمی‌شود (پاسخِ بی‌ربط ممنوع).
+                    session_state = brain.state.get(chat_id, user_id, stamp)
+                    if brain.topic.is_continuation(chat_id, user_id, tok.token_set,
+                                                   match_text=match_text):
+                        concept = session_state.concept
+                if concept:
+                    composed, compose_fp = brain.compose.compose(
+                        chat_id, user_id, tone=session.tone, concept=concept,
+                        is_repeating=session.is_repeating_text, now=stamp)
+                    if composed and not session.is_repeating_text(composed):
+                        session.record_answer(compose_fp, None, stamp, composed)
+                        _set_pending(session, stamp)
+                        memory.mark_group_reply(chat_id, stamp)
+                        self.stats["answered"] += 1
+                        improvement.record(
+                            chat_id, user_id, tok.tokens, "composed",
+                            intent=(hint or {}).get("intent"),
+                            score=(hint or {}).get("score", 0.0),
+                        )
+                        return Decision(kind="answer", text=composed, intent=None,
+                                        score=0.0, fingerprint=compose_fp,
+                                        facts=new_facts or {})
+        except Exception:
+            return None
+        return None
+
     # -- کمکی --------------------------------------------------------------
     def forget(self, chat_id, user_id) -> bool:
         return memory.drop_session(chat_id, user_id)
@@ -911,6 +1012,7 @@ class FoxHumanChat:
             "stats": dict(self.stats),
             "memory": memory.stats(),
             "feature": config.feature_available(),
+            "brain": brain.stats(),
         }
 
 

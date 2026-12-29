@@ -148,3 +148,26 @@ REPORT_TO_OWNER = _env_bool("FOX_CHAT_REPORT_TO_OWNER", True)
 #: اگر بهترین نیتِ پیام از این آستانه بالاتر باشد، «پاسخ به پرسشِ روباه» جایز
 #: نیست و همان نیت جواب می‌دهد (وگرنه جملهٔ بی‌ربط جای موضوعِ واقعی می‌نشیند).
 FOLLOWTHROUGH_MAX_SCORE = _env_float("FOX_CHAT_FOLLOWTHROUGH_MAX_SCORE", 0.30)
+
+# ---------------------------------------------------------------------------
+# لایهٔ افزونه‌ایِ مغز (Part U) — همه پیش‌فرض روشن، همه مستقل قابلِ خاموش‌کردن
+# ---------------------------------------------------------------------------
+#: کلیدِ اصلی؛ با ۰ خاموش شدنِ کاملِ لایه (رفتار = نسخهٔ قبل)
+BRAIN_ENABLED = _env_bool("FOX_CHAT_BRAIN", True)
+#: سازندهٔ جملهٔ پویا (ترکیبِ باز و بدنه و دنباله)
+COMPOSE_ENABLED = _env_bool("FOX_CHAT_COMPOSE", True)
+#: احتمالِ ترجیحِ جملهٔ ساخته‌شده در مسیرهای بی‌نیت (۰..۱)
+COMPOSE_PROBABILITY = _env_float("FOX_CHAT_COMPOSE_PROBABILITY", 0.5)
+#: سقفِ نویسهٔ جملهٔ ساخته‌شده
+COMPOSE_MAX_CHARS = int(_env_float("FOX_CHAT_COMPOSE_MAX_CHARS", 220.0))
+#: درکِ مفهومی (هم‌معناهای دورتر از کلیدواژه)
+SEMANTIC_ENABLED = _env_bool("FOX_CHAT_SEMANTICS", True)
+#: اندازهٔ تقویتِ امتیازِ نیتِ هم‌مفهوم
+SEMANTIC_BOOST = _env_float("FOX_CHAT_SEMANTIC_BOOST", 0.18)
+#: حافظهٔ موضوع (ادامه‌داری/تغییرِ موضوع و انسجامِ پاسخ)
+TOPIC_ENABLED = _env_bool("FOX_CHAT_TOPIC", True)
+TOPIC_TTL_SECONDS = _env_float("FOX_CHAT_TOPIC_TTL", 1800.0)
+#: یادگیریِ تدریجی — فقط «پیشنهاد» می‌سازد؛ اعمال دستی و کنترل‌شده است
+LEARN_ENABLED = _env_bool("FOX_CHAT_LEARN", True)
+LEARN_MAX_SAMPLES = int(_env_float("FOX_CHAT_LEARN_MAX_SAMPLES", 400.0))
+LEARN_MIN_COUNT = int(_env_float("FOX_CHAT_LEARN_MIN_COUNT", 3.0))
