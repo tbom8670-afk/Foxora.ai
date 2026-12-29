@@ -2590,3 +2590,91 @@ class TestScreenshotFixes:
         tokens = ("xzqwerty",)
         text, fingerprint, _q = generation.shape_reaction(session, norm, tokens)
         assert text and fingerprint == "shape:question"
+
+
+# ---------------------------------------------------------------------------
+# Part T — اسکرین‌شات دوم: نام‌گذاریِ خبری، «نفهمی؟»، «بی‌ادب تویی»، تشویق
+# ---------------------------------------------------------------------------
+class TestNamingAndChallenges:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def _ask(self, engine, text, start):
+        return engine.consider(GROUP, FRIEND_ID, text, now=start)
+
+    def test_174_declarative_rename_is_accepted(self):
+        from modules.human_chat import nicknames
+
+        nicknames.clear(GROUP)
+        engine = self._engine()
+        decision = self._ask(engine, "اسمت غلام", 210_000.0)
+        assert decision is not None and "غلام" in decision.text
+        assert nicknames.get(GROUP) == "غلام"
+
+    def test_175_rename_with_name_first(self):
+        from modules.human_chat import nicknames
+
+        nicknames.clear(GROUP)
+        engine = self._engine()
+        decision = self._ask(engine, "غلام. اسمت هست", 210_100.0)
+        assert decision is not None and "غلام" in decision.text
+        assert nicknames.get(GROUP) == "غلام"
+        call = self._ask(engine, "غلام", 210_200.0)
+        assert call is not None and "جانم" in call.text
+
+    def test_176_question_about_the_name_does_not_rename(self):
+        from modules.human_chat import nicknames
+
+        nicknames.clear(GROUP)
+        engine = self._engine()
+        decision = self._ask(engine, "اسمت چیه؟", 210_300.0)
+        assert decision is not None
+        assert nicknames.get(GROUP) is None
+        assert "غلام" not in decision.text
+
+    def test_177_challenge_do_you_understand_is_not_a_name_call(self):
+        from modules.human_chat import nicknames
+
+        nicknames.set(GROUP, "عباس", OWNER_ID)
+        engine = self._engine()
+        decision = self._ask(engine, "نفهمی؟", 210_400.0)
+        assert decision is not None
+        assert decision.intent == "ASK_UNDERSTOOD", decision.intent
+        assert "جانم" not in decision.text
+
+    def test_178_you_are_rude_accusation_is_defended_calmly(self):
+        engine = self._engine()
+        decision = self._ask(engine, "بی ادب توی نه من", 210_500.0)
+        assert decision is not None
+        assert decision.intent == "DEFEND_RUDENESS", decision.intent
+        assert "موافق نیستیم" not in decision.text
+
+    def test_179_encouragement_gets_a_thankful_answer(self):
+        engine = self._engine()
+        decision = self._ask(engine, "تشویقت کردم", 210_600.0)
+        assert decision is not None and decision.intent == "SUPPORT_THANKS"
+
+    def test_180_nickname_never_steals_a_conflict_answer(self):
+        from modules.human_chat import nicknames
+
+        _grant()
+        nicknames.set(GROUP, "عباس", OWNER_ID)
+        engine = engine_module.get_engine()
+        stamp = 210_700.0
+        for text in ("کصافط", "ساکت شو", "نفهمی؟"):
+            stamp += 30
+            decision = engine.consider(GROUP, FRIEND_ID, text, now=stamp)
+            assert decision is not None, text
+            assert decision.intent != "CALL_NAME", (text, decision.intent)
+
+    def test_181_known_name_still_works_after_rename(self):
+        from modules.human_chat import nicknames
+
+        _grant()
+        nicknames.set(GROUP, "عباس", OWNER_ID)
+        engine = engine_module.get_engine()
+        call = engine.consider(GROUP, FRIEND_ID, "عباس", now=210_900.0)
+        assert call is not None and call.intent == "CALL_NAME"
+        how = engine.consider(GROUP, FRIEND_ID, "عباس چطوری", now=210_930.0)
+        assert how is not None and ("خوبم" in how.text or "خوب" in how.text)

@@ -134,17 +134,50 @@ def clean_name(word: str) -> str | None:
     return text
 
 
+#: واژه‌هایی که در جملهٔ خبریِ «اسمت X» اسم نیستند
+_SKIP_IN_DECLARATIVE = frozenset({
+    "اسمت", "اسم", "اسمم", "اسمِ", "تو", "توی", "شما", "هست", "هستی", "است",
+    "باشه", "بشه", "رو", "را", "بذار", "بذارم", "بزار", "بزارم", "کنم", "کن",
+    "دقیقا", "حالا", "پس", "خب", "از", "الان", "دیگه", "میخوام", "می‌خوام",
+    "و", "هم", "که", "بعد", "بعدش",
+})
+
+
 def detect_rename(match_text: str, tokens) -> str | None:
-    """اگر پیام درخواستِ تغییرِ نامِ روباه بود، نامِ پیشنهادی را برمی‌گرداند."""
+    """اگر پیام درخواست/اعلامِ تغییرِ نامِ روباه بود، نامِ پیشنهادی را برمی‌گرداند.
+
+    دو شکلِ رایج در گروه‌ها پوشش داده می‌شود:
+
+    * دستوری: «اسمت رو بذارم عباس» / «میخوام اسمت عباس باشه»
+    * خبری:   «اسمت غلام» / «غلام. اسمت هست» / «از الان اسمت غلامه»
+    """
     flat = str(match_text or "")
     if not flat:
         return None
-    lowered = flat.replace("‌", "")
-    triggered = any(trigger.replace("‌", "") in lowered for trigger in _RENAME_TRIGGERS)
-    if not triggered:
+    if "?" in flat or "؟" in flat:
+        return None  # سؤال است، نه تغییرِ نام
+    lowered = flat.replace("‌", "").lower()
+    tokens_list = [str(token) for token in (tokens or ())]
+
+    # دستوری
+    if any(trigger.replace("‌", "") in lowered for trigger in _RENAME_TRIGGERS):
+        for token in reversed(tokens_list):
+            candidate = clean_name(token)
+            if candidate:
+                return candidate
         return None
-    for token in reversed(list(tokens or ())):
-        candidate = clean_name(str(token))
+
+    # خبری: باید «اسمت/اسم تو» در جمله باشد و هیچ واژهٔ پرسشی نباشد
+    if not any(marker in lowered for marker in ("اسمت", "اسم تو", "اسمِ تو")):
+        return None
+    if any(word in lowered for word in ("چیه", "چیست", "کیه", "چی هس", "چی هست")):
+        return None
+    if len(tokens_list) > 5:
+        return None
+    for token in reversed(tokens_list):
+        if token in _SKIP_IN_DECLARATIVE or token in STOPWORDS:
+            continue
+        candidate = clean_name(token)
         if candidate:
             return candidate
     return None

@@ -131,6 +131,12 @@ _KNOWLEDGE_WORDS = (
 _TRIVIAL_WORDS = frozenset({"باشه", "خب", "آره", "بله", "نه", "اوکی", "خیر",
                             "هوم", "ا", "ای", "اوه"})
 
+#: نیت‌هایی که صدازدن با نام نباید جوابشان را بدزدد (توهین، مرز، بحث)
+_NICK_BLOCKING = frozenset({
+    "INSULT", "INSULT_MILD", "SEXUAL_OVER", "SHUT_UP", "MOCK_BACK",
+    "DEFEND_RUDENESS", "TEASE_ACCUSE", "DISAGREE",
+})
+
 _KNOWN_TOKENS = frozenset(
     {keyword for intent in INTENT_INDEX.values() for keyword in intent.keywords}
     | {word for intent in INTENT_INDEX.values() for word in intent.phrases}
@@ -613,7 +619,8 @@ class FoxHumanChat:
                 nicknames.mentioned(norm.match, nick)
                 or nicknames.mentioned(norm.match, _vocative_name(tok.tokens))
             )
-            if called and (intent_name is None or score < config.DOMINANT_THRESHOLD):
+            if (called and intent_name not in _NICK_BLOCKING
+                    and (intent_name is None or score < config.DOMINANT_THRESHOLD)):
                 asks_how = bool(tok.token_set & {"چطور", "خوب", "خوبی", "چه_حال", "حال"})
                 pool = NICK_HOW_LINES if asks_how else NICK_CALL_LINES
                 text_out = _nick_line(pool, nick or _vocative_name(tok.tokens) or "")
