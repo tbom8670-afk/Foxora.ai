@@ -709,11 +709,16 @@ class TestImprovement:
         access.set_engine_enabled(GROUP, True, OWNER_ID)
         # پیامِ بی‌نیت: یا سکوت یا پاسخِ گرمِ عمومی؛ در هر دو حالت باید
         # به‌عنوان نمونهٔ قابلِ‌یادگیری ثبت شود (نه دور ریخته شود).
-        engine.consider(GROUP, FRIEND_ID, "قرمه سبزی با نان سنگک", now=9000.0)
+        # Part V: واژگانِ روباه گسترده‌تر شد (مثلاً «قرمه سبزی» حالا مفهومِ
+        # خوراک است)، پس برای سنجشِ «پیامِ ناشناخته» از یک رشتهٔ بی‌معنا
+        # استفاده می‌شود تا تست همان چیزی را بسنجد که برایش نوشته شده بود.
+        # (از Part V به بعد، پیامِ ناشناخته به‌جای «نگرفتم» یک پرسشِ
+        # روشن‌کنندهٔ مرتبط می‌گیرد و همان‌جا هم برای یادگیری ثبت می‌شود.)
+        engine.consider(GROUP, FRIEND_ID, "زربلاخ قرمزی", now=9000.0)
         report = improvement.report()
         stats = report["stats"]
         assert (stats.get("ignored", 0) + stats.get("friendly", 0)
-                + stats.get("shape", 0)) >= 1
+                + stats.get("shape", 0) + stats.get("clarified", 0)) >= 1
         run(chat_queue.drain())
         path = storage.memory_store.path.with_name("human_chat_improvement.jsonl")
         assert path.exists(), "مکالمهٔ ناموفق باید روی دیسک ثبت شود"

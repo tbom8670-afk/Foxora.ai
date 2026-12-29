@@ -23,6 +23,8 @@ class BrainState:
     __slots__ = (
         "key", "created", "last_seen", "concept", "concept_since", "recent",
         "openers", "texts", "learned_hits", "continuations", "switches",
+        # ── Part V ────────────────────────────────────────────────────────
+        "thread", "clarifies", "frames", "entities",
     )
 
     def __init__(self, key, now: float) -> None:
@@ -41,6 +43,14 @@ class BrainState:
         self.learned_hits = 0
         self.continuations = 0
         self.switches = 0
+        #: گفت‌وگوی جاری: مفهوم، موجودیتِ نام‌برده، مرحله و آخرین پرسش
+        self.thread: dict = {}
+        #: آخرین پرسش‌های روشن‌کننده (برای اینکه یک سؤال دو بار پرسیده نشود)
+        self.clarifies: deque = deque(maxlen=4)
+        #: قالب‌های استفاده‌شده (پشتِ‌سرِهم یکسان نشوند)
+        self.frames: deque = deque(maxlen=4)
+        #: نام‌های شنیده‌شده از خودِ کاربر («اینترستلار»، «پرسپولیس»)
+        self.entities: deque = deque(maxlen=4)
 
     def touch(self, now: float) -> None:
         self.last_seen = now
@@ -85,6 +95,11 @@ def prune(now: float | None = None, force: bool = False) -> int:
         _states.pop(key, None)
     _stats["pruned"] += len(expired)
     return len(expired)
+
+
+def thread(chat_id, user_id, *, now: float | None = None) -> dict:
+    """گفت‌وگوی جاریِ همان کاربر (همیشه یک دیکشنری، حتی خالی)."""
+    return get(chat_id, user_id, now).thread
 
 
 def stats() -> dict:

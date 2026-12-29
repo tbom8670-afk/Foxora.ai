@@ -10,8 +10,24 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .. import config
 from . import concepts
+
+#: واژه‌هایی که تنهایی هم نشانهٔ روشنی هستند (بی‌ابهام)
+STRONG_TOKENS = frozenset({
+    "داغونه", "داغونم", "اعصابم", "کلافه", "کلافم", "حرص", "عصبانی", "عصبانی‌ام",
+    "غمگین", "غمگینم", "افسرده", "افسرده‌ام", "تنها", "تنهام", "بی‌خوابی",
+    "بیخوابی", "قرض", "قرضم", "کراش", "کراشم", "کنکور", "کنکورم", "بیکار",
+    "بی‌کار", "گرسنه", "گشنمه", "پیتزا", "اینترستلار", "فیلم", "سریال",
+    "بارون", "برفی", "زلزله", "دلشوره", "استرس", "کمرم", "سرم", "تب",
+    "گیم", "گیمم", "کالاف", "پلی‌استیشن", "رئیسم", "رییسم", "شیفتم",
+    "نتم", "قطعه", "قطعه‌ست", "وصله", "اینستام", "گوشیم", "پوستم", "ماشینم",
+})
+
+#: حداقلِ شاهد برای اینکه یک مفهوم از «یک واژهٔ مبهم» ساخته نشود
+MIN_EVIDENCE = 2
 
 #: نیت‌هایی که لایهٔ مفهومی هرگز دربارهٔ آن‌ها حرف نمی‌زند
 PROTECTED = frozenset({
@@ -29,8 +45,42 @@ _INTENT_TOKENS = {
 }
 
 
-def dominant(found: set, token_set, match_text: str | None = None) -> str | None:
-    """کدام مفهوم غالب است؟ (تعدادِ نشانه‌های منطبق، بعد ترتیبِ ثابت)"""
+def evidence_for(concept: str | None, token_set, match_text: str | None = None) -> int:
+    """چقدر شاهد برای این مفهوم داریم؟ (واژهٔ قوی ۲، واژهٔ عادی ۱، عبارت ۲)"""
+    if not concept or concept not in concepts.CONCEPTS:
+        return 0
+    if isinstance(token_set, (set, frozenset)):
+        return _evidence_cached(str(concept), tuple(sorted(token_set)),
+                                str(match_text or "").replace("\u200c", " "))
+    data = concepts.CONCEPTS[concept]
+    hits = 0
+    for token in data["tokens"]:
+        if token_set and token in token_set:
+            hits += 2 if token in STRONG_TOKENS else 1
+    if match_text:
+        flat = str(match_text).replace("\u200c", " ")
+        for phrase in concepts.PHRASES.get(concept, ()):
+            if phrase.replace("\u200c", " ") in flat:
+                hits += 2
+    return hits
+
+
+@lru_cache(maxsize=512)
+def _evidence_cached(concept: str, tokens: tuple, flat: str) -> int:
+    """نسخهٔ کش‌شدهٔ شاهد (هر پیام یک‌بار محاسبه می‌شود، نه سه‌بار)."""
+    data = concepts.CONCEPTS.get(concept) or {}
+    token_set = set(tokens)
+    hits = 0
+    for token in data.get("tokens", ()):
+        if token in token_set:
+            hits += 2 if token in STRONG_TOKENS else 1
+    for phrase in concepts.PHRASES.get(concept, ()):
+        if phrase.replace("\u200c", " ") in flat:
+            hits += 2
+    return hits
+
+
+def _dominant_uncached(found, token_set, match_text) -> str | None:
     if not found:
         return None
     best = None
@@ -49,6 +99,21 @@ def dominant(found: set, token_set, match_text: str | None = None) -> str | None
     return best
 
 
+def dominant(found: set, token_set, match_text: str | None = None) -> str | None:
+    """کدام مفهوم غالب است؟ (تعدادِ نشانه‌های منطبق، بعد ترتیبِ ثابت)"""
+    if not found:
+        return None
+    if not isinstance(token_set, (set, frozenset)):
+        return _dominant_uncached(found, token_set, match_text)
+    return _dominant_cached(tuple(sorted(found)), tuple(sorted(token_set)),
+                            str(match_text or "").replace("\u200c", " "))
+
+
+@lru_cache(maxsize=512)
+def _dominant_cached(found: tuple, tokens: tuple, flat: str) -> str | None:
+    return _dominant_uncached(set(found), set(tokens), flat)
+
+
 def suggest(token_set, *, match_text: str | None = None,
             current_concept: str | None = None,
             taken=(), min_score: float = 0.0) -> dict | None:
@@ -63,6 +128,9 @@ def suggest(token_set, *, match_text: str | None = None,
         return None
     concept = dominant(found, token_set, match_text)
     if not concept:
+        return None
+    if evidence_for(concept, token_set, match_text) < MIN_EVIDENCE:
+        # «منظور جمله را صرفاً از روی یک کلمه نباید تشخیص داد»
         return None
     candidates = [name for name in concepts.intents_for(concept) if name not in PROTECTED]
     if not candidates:

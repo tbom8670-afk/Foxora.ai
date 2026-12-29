@@ -8,10 +8,12 @@
 قابلیت                ماژول                       کلیدِ محیط
 ====================  ==========================  =========================
 کلیدِ اصلی            —                           ``FOX_CHAT_BRAIN``
-سازندهٔ جملهٔ پویا     ``compose``                 ``FOX_CHAT_COMPOSE``
+سازندهٔ پاسخِ محتوامحور ``compose``                ``FOX_CHAT_COMPOSE``
 درکِ مفهومی            ``semantics``               ``FOX_CHAT_SEMANTICS``
 حافظهٔ موضوع           ``topic``                   ``FOX_CHAT_TOPIC``
 یادگیریِ کنترل‌شده      ``learn``                   ``FOX_CHAT_LEARN``
+تحلیلِ محتوا          ``reading``                 (زیرساخت)
+کنترلِ کیفیت           ``quality``                 (زیرساخت)
 ====================  ==========================  =========================
 
 اگر ``FOX_CHAT_BRAIN=0`` باشد، هیچ‌کدام از این ماژول‌ها حتی import هم نمی‌شوند
@@ -24,7 +26,8 @@ import importlib
 from .. import config
 
 #: زیرماژول‌هایی که تنبل import می‌شوند (``state``/``concepts`` زیرساخت‌اند)
-_MODULES = ("compose", "semantics", "topic", "learn", "concepts", "state")
+_MODULES = ("compose", "semantics", "topic", "learn", "concepts", "state",
+            "reading", "quality")
 
 #: قابلیت‌هایی که هر کدام کلیدِ خاموش/روشنِ مستقل دارند
 FEATURES = ("compose", "semantics", "topic", "learn")

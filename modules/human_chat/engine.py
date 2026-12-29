@@ -201,6 +201,10 @@ _STUDY_INTENTS = frozenset({
 
 _EMOTION_CONCEPTS = frozenset({"sad", "anger", "tired", "stress", "health"})
 
+#: نیت‌های عمومی («موافقم»، «تعریف»، «خنده») که در میانهٔ یک گفت‌وگوی باز نباید
+#: جای ادامهٔ همان موضوع را بگیرند.
+_THREAD_FILLERS = frozenset({"AGREE", "AGREE_SHORT"})
+
 #: پرسش‌های عمومیِ روباه؛ وقتی پرسش موضوعی نباشد، هم‌دلی بر واکنشِ خنثی مقدم است
 _GENERIC_QUESTION_MARKERS = ("چطوری", "چطور بود", "چه خبر", "چیکار", "چی کار",
                              "خوبی", "حالت", "حال و احوال", "روزت")
@@ -631,15 +635,26 @@ class FoxHumanChat:
             decision_kind = "ignore"
             score = 0.0
 
-        # ── لایهٔ افزونه‌ایِ مغز (Part U): فقط ثبتِ موضوع ──────────────────
-        # هیچ تصمیمی اینجا گرفته نمی‌شود؛ فقط مفهومِ جاری برای انسجام و
-        # جمله‌سازی ذخیره می‌شود (هزینه: چند عملِ دیکشنری).
+        # ── لایهٔ افزونه‌ایِ مغز (Part U/V): خوانشِ پیام + ثبتِ موضوع ───────
+        # یک‌بار پیام «خوانده» می‌شود (نوع، احساس، مفهوم، نام، جنبه) و همان
+        # خوانش هم به حافظهٔ موضوع می‌رود و هم به پاسخ‌ساز. هیچ تصمیمی اینجا
+        # گرفته نمی‌شود؛ هزینه: چند جست‌وجوی دیکشنری روی فهرست‌های کوچک.
+        reading_view = None
         try:
-            if brain.enabled("topic"):
-                brain.topic.observe(chat_id, user_id, tok.token_set, intent_name,
-                                    match_text=norm.match, now=stamp)
+            if brain.enabled("topic") or brain.enabled("compose") or brain.enabled("semantics"):
+                reading_view = brain.reading.read(
+                    norm.match, tok.tokens,
+                    previous_concept=brain.topic.current(chat_id, user_id, now=stamp),
+                    pending_question=(followthrough.open_question(session, stamp)
+                                      or brain.topic.thread_question(
+                                          chat_id, user_id, now=stamp)),
+                )
+                if brain.enabled("topic"):
+                    brain.topic.observe(chat_id, user_id, tok.token_set, intent_name,
+                                        match_text=norm.match, reading=reading_view,
+                                        now=stamp)
         except Exception:
-            pass
+            reading_view = None
 
         session.record_turn(intent_name, result.family, score, stamp)
         session.clear_clarify()
@@ -652,6 +667,16 @@ class FoxHumanChat:
                 nicknames.mentioned(norm.match, nick)
                 or nicknames.mentioned(norm.match, _vocative_name(tok.tokens))
             )
+            # Part V: اگر همین واژه جوابِ پرسشِ خودِ روباه است (مثلاً «چه فیلمی
+            # دیدی؟» → «اینترستلار»)، صدا‌زدن حساب نمی‌شود؛ وگرنه هر جوابِ
+            # یک‌کلمه‌ای «جانم؟» می‌گرفت.
+            if called and brain.enabled("compose") and reading_view is not None:
+                # فقط وقتی موضوعِ باز «نام‌دار» است (فیلم/بازی/موسیقی/سفر)؛
+                # صدازدنِ معمولی («عباس») دست‌نخورده می‌ماند.
+                if (reading_view.answers_question and reading_view.entities
+                        and brain.topic.current(chat_id, user_id, now=stamp)
+                        in brain.reading.NAME_FRIENDLY):
+                    called = False
             if (called and intent_name not in _NICK_BLOCKING
                     and (intent_name is None or score < config.DOMINANT_THRESHOLD)):
                 asks_how = bool(tok.token_set & {"چطور", "خوب", "خوبی", "چه_حال", "حال"})
@@ -713,6 +738,13 @@ class FoxHumanChat:
                      < config.FOLLOWTHROUGH_MAX_SCORE)
                 and not _is_question_like(result, norm.match)
                 and not _brain_prefers_empathy(tok, norm)
+                # Part V: اگر جواب یک «نام» است و دربارهٔ موضوعی است که خودمان
+                # پرسیدیم (فیلم/بازی/موسیقی/سفر)، پاسخِ محتوامحور مناسب‌تر از
+                # واکنشِ عمومی است.
+                and not (brain.enabled("compose") and reading_view is not None
+                         and reading_view.entities
+                         and brain.topic.current(chat_id, user_id, now=stamp)
+                         in brain.reading.NAME_FRIENDLY)
                 and len(norm.match.split()) <= 12):
             ft_text, ft_fp, _ft_question = followthrough.respond(
                 session, pending_question, norm.match,
@@ -765,7 +797,7 @@ class FoxHumanChat:
             # ۲) لایهٔ مغز: پاسخِ مفهوم‌محور یا جملهٔ ساخته‌شده (اگر داشت)
             brain_decision = self._brain_answer(
                 chat_id, user_id, tok, session, facts, stamp, result, new_facts,
-                norm.match)
+                norm.match, reading_view)
             if brain_decision is not None:
                 return brain_decision
 
@@ -811,6 +843,26 @@ class FoxHumanChat:
             )
             return None
 
+        # ۰.۶) Part V: ادامهٔ روشنِ یک موضوعِ باز، حتی وقتی نیتِ گرفته‌شده عمومی
+        #      است («آره خیلی جالب بود» = AGREE). در این حالت پاسخِ محتوامحور
+        #      دربارهٔ همان موضوع می‌آید، نه یک «موافقم»ِ جدا از بحث.
+        if (brain.enabled("compose") and reading_view is not None
+                # فقط «موافقتِ» کوتاه در جوابِ پرسشِ خودمان؛ تعریف/خنده/اسلنگ
+                # همان مسیرِ خودشان را می‌روند.
+                and intent_name in _THREAD_FILLERS
+                and reading_view.answers_question
+                and reading_view.is_short
+                and reading_view.relates >= 0.5
+                and reading_view.dominant_concept not in _EMOTION_CONCEPTS):
+            try:
+                brain_decision = self._brain_answer(
+                    chat_id, user_id, tok, session, facts, stamp, result,
+                    new_facts, norm.match, reading_view)
+            except Exception:
+                brain_decision = None
+            if brain_decision is not None:
+                return brain_decision
+
         intent = INTENT_INDEX.get(intent_name)
         if intent is None:
             self.stats["ignored"] += 1
@@ -827,7 +879,7 @@ class FoxHumanChat:
                 and (intent_name is None or score < config.DOMINANT_THRESHOLD)):
             brain_decision = self._brain_answer(
                 chat_id, user_id, tok, session, facts, stamp, result, new_facts,
-                norm.match)
+                norm.match, reading_view)
             if brain_decision is not None:
                 return brain_decision
 
@@ -965,64 +1017,161 @@ class FoxHumanChat:
         )
 
     # -- لایهٔ افزونه‌ایِ مغز (Part U) ---------------------------------------
-    def _brain_answer(self, chat_id, user_id, tok, session, facts, stamp,
-                      result, new_facts, match_text: str = ""):
-        """پاسخِ افزودنیِ مغز (مفهوم‌محور یا جملهٔ ساخته‌شده) یا ``None``.
+    def _record_brain_answer(self, chat_id, user_id, session, stamp, tok,
+                             text: str, fingerprint: str, *, label: str,
+                             hint: dict | None, new_facts, result,
+                             question: str | None = None):
+        """ثبتِ پاسخِ مغز در حافظه‌ها و ساختنِ Decision (یک‌جا، بی‌تکرار)."""
+        session.record_answer(fingerprint, question, stamp, text)
+        _set_pending(session, stamp)
+        memory.mark_group_reply(chat_id, stamp)
+        if str(text or "").strip().endswith(("؟", "?")):
+            try:
+                brain.topic.remember_question(chat_id, user_id, "composed",
+                                              text=text, now=stamp)
+            except Exception:
+                pass
+        self.stats["answered"] += 1
+        improvement.record(
+            chat_id, user_id, tok.tokens, label,
+            intent=(hint or {}).get("intent"),
+            score=(hint or {}).get("score", 0.0),
+            candidates=result.candidates if result is not None else None,
+        )
+        return Decision(kind="answer", text=text,
+                        intent=(hint or {}).get("intent"),
+                        score=(hint or {}).get("score", 0.0),
+                        fingerprint=fingerprint, facts=new_facts or {})
 
-        فقط در مسیرهایی صدا زده می‌شود که موتور مطمئن نیست یا نیت ندارد؛ پس
-        هیچ پاسخِ فعلی را عوض نمی‌کند. کلِ متد در برابرِ خطا ایمن است.
+    def _brain_answer(self, chat_id, user_id, tok, session, facts, stamp,
+                      result, new_facts, match_text: str = "",
+                      reading_view=None):
+        """پاسخِ افزودنیِ مغز یا ``None``.
+
+        ترتیبِ تصمیم (Part V روی Part U سوار شده، بدونِ حذفِ هیچ مرحله‌ای):
+
+        ۱. **محتوامحور**: نامی که کاربر گفت / واکنشِ کوتاهش / خبری که داد →
+           پاسخ از دلِ همان محتوا ساخته می‌شود.
+        ۲. **مفهوم‌محور (Part U)**: پیشنهادِ نیتِ همان مفهوم و پاسخِ خودِ نیت
+           (برای پیام‌های احساسی این مرحله اولویت دارد و دست‌نخورده است).
+        ۳. **ترکیبِ عمومی (Part U)**: اگر مفهوم داشت ولی قالبِ محتوامحور
+           جواب نداد.
+        ۴. **پرسشِ روشن‌کنندهٔ مرتبط (Part V)**: فقط اگر پیام به موضوعِ باز
+           مربوط باشد و همین پرسش دو بار پشتِ‌سرِهم پرسیده نشده باشد.
+
+        هر مرحله در برابرِ خطا ایمن است؛ اگر هیچ‌کدام جواب نداد ``None``
+        برمی‌گردد و موتور همان مسیرهای قبلی (shape/friendly/…) را می‌رود.
         """
         try:
             if not (brain.enabled("semantics") or brain.enabled("compose")):
                 return None
+            emotional = False
+            concept = None
+            if reading_view is not None:
+                concept = reading_view.dominant_concept
+                emotional = concept in brain.reading.EMOTIONAL_CONCEPTS
             hint = None
             if brain.enabled("semantics"):
                 current = brain.state.get(chat_id, user_id, stamp).concept
                 hint = brain.semantics.suggest(
                     tok.token_set, match_text=match_text,
                     current_concept=current)
+            if concept is None:
+                concept = (hint or {}).get("concept")
+            thread_state = brain.state.get(chat_id, user_id, stamp)
+
+            # ── ۱) محتوامحور ────────────────────────────────────────────────
+            can_compose = brain.enabled("compose")
+            entity = None
+            if can_compose:
+                entity = (getattr(reading_view, "entities", ()) or (None,))[0]
+                if (entity is None and reading_view is not None
+                        and brain.topic.current(chat_id, user_id, now=stamp)
+                        in brain.reading.NAME_FRIENDLY
+                        and reading_view.dominant_concept is None
+                        and not reading_view.polarity
+                        and (reading_view.answers_question
+                             or reading_view.relates >= 0.5)):
+                    # نامِ قبلی فقط وقتی به کار می‌آید که پیام همین حالا ادامهٔ
+                    # همان گفت‌وگو باشد؛ وگرنه پاسخ به نامِ کهنه بی‌ربط می‌شود.
+                    entity = brain.topic.entity(chat_id, user_id, now=stamp)
+                stance = bool(reading_view is not None
+                              and reading_view.kind == brain.reading.STANCE
+                              and reading_view.polarity
+                              and (entity or concept or thread_state.concept))
+                substance = bool(reading_view is not None and reading_view.kind in (
+                    brain.reading.STATEMENT, brain.reading.EXPLAIN,
+                    brain.reading.REQUEST))
+                prefer_content = bool(
+                    entity or stance or (concept and substance and not emotional))
+                if prefer_content:
+                    text_out, fingerprint = brain.compose.compose(
+                        chat_id, user_id, tone=session.tone, concept=concept,
+                        reading=reading_view, entity=entity, facts=facts,
+                        is_repeating=session.is_repeating_text, now=stamp)
+                    if text_out and not session.is_repeating_text(text_out):
+                        return self._record_brain_answer(
+                            chat_id, user_id, session, stamp, tok, text_out,
+                            fingerprint, label="composed", hint=hint,
+                            new_facts=new_facts, result=result)
+
+            # ── ۲) مفهوم‌محور (Part U، دست‌نخورده) ──────────────────────────
             if hint and brain.semantics.acceptable(hint, min_score=0.40):
                 text_out, fingerprint, question = brain.semantics.render(
                     hint["intent"], session, name=facts.get("name"))
                 if text_out and not session.is_repeating_text(text_out):
-                    session.record_answer(fingerprint, question, stamp, text_out)
-                    _set_pending(session, stamp)
-                    memory.mark_group_reply(chat_id, stamp)
-                    self.stats["answered"] += 1
-                    improvement.record(
-                        chat_id, user_id, tok.tokens, "semantic",
-                        intent=hint["intent"], score=hint["score"],
-                        candidates=result.candidates if result else None,
-                    )
-                    return Decision(kind="answer", text=text_out,
-                                    intent=hint["intent"], score=hint["score"],
-                                    fingerprint=fingerprint, facts=new_facts or {})
-            if brain.enabled("compose"):
-                concept = (hint or {}).get("concept")
+                    return self._record_brain_answer(
+                        chat_id, user_id, session, stamp, tok, text_out,
+                        fingerprint, label="semantic", hint=hint,
+                        new_facts=new_facts, result=result, question=question)
+
+            # ── ۳) ترکیبِ عمومی (Part U) ────────────────────────────────────
+            if can_compose:
                 if concept is None:
-                    # فقط اگر همین پیام ادامهٔ همان موضوع باشد؛ وگرنه موضوعِ
-                    # کهنه در جمله بازتاب داده نمی‌شود (پاسخِ بی‌ربط ممنوع).
-                    session_state = brain.state.get(chat_id, user_id, stamp)
                     if brain.topic.is_continuation(chat_id, user_id, tok.token_set,
                                                    match_text=match_text):
-                        concept = session_state.concept
+                        concept = thread_state.concept
                 if concept:
-                    composed, compose_fp = brain.compose.compose(
+                    text_out, fingerprint = brain.compose.compose(
                         chat_id, user_id, tone=session.tone, concept=concept,
+                        reading=reading_view, facts=facts,
                         is_repeating=session.is_repeating_text, now=stamp)
-                    if composed and not session.is_repeating_text(composed):
-                        session.record_answer(compose_fp, None, stamp, composed)
-                        _set_pending(session, stamp)
-                        memory.mark_group_reply(chat_id, stamp)
-                        self.stats["answered"] += 1
-                        improvement.record(
-                            chat_id, user_id, tok.tokens, "composed",
-                            intent=(hint or {}).get("intent"),
-                            score=(hint or {}).get("score", 0.0),
-                        )
-                        return Decision(kind="answer", text=composed, intent=None,
-                                        score=0.0, fingerprint=compose_fp,
-                                        facts=new_facts or {})
+                    if text_out and not session.is_repeating_text(text_out):
+                        return self._record_brain_answer(
+                            chat_id, user_id, session, stamp, tok, text_out,
+                            fingerprint, label="composed", hint=hint,
+                            new_facts=new_facts, result=result)
+
+                # ── ۴) پرسشِ روشن‌کنندهٔ مرتبط ───────────────────────────────
+                # ۴.۱) دربارهٔ همان واژه‌ای که کاربر گفت («زربلاخ؟ ...»)
+                if (reading_view is not None and reading_view.cue
+                        and not brain.topic.recently_asked(chat_id, user_id, "cue")):
+                    text_out, fingerprint = brain.compose.compose(
+                        chat_id, user_id, tone=session.tone, concept=concept,
+                        reading=reading_view, clarify="cue", facts=facts,
+                        is_repeating=session.is_repeating_text, now=stamp)
+                    if text_out and not session.is_repeating_text(text_out):
+                        brain.topic.remember_question(chat_id, user_id, "cue",
+                                                     text=text_out, now=stamp)
+                        return self._record_brain_answer(
+                            chat_id, user_id, session, stamp, tok, text_out,
+                            fingerprint, label="clarified", hint=hint,
+                            new_facts=new_facts, result=result)
+                # ۴.۲) دربارهٔ موضوعِ باز همان گفت‌وگو
+                if (thread_state.concept and not entity and reading_view is not None
+                        and reading_view.relates >= 0.5
+                        and not brain.topic.recently_asked(chat_id, user_id, "clarify")):
+                    text_out, fingerprint = brain.compose.compose(
+                        chat_id, user_id, tone=session.tone, concept=concept,
+                        reading=reading_view, clarify="content", facts=facts,
+                        is_repeating=session.is_repeating_text, now=stamp)
+                    if text_out and not session.is_repeating_text(text_out):
+                        brain.topic.remember_question(chat_id, user_id, "clarify",
+                                                     now=stamp)
+                        return self._record_brain_answer(
+                            chat_id, user_id, session, stamp, tok, text_out,
+                            fingerprint, label="clarified", hint=hint,
+                            new_facts=new_facts, result=result)
         except Exception:
             return None
         return None
