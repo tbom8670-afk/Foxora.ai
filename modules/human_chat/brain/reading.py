@@ -240,6 +240,18 @@ _ENTITY_VETO = _PROFANITY | frozenset({
     "سبزی", "قورمه", "قرمه", "نان", "سنگک", "غذا", "آش", "پختم",
 })
 
+#: واژه‌های صفت/ژانر که «نام» نیستند (وگرنه «فیلم ترسناک» اسمِ فیلم می‌شود)
+_MODIFIERS = frozenset({
+    "ترسناک", "خنده‌دار", "خنده‌دار", "غمگین", "قشنگ", "باحال", "جذاب", "خسته‌کننده",
+    "طولانی", "کوتاه", "جدید", "قدیمی", "ایرانی", "خارجی", "دوبله", "زیرنویس",
+    "اکشن", "درام", "کمدی", "عاشقانه", "هیجانی", "معمولی", "تکراری", "ضعیف",
+    "قوی", "سنگین", "سبک", "عجیب", "قشنگ‌تر", "بهتر", "بدتر", "خوب", "بد",
+})
+
+#: ضمیرهای متصلِ پایانی (برای برگرداندنِ «داستانش» به «داستان»)
+_ENCLITIC_TAILS = ("شان", "مان", "تان", "شون", "مون", "تون", "ش", "م", "ت",
+                   "اش", "ات")
+
 #: پیشوندهایی که نشان می‌دهند واژه فعل/صفت است، نه نام
 _VERB_PREFIXES = (
     "می", "نمی", "ن", "ب", "خوشم", "دوست", "حالم", "دلم", "اعصابم",
@@ -247,8 +259,26 @@ _VERB_PREFIXES = (
 )
 
 
+def _stem_known(word: str, known: frozenset) -> bool:
+    """آیا با برداشتنِ ضمیرِ متصل، ریشهٔ واژه در واژگانِ شناخته‌شده است؟
+
+    «داستانش» → «داستان» (شناخته‌شده) ⇒ اسم نیست؛ «اینترستلار» → ریشه‌ای
+    نمی‌ماند ⇒ اسمِ احتمالی است. این کار جلوی «{داستانش}؟ اسمش رو شنیدم» را
+    می‌گیرد، همان‌جا که روباه دارد دربارهٔ خودِ جمله‌اش حرف می‌زند.
+    """
+    for tail in _ENCLITIC_TAILS:
+        if not word.endswith(tail):
+            continue
+        stem = word[: -len(tail)]
+        if len(stem) >= 3 and (stem in known or stem in STOPWORDS):
+            return True
+    return False
+
+
 def _looks_like_name(word: str, known: frozenset) -> bool:
     if word in known or word in STOPWORDS or word in _ENTITY_VETO or len(word) < 3:
+        return False
+    if word in _MODIFIERS or _stem_known(word, known):
         return False
     if not _NAME_RE.match(word):
         return False

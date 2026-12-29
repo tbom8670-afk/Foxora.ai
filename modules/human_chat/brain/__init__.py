@@ -27,7 +27,7 @@ from .. import config
 
 #: زیرماژول‌هایی که تنبل import می‌شوند (``state``/``concepts`` زیرساخت‌اند)
 _MODULES = ("compose", "semantics", "topic", "learn", "concepts", "state",
-            "reading", "quality")
+            "reading", "quality", "morph", "plan", "realize")
 
 #: قابلیت‌هایی که هر کدام کلیدِ خاموش/روشنِ مستقل دارند
 FEATURES = ("compose", "semantics", "topic", "learn")
@@ -51,6 +51,7 @@ def enabled(name: str) -> bool:
         "semantics": bool(getattr(config, "SEMANTIC_ENABLED", False)),
         "topic": bool(getattr(config, "TOPIC_ENABLED", False)),
         "learn": bool(getattr(config, "LEARN_ENABLED", False)),
+        "planner": bool(getattr(config, "PLANNER_ENABLED", False)),
     }.get(name, False)
 
 
@@ -66,6 +67,8 @@ def stats() -> dict:
     return {
         "brain": bool(getattr(config, "BRAIN_ENABLED", False)),
         "enabled": enabled_features(),
+        #: لایهٔ Part W جدا گزارش می‌شود تا شکلِ خروجیِ قبلی نشکند
+        "planner": enabled("planner"),
         "state": state.stats(),
     }
 

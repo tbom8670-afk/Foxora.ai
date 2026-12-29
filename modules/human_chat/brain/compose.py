@@ -28,7 +28,8 @@ from __future__ import annotations
 import random
 
 from .. import config
-from . import concepts, quality, reading as reading_module, state
+from . import (concepts, plan as plan_module, quality, reading as reading_module,
+               realize as realize_module, state)
 
 _RNG = random.Random()
 
@@ -275,6 +276,114 @@ def _plan(reading, concept, entity, facts, session_thread, clarify=""):
     return None
 
 
+def _replies(reading, concept, entity, facts, clarify, tone, session_state) -> tuple:
+    """نقشه‌های نامزد برای همین پیام (یک‌بار حساب می‌شود، دو بار نه)."""
+    if not getattr(config, "PLANNER_ENABLED", False):
+        return (), None
+    thread = session_state.thread or {}
+    # مفهومِ همین پیام، و اگر نبود مفهومِ مکالمه از حافظه (نه از پیامِ کهنه)
+    concept = concept or session_state.concept or str(thread.get("concept") or "") or None
+    limit = int(getattr(config, "PLANNER_MAX_PLANS", 3))
+    replies = plan_module.plans(reading, concept=concept, entity=entity,
+                                thread=thread, facts=facts, clarify=clarify,
+                                tone=tone, limit=limit)
+    return replies, concept
+
+
+def _planned(reading, concept, entity, facts, clarify, tone, session_state,
+             is_repeating, include_detail: bool = False, replies=None) -> tuple:
+    """مرحلهٔ Part W: نقشهٔ معنایی بساز و جمله را از صفر بچین.
+
+    خروجی ``(text, fingerprint, reply_plan)``؛ متنِ خالی یعنی این مرحله چیزی
+    نداد و باید مسیرِ Part V / پشتیبان اجرا شود. هیچ چیزِ موجودی حذف نمی‌شود:
+    این مرحله فقط **اول** امتحان می‌شود.
+    """
+    if not getattr(config, "PLANNER_ENABLED", False):
+        return "", "", None
+    if replies is None:
+        replies, concept = _replies(reading, concept, entity, facts, clarify,
+                                    tone, session_state)
+    thread = session_state.thread or {}
+    recent = list(session_state.texts)[-4:]
+    # چرخشِ الگوی نحوی بر اساسِ شمارِ جمله‌های ساخته‌شده (ضدتکرارِ نرم)
+    variant = len(session_state.texts) % 3
+    taken = tuple(session_state.plans)[-2:]
+    min_score = float(getattr(config, "PLANNER_MIN_SCORE", 0.45))
+    asked_entity = str(thread.get("asked_entity") or "")
+    for reply in replies:
+        # پرسشِ «جزئیاتِ» هر مفهوم در Part V پرسشِ بررسی‌شده و اختصاصیِ همان
+        # مفهوم را دارد («چه فیلمی دیدی؟»، «خودت پختی؟»). همان مسیر نگه داشته
+        # می‌شود تا کیفیتِ اثبات‌شده پایین نیاید؛ جمله‌سازیِ تازه برای بقیهٔ
+        # هدف‌ها (چرا/نام/واکنش/هم‌دلی/روشن‌سازی) کار می‌کند.
+        if (not include_detail and reply.goal == plan_module.ASK_DETAIL
+                and (concept or session_state.concept) in DETAIL):
+            continue
+        # نقشهٔ بی‌اطمینان فقط وقتی مجاز است که «احتیاط/روشن‌سازی» باشد
+        if reply.confidence < plan_module.MIN_CONFIDENCE and reply.goal not in (
+                plan_module.CAUTIOUS, plan_module.CLARIFY):
+            continue
+        # تکرار در سطحِ «متن» سنجیده می‌شود (``realize`` با ``avoid`` و
+        # ``quality``)؛ هم‌ساختار بودنِ دو نقشه لزوماً تکرار نیست، پس فقط
+        # وقتی همان ساختار *پشتِ‌سرِهم* آمده الگوی نحوی را می‌چرخانیم.
+        variant_here = variant + (1 if reply.signature in taken else 0)
+        # همان نامی که همین الان پرسیدیم دوباره پرسیده نشود
+        if (reply.goal == plan_module.ASK_ENTITY
+                and reply.evidence.entity
+                and reply.evidence.entity == asked_entity):
+            continue
+        text, _score = realize_module.best(reply, avoid=recent,
+                                           variant=variant_here,
+                                           min_score=min_score)
+        if not text:
+            continue
+        if is_repeating is not None and is_repeating(text):
+            continue
+        if text in session_state.texts:
+            continue
+        return text, "compose:%s" % _goal_frame(reply), reply
+    return "", "", None
+
+
+#: نگاشتِ هدفِ نقشه → نامِ قالبِ سازگار با Part V.
+#: چرا؟ چون بیرون از این فایل (تست‌ها، گزارش‌ها، لاگ‌ها) همین «اثرِ انگشت»
+#: شناخته شده است؛ تغییرش رفتارِ ظاهری را می‌شکند بی‌آنکه لازم باشد.
+GOAL_FRAMES = {
+    "ask_detail": "detail",
+    "ask_entity": "entity_ask",
+    "react": "stance_pos",
+    "empathize": "empathy",
+    "continue": "aspect_followup",
+    "clarify": "clarify_cue",
+    "cautious": "clarify_open",
+}
+
+
+def _goal_frame(reply) -> str:
+    """نامِ قالب برای «اثرِ انگشت»؛ واکنشِ منفی قالبِ خودش را دارد."""
+    if reply.goal == "react" and getattr(reply.evidence, "polarity", 0) < 0:
+        return "stance_neg"
+    if reply.goal == "explain_why":
+        return "aspect_followup"
+    if reply.goal == "clarify":
+        cue = getattr(reply.evidence, "cue", None)
+        return "clarify_cue" if cue else "clarify"
+    return GOAL_FRAMES.get(reply.goal, reply.goal)
+
+
+def _record_plan(session_state, text: str, reply) -> None:
+    """ثبتِ جمله و امضای نقشه در حافظهٔ کوتاه‌مدت (ضدتکرار + ارجاعِ بعدی)."""
+    session_state.texts.append(text)
+    session_state.frames.append("plan:%s" % reply.goal)
+    session_state.plans.append(reply.signature)
+    session_state.thread["last_goal"] = reply.goal
+    session_state.thread["last_engine"] = "plan"
+    session_state.thread["last_question"] = text if "؟" in text else ""
+    if reply.goal == plan_module.ASK_ENTITY and reply.evidence.entity:
+        session_state.thread["asked_entity"] = reply.evidence.entity
+    if reply.goal == plan_module.CLARIFY and reply.evidence.cue:
+        session_state.thread["asked_entity"] = reply.evidence.cue
+
+
 def _anchors(plan: dict) -> tuple:
     return tuple(plan.get(key) for key in ("entity", "cue", "aspect", "topic")
                  if plan.get(key))
@@ -335,6 +444,16 @@ def compose(chat_id, user_id, *, tone: str = "normal",
     try:
         session_state = state.get(chat_id, user_id, now)
         session_thread = session_state.thread or {}
+        # ۱) مرحلهٔ Part W: ساختارِ معنایی ⇒ جملهٔ تازه (اگر پرچمش روشن باشد)
+        replies, _planned_concept = _replies(
+            reading, concept, entity, facts, clarify, tone, session_state)
+        text, fingerprint, reply = _planned(
+            reading, concept, entity, facts, clarify, tone, session_state,
+            is_repeating, replies=replies)
+        if text:
+            _record_plan(session_state, text, reply)
+            return text, fingerprint
+        # ۲) قالب‌های Part V (دست‌نخورده)
         plan = _plan(reading, concept, entity, facts, session_thread, clarify)
         if plan:
             frame = plan["frame"]
@@ -344,6 +463,14 @@ def compose(chat_id, user_id, *, tone: str = "normal",
                 text, fingerprint = _realize(plan, session_state, is_repeating, now)
                 if text:
                     return text, fingerprint
+        # ۳) همهٔ جمله‌های آمادهٔ این مفهوم تکراری شدند ⇒ نقشه‌ساز جملهٔ تازه
+        #    از ساختارِ معنایی می‌سازد (هنوز مسیرِ پشتیبانِ Part U عقب‌تر است).
+        text, fingerprint, reply = _planned(
+            reading, concept, entity, facts, clarify, tone, session_state,
+            is_repeating, include_detail=True, replies=replies)
+        if text:
+            _record_plan(session_state, text, reply)
+            return text, fingerprint
     except Exception:
         pass
     return _legacy_compose(chat_id, user_id, tone=tone, concept=concept,

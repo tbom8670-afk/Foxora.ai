@@ -25,6 +25,8 @@ class BrainState:
         "openers", "texts", "learned_hits", "continuations", "switches",
         # ── Part V ────────────────────────────────────────────────────────
         "thread", "clarifies", "frames", "entities",
+        # ── Part W ────────────────────────────────────────────────────────
+        "plans",
     )
 
     def __init__(self, key, now: float) -> None:
@@ -51,6 +53,8 @@ class BrainState:
         self.frames: deque = deque(maxlen=4)
         #: نام‌های شنیده‌شده از خودِ کاربر («اینترستلار»، «پرسپولیس»)
         self.entities: deque = deque(maxlen=4)
+        #: امضای نقشه‌های پاسخِ استفاده‌شده (ضدتکرارِ ساختاری، Part W)
+        self.plans: deque = deque(maxlen=6)
 
     def touch(self, now: float) -> None:
         self.last_seen = now

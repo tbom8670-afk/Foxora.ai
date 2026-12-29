@@ -205,6 +205,10 @@ _EMOTION_CONCEPTS = frozenset({"sad", "anger", "tired", "stress", "health"})
 #: جای ادامهٔ همان موضوع را بگیرند.
 _THREAD_FILLERS = frozenset({"AGREE", "AGREE_SHORT"})
 
+#: نیت‌هایی که پاسخشان عمومی است؛ اگر گفت‌وگوی باز موضوعی داشته باشد، پاسخِ
+#: موضوعی («چرا این حس رو دربارهٔ داستانش داری؟») بر آن‌ها مقدم است (Part W).
+_GENERIC_THREAD_INTENTS = frozenset({"AGREE", "AGREE_SHORT", "DISAGREE", "FOLLOWUP_WHY"})
+
 #: پرسش‌های عمومیِ روباه؛ وقتی پرسش موضوعی نباشد، هم‌دلی بر واکنشِ خنثی مقدم است
 _GENERIC_QUESTION_MARKERS = ("چطوری", "چطور بود", "چه خبر", "چیکار", "چی کار",
                              "خوبی", "حالت", "حال و احوال", "روزت")
@@ -843,6 +847,47 @@ class FoxHumanChat:
             )
             return None
 
+        # ۰.۵۵) Part W: پیامِ کوتاهِ «چرا؟/واسه چی؟» به پیامِ قبلی اشاره دارد؛
+        #       پاسخ باید از همان گفت‌وگو ساخته شود، نه یک «آره/موافقم»ِ جدا.
+        #       فقط وقتی نقشه‌ساز روشن است و موضوعی در حافظه هست.
+        if (brain.enabled("planner") and reading_view is not None
+                and brain.plan.why_followup(reading_view)
+                # پرسشِ بازِ خودمان اولویت دارد («روباه چیکار می‌کنی؟» → «چرا؟»
+                # باید همان نیت را ادامه دهد، نه یک سؤالِ تازه).
+                and not followthrough.open_question(session, stamp)
+                and (score < config.DOMINANT_THRESHOLD
+                     or intent_name in _GENERIC_THREAD_INTENTS)
+                and (brain.state.get(chat_id, user_id, stamp).concept
+                     or brain.state.get(chat_id, user_id, stamp).thread.get("concept"))):
+            try:
+                brain_decision = self._brain_answer(
+                    chat_id, user_id, tok, session, facts, stamp, result,
+                    new_facts, norm.match, reading_view)
+            except Exception:
+                brain_decision = None
+            if brain_decision is not None:
+                return brain_decision
+
+        # ۰.۵۷) Part W: نظرِ منفی دربارهٔ موضوعِ بازِ همین گفت‌وگو ⇒ واکنشِ
+        #       متناسب با همان موضوع («داستانش نگرفتت؛ چی اذیتت کرد؟») به‌جای
+        #       یک «نظرت محترمه»ی جدا از بحث.
+        if (brain.enabled("planner") and reading_view is not None
+                and reading_view.kind == brain.reading.STANCE
+                and reading_view.polarity < 0
+                # نیتِ قویِ خودش («از مدرسه بدم میاد» = SCHOOL_HATE) گرفته نشود
+                and (score < config.DOMINANT_THRESHOLD
+                     or intent_name in _GENERIC_THREAD_INTENTS)
+                and (brain.state.get(chat_id, user_id, stamp).concept
+                     or brain.state.get(chat_id, user_id, stamp).thread.get("concept"))):
+            try:
+                brain_decision = self._brain_answer(
+                    chat_id, user_id, tok, session, facts, stamp, result,
+                    new_facts, norm.match, reading_view)
+            except Exception:
+                brain_decision = None
+            if brain_decision is not None:
+                return brain_decision
+
         # ۰.۶) Part V: ادامهٔ روشنِ یک موضوعِ باز، حتی وقتی نیتِ گرفته‌شده عمومی
         #      است («آره خیلی جالب بود» = AGREE). در این حالت پاسخِ محتوامحور
         #      دربارهٔ همان موضوع می‌آید، نه یک «موافقم»ِ جدا از بحث.
@@ -1102,8 +1147,13 @@ class FoxHumanChat:
                 substance = bool(reading_view is not None and reading_view.kind in (
                     brain.reading.STATEMENT, brain.reading.EXPLAIN,
                     brain.reading.REQUEST))
+                # پیامِ کوتاهِ «چرا؟» هم محتوامحور است: پاسخ از گفت‌وگوی باز
+                # ساخته می‌شود، نه از یک «آره»ی جدا (Part W).
+                why_later = bool(reading_view is not None
+                                 and brain.plan.why_followup(reading_view))
                 prefer_content = bool(
-                    entity or stance or (concept and substance and not emotional))
+                    entity or stance or why_later
+                    or (concept and substance and not emotional))
                 if prefer_content:
                     text_out, fingerprint = brain.compose.compose(
                         chat_id, user_id, tone=session.tone, concept=concept,

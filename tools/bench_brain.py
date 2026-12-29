@@ -9,6 +9,7 @@
 * ``خاموش``   — ``FOX_CHAT_BRAIN=0``: رفتارِ پیش از Part U/V
 * ``Part U``  — مغز روشن، پاسخ‌سازِ محتوامحور خاموش (``FOX_CHAT_COMPOSE=0``)
 * ``Part V``  — همه روشن (تحلیلِ محتوا + پاسخِ محتوامحور)
+* ``Part W``  — Part V + لایهٔ «طراحِ پاسخ + جمله‌ساز» (``FOX_CHAT_PLANNER``)
 
 خروجی: میانگین/میانه/p95/p99 برای هر حالت و درصدِ اختلاف.
 هیچ داده‌ای روی دیسک نوشته نمی‌شود (پوشهٔ داده مؤقت است).
@@ -32,13 +33,20 @@ _SENTENCES = (
 )
 
 MODES = (
-    ("خاموش", {"BRAIN_ENABLED": False, "COMPOSE_ENABLED": True}),
-    ("Part U", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": False}),
-    ("Part V", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True}),
+    ("خاموش", {"BRAIN_ENABLED": False, "COMPOSE_ENABLED": True,
+               "PLANNER_ENABLED": False}),
+    ("Part U", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": False,
+                "PLANNER_ENABLED": False}),
+    ("Part V", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True,
+                "PLANNER_ENABLED": False}),
+    ("Part W", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True,
+                "PLANNER_ENABLED": True}),
 )
 
 
 def _run(rounds: int, flags: dict) -> list:
+    import tracemalloc
+
     from modules.human_chat import access, brain, config, engine as engine_module, memory
 
     for key, value in flags.items():
@@ -59,6 +67,43 @@ def _run(rounds: int, flags: dict) -> list:
             engine.consider(group, user, text, now=stamp)
             timings.append((time.perf_counter() - start) * 1000.0)
     return timings
+
+
+def _memory(rounds: int, flags: dict) -> tuple:
+    """پیکِ حافظهٔ لایه در همان بارِ کاری (KB)."""
+    import tracemalloc
+
+    from modules.human_chat import access, brain, config, engine as engine_module, memory
+
+    for key, value in flags.items():
+        setattr(config, key, value)
+    memory.reset_for_tests()
+    brain.reset_for_tests()
+    engine = engine_module.FoxHumanChat()
+    group, user = -100901, 99002
+    access.set_engine_enabled(group, True, 1, "probe")
+    access.grant(group, user, 1)
+    stamp = 1000.0
+    for text in _SENTENCES:  # گرم‌کردنِ کش‌ها و importها
+        stamp += 30.0
+        engine.consider(group, user, text, now=stamp)
+    if flags.get("PLANNER_ENABLED"):
+        # import و ساختِ جدول‌های صرف یک‌بار برای همیشه است؛ اگر داخلِ بازهٔ
+        # سنجش بیفتد، عددِ حافظه را الکی بزرگ نشان می‌دهد.
+        from modules.human_chat.brain import plan as _plan, reading as _reading
+        _reply = _plan.best(_reading.read("چرا؟"), thread={"concept": "media"})
+        if _reply is not None:
+            from modules.human_chat.brain import realize as _realize
+            _realize.best(_reply)
+    tracemalloc.start()
+    before = tracemalloc.get_traced_memory()[0]
+    for _ in range(max(1, rounds // 4)):
+        for text in _SENTENCES:
+            stamp += 30.0
+            engine.consider(group, user, text, now=stamp)
+    current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    return (peak - before) / 1024.0, (current - before) / 1024.0
 
 
 def _summary(name: str, timings: list) -> dict:
@@ -100,12 +145,20 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(_SENTENCES)} جمله × {args.rounds} دور × {args.passes} پاس\n")
     results = {name: _summary(name, timings) for name, timings in samples.items()}
     base = results["خاموش"]["mean"]
-    for name in ("Part U", "Part V"):
+    for name in ("Part U", "Part V", "Part W"):
         delta = (results[name]["mean"] - base) / max(base, 1e-9) * 100
         print(f"اختلافِ میانگینِ {name} با خاموش: {delta:+.1f}%")
     delta_vu = (results["Part V"]["mean"] - results["Part U"]["mean"]) / max(
         results["Part U"]["mean"], 1e-9) * 100
     print(f"اختلافِ Part V با Part U (اثرِ همین مرحله): {delta_vu:+.1f}%")
+    delta_wv = (results["Part W"]["mean"] - results["Part V"]["mean"]) / max(
+        results["Part V"]["mean"], 1e-9) * 100
+    print(f"اختلافِ Part W با Part V (اثرِ نقشه‌ساز): {delta_wv:+.1f}%")
+
+    print("\nحافظهٔ لایه (tracemalloc، بعد از گرم‌کردن):")
+    for name, flags in MODES:
+        peak, current = _memory(args.rounds, flags)
+        print(f"{name:<10} peak={peak:8.1f} KB  current={current:8.1f} KB")
     return 0
 
 

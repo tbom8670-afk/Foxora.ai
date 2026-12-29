@@ -171,3 +171,16 @@ TOPIC_TTL_SECONDS = _env_float("FOX_CHAT_TOPIC_TTL", 1800.0)
 LEARN_ENABLED = _env_bool("FOX_CHAT_LEARN", True)
 LEARN_MAX_SAMPLES = int(_env_float("FOX_CHAT_LEARN_MAX_SAMPLES", 400.0))
 LEARN_MIN_COUNT = int(_env_float("FOX_CHAT_LEARN_MIN_COUNT", 3.0))
+
+# ---------------------------------------------------------------------------
+# لایهٔ «طراحِ پاسخ + جمله‌ساز» (Part W) — مستقل و قابلِ خاموش‌کردن
+# ---------------------------------------------------------------------------
+#: پیش از قالب‌های Part V نقشهٔ پاسخ ساخته و جمله از صفر ساخته می‌شود.
+#: با ۰ شدنِ این کلید، رفتار دقیقاً به Part V برمی‌گردد.
+PLANNER_ENABLED = _env_bool("FOX_CHAT_PLANNER", True)
+#: سقفِ نقشه‌های نامزد برای هر پیام (کنترلِ هزینه)
+PLANNER_MAX_PLANS = int(_env_float("FOX_CHAT_PLANNER_MAX_PLANS", 3.0))
+#: سقفِ جمله‌های نامزد برای هر نقشه
+PLANNER_MAX_CANDIDATES = int(_env_float("FOX_CHAT_PLANNER_MAX_CANDIDATES", 4.0))
+#: کمترین امتیازِ قبولیِ یک نامزد (زیرِ آن ⇒ نقشهٔ بعدی/مسیرِ پشتیبان)
+PLANNER_MIN_SCORE = _env_float("FOX_CHAT_PLANNER_MIN_SCORE", 0.45)
