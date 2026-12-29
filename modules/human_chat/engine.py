@@ -199,6 +199,29 @@ _STUDY_INTENTS = frozenset({
 })
 
 
+_EMOTION_CONCEPTS = frozenset({"sad", "anger", "tired", "stress", "health"})
+
+#: پرسش‌های عمومیِ روباه؛ وقتی پرسش موضوعی نباشد، هم‌دلی بر واکنشِ خنثی مقدم است
+_GENERIC_QUESTION_MARKERS = ("چطوری", "چطور بود", "چه خبر", "چیکار", "چی کار",
+                             "خوبی", "حالت", "حال و احوال", "روزت")
+
+
+def _brain_prefers_empathy(tok, norm) -> bool:
+    """آیا پیامِ احساسیِ کاربر باید پاسخِ هم‌دلانه بگیرد (نه واکنشِ خنثی)؟
+
+    فقط در حالتِ باریک: مغز روشن، مفهومِ احساسی در همین پیام، و پیام کوتاه.
+    """
+    try:
+        if not brain.enabled("semantics"):
+            return False
+        if len(norm.match.split()) > 8:
+            return False
+        hint = brain.semantics.suggest(tok.token_set, match_text=norm.match)
+        return bool(hint) and hint.get("concept") in _EMOTION_CONCEPTS
+    except Exception:
+        return False
+
+
 def _is_question_like(result, match_text: str) -> bool:
     """آیا این پیام یک پرسشِ محتوایی است که «جواب ندارم» برایش درست است؟
 
@@ -689,6 +712,7 @@ class FoxHumanChat:
                      or result.candidates[0].score
                      < config.FOLLOWTHROUGH_MAX_SCORE)
                 and not _is_question_like(result, norm.match)
+                and not _brain_prefers_empathy(tok, norm)
                 and len(norm.match.split()) <= 12):
             ft_text, ft_fp, _ft_question = followthrough.respond(
                 session, pending_question, norm.match,

@@ -304,3 +304,35 @@ class TestSafetyAndSpeed:
 
         params = set(inspect.signature(compose.compose).parameters)
         assert not (params & {"text", "user_text", "said", "message"})
+
+
+class TestEmpathyOverride:
+    """پیامِ احساسی در جوابِ پرسشِ روباه، هم‌دلی می‌گیرد نه واکنشِ خنثی."""
+
+    def _ask_then_answer(self, question, answer, start=905_000.0):
+        engine = _engine()
+        first = engine.consider(GROUP, USER, question, now=start)
+        second = engine.consider(GROUP, USER, answer, now=start + 12)
+        return first, second
+
+    def test_emotional_answer_to_open_question_gets_empathy(self):
+        _first, second = self._ask_then_answer("چه خبر", "اعصابم داغونه")
+        assert second is not None
+        assert second.intent == "ANGRY", second.intent
+        assert second.fingerprint == "semantic:ANGRY"
+
+    def test_emotional_answer_is_unchanged_when_brain_is_off(self, monkeypatch):
+        monkeypatch.setattr(config, "BRAIN_ENABLED", False)
+        _first, second = self._ask_then_answer("چه خبر", "اعصابم داغونه")
+        assert second is not None
+        assert second.intent != "ANGRY"
+
+    def test_topic_answer_still_wins_over_the_override(self):
+        _first, second = self._ask_then_answer("چیکار میکنی؟", "رفتم باشگاه")
+        assert second is not None
+        assert ("ورزش" in second.text or "باشگاه" in second.text), second.text
+
+    def test_long_message_is_not_treated_as_a_pending_answer(self):
+        _first, second = self._ask_then_answer(
+            "چه خبر", "امروز خیلی خسته ام و حالم گرفته و نمیخوام حرف بزنم و میخوام تنها باشم")
+        assert second is not None
