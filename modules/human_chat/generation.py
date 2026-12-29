@@ -324,6 +324,55 @@ def vary(session, text: str) -> str | None:
     return None
 
 
+#: واکنش‌های وابسته به شکلِ پیام (Part S). جای جمله‌های عمومیِ تصادفی را
+#: می‌گیرند تا وقتی معنا فهمیده نشد، پاسخ دست‌کم «به‌جا» باشد.
+SHAPE_LINES = {
+    "question": (
+        "سؤالِ خوبی پرسیدی؛ ولی راستش نفهمیدم منظورت چیه، یه بار دیگه بگو 🦊",
+        "دقیق‌تر بپرس تا درست جواب بدم 🙏",
+        "منظورت رو نگرفتم؛ واضح‌تر بگو تا کمکت کنم 🦊",
+    ),
+    "excited": (
+        "این لحن یعنی یه چیزی شده! بگو ببینم 😄",
+        "واو، این‌قدر هیجان؟ بگو چی شد 🦊",
+        "حسِ خوبت رو گرفتم؛ حالا بگو چه خبره 😁",
+    ),
+    "short": (
+        "خب؟ 🦊 بگو ببینم منظورت چیه",
+        "ادامه بده، گوش می‌دم 🙂",
+        "یه کم بیشتر بگو تا بفهمم 🦊",
+    ),
+    "unknown": (
+        "راستش نفهمیدم منظورت چیه؛ یه جور دیگه بگو 🦊",
+        "منظورت رو نگرفتم، واضح‌تر می‌گی؟ 🙏",
+        "این یکی رو نگرفتم؛ با یه جملهٔ دیگه بگو 🙂",
+    ),
+}
+
+
+def shape_of(norm, tokens) -> str:
+    """شکلِ پیام: پرسش، هیجان، خیلی کوتاه یا نامعلوم."""
+    count = len(tokens or ())
+    if getattr(norm, "has_question", False):
+        return "question"
+    if (getattr(norm, "exclamations", 0) or 0) >= 1:
+        return "excited"
+    if count <= 2:
+        return "short"
+    return "unknown"
+
+
+def shape_reaction(session, norm, tokens) -> tuple[str, str, str | None]:
+    """پاسخِ کوتاهِ وابسته به شکلِ پیام (بدونِ ادعا دربارهٔ محتوا)."""
+    kind = shape_of(norm, tokens)
+    lines = SHAPE_LINES.get(kind) or SHAPE_LINES["unknown"]
+    for _attempt in range(len(lines) * 2):
+        candidate = _polish(_RNG.choice(lines))
+        if not session.is_repeating_text(candidate):
+            return candidate, f"shape:{kind}", None
+    return "", f"shape:{kind}", None
+
+
 def _polish(text: str):
     text = _SPACE_RE.sub(" ", str(text or "")).strip()
     text = re.sub(r"([،؛:])\s+([!؟])", r"\1\2", text)

@@ -29,7 +29,7 @@ _MAX_REPORT_TOKENS = 40
 
 # 「friendly」= پیامی که نیتِ شناخته‌شده نداشت و پاسخِ گرمِ عمومی گرفت؛
 # برای یادگیری همان‌قدر ارزشِ «ignored» را دارد.
-_LEARNABLE = {"ignored", "clarified", "friendly"}
+_LEARNABLE = {"ignored", "clarified", "friendly", "shape", "out_of_scope"}
 
 STATS = {
     "answered": 0,

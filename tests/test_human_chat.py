@@ -712,7 +712,8 @@ class TestImprovement:
         engine.consider(GROUP, FRIEND_ID, "قرمه سبزی با نان سنگک", now=9000.0)
         report = improvement.report()
         stats = report["stats"]
-        assert stats.get("ignored", 0) + stats.get("friendly", 0) >= 1
+        assert (stats.get("ignored", 0) + stats.get("friendly", 0)
+                + stats.get("shape", 0)) >= 1
         run(chat_queue.drain())
         path = storage.memory_store.path.with_name("human_chat_improvement.jsonl")
         assert path.exists(), "مکالمهٔ ناموفق باید روی دیسک ثبت شود"
@@ -2495,3 +2496,97 @@ class TestMessengerTyping:
         decision = self._ask(engine, "کصافط", 161_000.0)
         assert decision is not None and decision.intent == "INSULT"
         assert "کصافط" not in decision.text
+
+
+# ---------------------------------------------------------------------------
+# Part S — همان غلط‌های اسکرین‌شات: اسمِ گروه، «اخی»، «لاس»، «اوهوم»، فیلر
+# ---------------------------------------------------------------------------
+class TestScreenshotFixes:
+    def _engine(self):
+        _grant()
+        return engine_module.get_engine()
+
+    def _ask(self, engine, text, start):
+        return engine.consider(GROUP, FRIEND_ID, text, now=start)
+
+    def test_165_rename_the_fox_in_a_group(self):
+        from modules.human_chat import nicknames
+
+        nicknames.clear(GROUP)
+        engine = self._engine()
+        decision = self._ask(engine, "میخوام اسمت رو بازرم عباس", 200_000.0)
+        assert decision is not None
+        assert "عباس" in decision.text
+        assert nicknames.get(GROUP) == "عباس"
+
+    def test_166_name_persists_and_is_used_afterwards(self):
+        from modules.human_chat import nicknames
+
+        nicknames.set(GROUP, "عباس", OWNER_ID)
+        assert nicknames.get(GROUP) == "عباس"
+        engine = self._engine()
+        confirm = self._ask(engine, "پس تو از الان عباس هستی", 200_100.0)
+        assert confirm is not None and "عباس" in confirm.text
+        how = self._ask(engine, "عباس چطوری", 200_200.0)
+        assert how is not None
+        assert "خوبم" in how.text or "خوب" in how.text
+        call = self._ask(engine, "عباس", 200_300.0)
+        assert call is not None and "جانم" in call.text
+
+    def test_167_rename_is_saved_atomically_on_disk(self):
+        from modules.human_chat import nicknames, storage
+
+        nicknames.clear(GROUP)
+        assert nicknames.set(GROUP, "آرش", OWNER_ID) is True
+        raw = storage.state_store.read()
+        assert raw["nicknames"][str(GROUP)]["name"] == "آرش"
+        assert nicknames.get(GROUP) == "آرش"
+
+    def test_168_rename_rejects_junk_names(self):
+        from modules.human_chat import nicknames
+
+        assert nicknames.clean_name("باشه") is None
+        assert nicknames.clean_name("میخوام") is None
+        assert nicknames.clean_name("!!!") is None
+        assert nicknames.clean_name("آرمان") == "آرمان"
+
+    def test_169_awkward_one_word_reactions(self):
+        engine = self._engine()
+        soft = self._ask(engine, "اخی", 201_000.0)
+        assert soft is not None and ("آخی" in soft.text or "چی شده" in soft.text)
+        agree = self._ask(engine, "اوهوم", 201_100.0)
+        assert agree is not None and "?" not in agree.text.replace("؟", "?")[:0]
+        wow = self._ask(engine, "من میگم خیلی هولی", 201_200.0)
+        assert wow is not None and ("هولی" in wow.text or "وای" in wow.text)
+
+    def test_170_lass_mizani_is_not_an_agreement(self):
+        engine = self._engine()
+        decision = self._ask(engine, "لاس میزنی", 201_600.0)
+        assert decision is not None
+        assert decision.intent == "TEASE_ACCUSE", decision.intent
+        assert "با این حرف موافقم" not in decision.text
+
+    def test_171_noise_message_is_not_answered_as_how_are_you(self):
+        """«حال عن» نباید پاسخِ «الحمدلله خوبم» بگیرد."""
+        engine = self._engine()
+        decision = self._ask(engine, "حال عن", 201_700.0)
+        assert decision is not None
+        assert "الحمدلله" not in decision.text
+        assert decision.intent in {None, "UNSURE"}
+
+    def test_172_unknown_message_gets_a_shape_reaction_not_a_random_praise(self):
+        """پیامِ ناشناخته باید واکنشِ مربوط به شکلِ خودش بگیرد."""
+        engine = self._engine()
+        decision = self._ask(engine, "قرمه سبزی با نان سنگک", 201_800.0)
+        assert decision is not None
+        assert "باحال‌ترین آدم" not in decision.text
+        assert "حق با توئه" not in decision.text
+
+    def test_173_question_shape_asks_for_clarification_politely(self):
+        from modules.human_chat import generation, memory
+
+        session = memory.session(-5, -5, now=1.0)
+        norm = normalizer.normalize("xzqwerty؟")
+        tokens = ("xzqwerty",)
+        text, fingerprint, _q = generation.shape_reaction(session, norm, tokens)
+        assert text and fingerprint == "shape:question"

@@ -309,6 +309,12 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
         # نیت‌های جدی (توهین/تهدیدِ ادب) با کوچک‌ترین نشانه هم جدی گرفته می‌شوند
         if intent.serious and (pattern_score > 0 or keyword_score > 0):
             total += 0.05
+        # «حال» به‌تنهایی با یک واژهٔ بی‌ربط («حال عن») احوال‌پرسی نیست؛
+        # نشانهٔ درست (چطور/خوب/شما/تو…) لازم است.
+        if intent.name == "ASK_HOW_ARE_YOU" and not (
+                tok.token_set & {"چطور", "خوب", "خوبی", "خوبین", "چه_حال",
+                                 "شما", "تو", "حالِ", "احوال", "چطوری"}):
+            total *= 0.50
         # «میدونی چیه؟» سؤالِ مکان نیست؛ PLACE_ASK فقط با «کجا/بلد/میشناسی»
         # معنا دارد و کلمهٔ عمومیِ «میدونی» نباید آن را فعال کند.
         if intent.name == "PLACE_ASK" and not (

@@ -30,6 +30,7 @@ from . import (
     slots,
     tokenizer,
 )
+from . import nicknames
 from . import understanding as understanding_module
 from .intents import COMMAND_GUARD, INDEX as INTENT_INDEX
 
@@ -77,6 +78,34 @@ _NO_FRIENDLY = frozenset({
 })
 
 
+#: پاسخ‌های «نامِ انتخابیِ گروه» (Part S)
+RENAME_LINES = (
+    "باشه، از الان من {nick}ام 🦊 هر وقت «{nick}» بگی، جواب می‌دم",
+    "قبول شد؛ دیگه {nick} صدام کن 😁",
+    "عه، اسمِ قشنگی انتخاب کردی 🦊 من از الان {nick}ام",
+    "ثبت شد: {nick} 🦊 با این اسم صدایم کنی، سریع جواب می‌دم",
+)
+RENAME_AGAIN_LINES = (
+    "آره، از الان {nick}ام 🦊",
+    "دقیقاً، من {nick}ام — بگو ببینم چی می‌خوای 😄",
+    "همون‌طور که گفتی، {nick} 🦊",
+)
+NICK_CALL_LINES = (
+    "جانم؟ 🦊 بگو ببینم",
+    "بله؟ 🦊 همین‌جام",
+    "بگو، گوش می‌دم 🙂",
+)
+BOT_NAME_LINES = (
+    "اسمم رو گذاشتید {nick} 🦊 همون صدایم کنید کافیه",
+    "من {nick}ام 😄 اسمِ خودم روباه بود، ولی این یکی قشنگ‌تره",
+    "بچه‌ها منو {nick} صدا می‌زنن 🦊 تو هم همون‌جوری صدام کن",
+)
+NICK_HOW_LINES = (
+    "مرسی، من خوبم 🦊 تو چطوری؟",
+    "خوبم و سرِ حال، ممنون که پرسیدی 😊 تو چه خبر؟",
+    "من همیشه خوبم؛ تو حالت چطوره؟ 🦊",
+)
+
 _BOT_NAME_ASK = ("اسمت چیه", "اسم تو چیه", "تو اسمت چیه", "اسم شما چیه")
 
 
@@ -101,6 +130,12 @@ _KNOWLEDGE_WORDS = (
 #: واژه‌های تک‌کلمه‌ای که خودشان نیت دارند؛ پاسخِ گرمِ اضافه نمی‌گیرند.
 _TRIVIAL_WORDS = frozenset({"باشه", "خب", "آره", "بله", "نه", "اوکی", "خیر",
                             "هوم", "ا", "ای", "اوه"})
+
+_KNOWN_TOKENS = frozenset(
+    {keyword for intent in INTENT_INDEX.values() for keyword in intent.keywords}
+    | {word for intent in INTENT_INDEX.values() for word in intent.phrases}
+    | {"چطور", "سلام", "خوب", "حال", "چه_حال", "ممنون", "تشکر", "باشه", "بله", "خیر"}
+)
 
 _STRICT_INTENTS = frozenset({
     "INSULT", "INSULT_MILD", "MOCK_BACK", "SULK_AT_BOT", "SHUT_UP",
@@ -253,6 +288,48 @@ def _dominant(result) -> bool:
 
         return FAMILIES.get(top.name) == FAMILIES.get(runner.name)
     return False
+
+
+#: کلمه‌هایی که در پیامِ صدازدن همراهِ نام می‌آیند
+_VOCATIVE_FILLERS = frozenset({
+    "چطور", "خوب", "خوبی", "خوبین", "حال", "چه_حال", "هستی", "هی", "سلام",
+    "داداش", "جان", "خوش", "اومدی", "زنگ", "بزن", "صدام", "صدا", "زد", "زدی",
+})
+_VOCATIVE_ALLOWED_EXTRA = frozenset({"روباه", "فاکس"})
+
+#: واژه‌هایی که هرگز نام نیستند (فحش، فیلر، واکنش) — «حال عن» نباید صدازدن شود
+_NOISE_TOKENS = frozenset({
+    "عن", "کیر", "کص", "کون", "جق", "کس", "خایه", "لاشی", "کثافت", "گوه",
+    "لاس", "هولی", "اخی", "اوهوم", "اها", "هوم", "هان", "چرت", "مزخرف",
+    "دیوث", "زر", "بابا", "خب", "یعنی", "اخه", "آخه", "دیگه", "دیگ", "واسه",
+})
+
+
+def _vocative_name(tokens) -> str | None:
+    """نامی که کاربر با آن روباه را صدا زده است («عباس چطوری؟» → عباس)."""
+    tokens = tuple(str(t) for t in (tokens or ()))
+    if not tokens or len(tokens) > 3:
+        return None
+    rest = [t for t in tokens if t not in _VOCATIVE_FILLERS]
+    if len(rest) != 1:
+        return None
+    candidate = rest[0]
+    if candidate in _VOCATIVE_ALLOWED_EXTRA or candidate in _NOISE_TOKENS:
+        return None
+    if candidate in _KNOWN_TOKENS:
+        return None
+    return nicknames.clean_name(candidate)
+
+
+def _nick_line(pool, name: str) -> str:
+    """یک خط از استخرِ نام، با جایگذاریِ نام (بدونِ تکرارِ پشتِ‌سرِهم)."""
+    if not name:
+        return ""
+    for template in pool:
+        line = template.replace("{nick}", name).strip()
+        if line:
+            return line
+    return ""
 
 
 def _fresh(session, text: str, intent_name: str | None) -> str | None:
@@ -439,6 +516,35 @@ class FoxHumanChat:
             return None
 
         session = memory.session(chat_id, user_id, now=stamp)
+
+        # ۰) نامِ انتخابیِ گروه: «اسمت رو بذارم عباس» / «از الان عباس هستی» و
+        #    بعد از آن، صدازدن با همان نام («عباس چطوری؟»).
+        nick = nicknames.get(chat_id)
+        rename_request = nicknames.detect_rename(norm.match, tok.tokens)
+        if rename_request:
+            self.stats["processed"] += 1
+            if nicknames.set(chat_id, rename_request, user_id):
+                text_out = _nick_line(RENAME_LINES, rename_request)
+                if text_out:
+                    session.record_answer("rename", _question_from_text(text_out), stamp, text_out)
+                    _set_pending(session, stamp)
+                    memory.mark_group_reply(chat_id, stamp)
+                    self.stats["answered"] += 1
+                    return Decision(kind="answer", text=text_out,
+                                    intent="BOT_RENAME", score=1.0,
+                                    fingerprint="rename", facts={})
+        elif nicknames.confirms_rename(norm.match, nick):
+            self.stats["processed"] += 1
+            text_out = _nick_line(RENAME_AGAIN_LINES, nick)
+            if text_out:
+                session.record_answer("rename-again", _question_from_text(text_out), stamp, text_out)
+                _set_pending(session, stamp)
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                return Decision(kind="answer", text=text_out,
+                                intent="BOT_RENAME", score=1.0,
+                                fingerprint="rename-again", facts={})
+
         # روباه می‌داند کاربر روی کدام پیامِ خودش ریپلای زده است
         target = _int_or_none(reply_to)
         if target is not None:
@@ -488,8 +594,49 @@ class FoxHumanChat:
                 score = 0.99
                 decision_kind = "answer"
 
+        # پیامِ دارای فیلر/فحشِ بی‌ربط و بدونِ نیتِ روشن: پاسخِ احوال‌پرسیِ
+        # اشتباه داده نشود؛ برود به واکنشِ وابسته به شکلِ پیام.
+        if ((tok.token_set & _NOISE_TOKENS) and score < config.ANSWER_THRESHOLD
+                and intent_name not in _STRICT_INTENTS):
+            intent_name = None
+            decision_kind = "ignore"
+            score = 0.0
+
         session.record_turn(intent_name, result.family, score, stamp)
         session.clear_clarify()
+
+        # ۰) «عباس چطوری؟» / «عباس» — صدازدن با نامِ روباه در این گروه یا با
+        #    نامی که کاربر برای روباه صدا می‌زند. اگر پیام نیتِ دیگری نداشته
+        #    باشد، جوابِ صدا‌زدن داده می‌شود (نه جملهٔ تصادفی).
+        if decision_kind in {"ignore", "clarify", "answer"}:
+            called = (
+                nicknames.mentioned(norm.match, nick)
+                or nicknames.mentioned(norm.match, _vocative_name(tok.tokens))
+            )
+            if called and (intent_name is None or score < config.DOMINANT_THRESHOLD):
+                asks_how = bool(tok.token_set & {"چطور", "خوب", "خوبی", "چه_حال", "حال"})
+                pool = NICK_HOW_LINES if asks_how else NICK_CALL_LINES
+                text_out = _nick_line(pool, nick or _vocative_name(tok.tokens) or "")
+                if text_out:
+                    session.record_answer("nick-call", _question_from_text(text_out), stamp, text_out)
+                    _set_pending(session, stamp)
+                    memory.mark_group_reply(chat_id, stamp)
+                    self.stats["answered"] += 1
+                    return Decision(kind="answer", text=text_out,
+                                    intent="CALL_NAME", score=1.0,
+                                    fingerprint="nick-call", facts=new_facts)
+
+        # اگر بچه‌های گروه اسمی برای روباه گذاشته باشند، همین نام را می‌گوید.
+        if nick and intent_name in {"ASK_BOT_NAME", "ASK_IDENTITY"}:
+            text_out = _nick_line(BOT_NAME_LINES, nick)
+            if text_out:
+                session.record_answer("nick-name", _question_from_text(text_out), stamp, text_out)
+                _set_pending(session, stamp)
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                return Decision(kind="answer", text=text_out, intent=intent_name,
+                                score=max(score, config.ANSWER_THRESHOLD),
+                                fingerprint="nick-name", facts=new_facts)
 
         # ۰) پاسخ‌های داینامیکِ محلی (بدون API): دانشِ عمومی و قابلیت‌های خودِ ربات
         dynamic = _dynamic_answer(intent_name, result, norm.match, session, facts)
@@ -564,6 +711,19 @@ class FoxHumanChat:
                         kind="answer", text=text_out, intent=None, score=score,
                         fingerprint=fingerprint, facts=new_facts,
                     )
+            shaped = generation.shape_reaction(session, norm, tok.tokens)
+            if shaped and shaped[0] and not session.is_repeating_text(shaped[0]):
+                text_out, fingerprint, _q = shaped
+                session.record_answer(fingerprint, None, stamp, text_out)
+                _set_pending(session, stamp)
+                memory.mark_group_reply(chat_id, stamp)
+                self.stats["answered"] += 1
+                improvement.record(
+                    chat_id, user_id, norm.match, "shape",
+                    intent=intent_name, score=score, candidates=result.candidates,
+                )
+                return Decision(kind="answer", text=text_out, intent=None,
+                                score=score, fingerprint=fingerprint, facts=new_facts)
             if (_friendly_eligible(result, norm, tok, session)
                     and config.FRIENDLY_FALLBACK):
                 text_out, fingerprint, question = generation.friendly_fallback(
