@@ -90,6 +90,11 @@ _POSITIVE = (
 )
 
 #: واژه/عبارت‌های منفی
+#: صورت‌های التزامیِ «دادن» که با ریشهٔ صفتِ «بد» اشتباه می‌شوند
+_VERB_FORMS_OF_DADAN = frozenset({
+    "بدم", "بدی", "بده", "بدیم", "بدید", "بدن", "بدهم", "بدهی", "بدهد",
+})
+
 _NEGATIVE = (
     "بد", "بده", "بدی", "مزخرف", "چرت", "کسل", "کسل‌کننده", "خسته‌کننده",
     "حوصله", "ناراحت", "داغون", "غمگین", "افسرده", "اعصاب", "حرص", "پشیمون",
@@ -145,6 +150,68 @@ _NAME_RE = re.compile(r"^[آ-یA-Za-z][آ-یA-Za-z0-9_\-]{2,19}$")
 _LATIN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]{1,19}$")
 
 
+# ── فازِ زمانیِ موضوع (Part X) ──────────────────────────────────────────────
+#: کاربر *قصد دارد* کاری را انجام دهد: «می‌خوام فیلم ببینم» (هنوز نشده)
+PHASE_INTENT = "intent"
+#: همین حالا در حالِ انجام است: «دارم فیلم می‌بینم»
+PHASE_ONGOING = "ongoing"
+#: انجام شده است: «فیلم رو دیدم»
+PHASE_DONE = "done"
+#: نتیجه/تجربهٔ کارِ انجام‌شده را گزارش می‌کند: «فیلم خوب بود»
+PHASE_REPORT = "report"
+#: معلوم نیست
+PHASE_UNKNOWN = "unknown"
+
+PHASES = (PHASE_INTENT, PHASE_ONGOING, PHASE_DONE, PHASE_REPORT, PHASE_UNKNOWN)
+
+#: نشانه‌های قصد/آینده (روی متنِ بدونِ نیم‌فاصله)
+_INTENT_MARKERS = (
+    "می خوام", "میخوام", "می خواهم", "میخواهم", "قصد دارم", "قصد داری", "قراره",
+    "برنامه دارم", "باید برم", "باید ببینم", "می خوام برم", "میخوام برم",
+    "قرار شد", "نیت دارم", "در فکر", "می خوام شروع", "میخوام شروع",
+)
+#: نشانه‌های در حال انجام بودن
+_ONGOING_MARKERS = (
+    "دارم می", "دارم که", "الان دارم", "داریم می", "در حال", "مشغول", "وسط",
+    "همین الان دارم", "دارم گوش", "دارم نگاه", "دارم بازی",
+)
+#: بن‌های گذشتهٔ پرکاربرد (شخصِ اول/سوم، مفرد/جمع)
+_PAST_STEMS = (
+    "دیدم", "دیدی", "دیدیم", "دیدن", "رفتم", "رفتی", "رفتیم", "رفتند",
+    "خوردم", "خوردی", "خوردیم", "خوردن", "پختم", "پختی", "پختیم",
+    "کردم", "کردی", "کردیم", "کردند", "شدم", "شدی", "شدیم", "شدند",
+    "بودم", "بودی", "بودیم", "بودند", "گفتم", "گفتی", "گفتیم",
+    "خریدم", "خریدی", "خریدیم", "خوندم", "خواندم", "نوشتم", "شنیدم",
+    "آمدم", "اومدم", "اومد", "رسیدم", "رسید", "گذشت", "تموم شد",
+    "بیدار شدم", "خوابیدم", "گوش دادم", "نگاه کردم", "زنگ زدم",
+    "کار کردم", "درس خوندم", "تمرین کردم", "سفر رفتم", "بازی کردم",
+    "باختم", "بردم", "موندم", "نشستم", "خندیدم", "گریه کردم", "پیدا کردم",
+)
+
+
+def _phase_of(flat: str, words: tuple, kind: str, polarity: int) -> tuple:
+    """``(فاز, نشانه)`` — قصد / در حال انجام / انجام‌شده / گزارشِ نتیجه."""
+    text = f" {flat} "
+    for marker in _ONGOING_MARKERS:
+        if marker in text:
+            return PHASE_ONGOING, marker
+    # «دارم فیلم می‌بینم» (نیم‌فاصله به فاصله تبدیل می‌شود): «دارم» + فعلِ «می…»
+    if any(word in {"دارم", "داریم", "داری"} for word in words) and any(
+            word == "می" or (word.startswith("می") and len(word) > 3)
+            for word in words):
+        return PHASE_ONGOING, "دارم + می…"
+    for marker in _INTENT_MARKERS:
+        if marker in text:
+            return PHASE_INTENT, marker
+    for word in words:
+        for stem in _PAST_STEMS:
+            if word == stem or (len(stem) >= 4 and word.startswith(stem)):
+                return PHASE_DONE, stem
+    if kind in (STANCE,) and polarity:
+        return PHASE_REPORT, "stance"
+    return PHASE_UNKNOWN, ""
+
+
 @dataclass(frozen=True)
 class Reading:
     """خوانشِ ساختاریِ یک پیام (تغییرناپذیر، ارزان)."""
@@ -164,6 +231,10 @@ class Reading:
     dominant_concept: str | None = None
     #: واژهٔ ناشناختهٔ محتواییِ پیام (برای پرسشِ روشن‌کنندهٔ مرتبط)
     cue: str | None = None
+    #: فازِ زمانیِ موضوع (Part X): قصد / در حال انجام / انجام‌شده / گزارش
+    phase: str = PHASE_UNKNOWN
+    #: واژه‌ای که فاز را مشخص کرد (برای دیباگ و تست)
+    phase_marker: str = ""
 
     @property
     def has_content(self) -> bool:
@@ -186,6 +257,9 @@ def _polarity_of(flat: str, words: tuple) -> int:
             return 1
     score = 0
     for index, word in enumerate(words):
+        if word in _VERB_FORMS_OF_DADAN:
+            # «گوش بدم» فعلِ دادن است؛ «بد» صفت نیست ⇒ احساس ساخته نشود.
+            continue
         positive = any(word.startswith(root) for root in _POSITIVE)
         negative = any(word.startswith(root) for root in _NEGATIVE)
         if not (positive or negative):
@@ -402,6 +476,7 @@ def read(match_text: str, tokens=(), *, previous_concept: str | None = None,
         name_context or bool(pending_question))
     entities = _entities_of(words, vocabulary) if accepts_names else ()
     cue = _cue_of(words, vocabulary) if len(words) <= 5 else None
+    phase, phase_marker = _phase_of(flat, words, kind, polarity)
     aspects = aspects_present(flat, dominant or previous_concept)
     is_short = len(words) <= 4
     relates = 0.0
@@ -430,6 +505,8 @@ def read(match_text: str, tokens=(), *, previous_concept: str | None = None,
         evidence=evidence,
         dominant_concept=dominant,
         cue=cue,
+        phase=phase,
+        phase_marker=phase_marker,
     )
 
 

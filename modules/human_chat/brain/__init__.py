@@ -27,7 +27,8 @@ from .. import config
 
 #: زیرماژول‌هایی که تنبل import می‌شوند (``state``/``concepts`` زیرساخت‌اند)
 _MODULES = ("compose", "semantics", "topic", "learn", "concepts", "state",
-            "reading", "quality", "morph", "plan", "realize")
+            "reading", "quality", "morph", "plan", "realize", "dialogue",
+            "offers")
 
 #: قابلیت‌هایی که هر کدام کلیدِ خاموش/روشنِ مستقل دارند
 FEATURES = ("compose", "semantics", "topic", "learn")
@@ -52,6 +53,7 @@ def enabled(name: str) -> bool:
         "topic": bool(getattr(config, "TOPIC_ENABLED", False)),
         "learn": bool(getattr(config, "LEARN_ENABLED", False)),
         "planner": bool(getattr(config, "PLANNER_ENABLED", False)),
+        "dialogue": bool(getattr(config, "DIALOGUE_ENABLED", False)),
     }.get(name, False)
 
 
@@ -69,13 +71,33 @@ def stats() -> dict:
         "enabled": enabled_features(),
         #: لایهٔ Part W جدا گزارش می‌شود تا شکلِ خروجیِ قبلی نشکند
         "planner": enabled("planner"),
+        "dialogue": enabled("dialogue"),
         "state": state.stats(),
     }
 
 
+def persist_all() -> int:
+    """وضعیت‌های «کثیف» همهٔ زیرسیستم‌ها را روی دیسک بنویس (خاموشیِ امن)."""
+    saved = 0
+    for name in _MODULES:
+        try:
+            module = getattr(__import__(__name__, fromlist=["_"]), name)
+        except Exception:
+            continue
+        if module is None:
+            continue
+        func = getattr(module, "persist_all", None)
+        if callable(func):
+            try:
+                saved += int(func() or 0)
+            except Exception:
+                continue
+    return saved
+
+
 def reset_for_tests() -> None:
     """پاک‌سازیِ کاملِ حافظهٔ مغز (تست‌ها و ابزارها)."""
-    for name in ("state", "learn", "topic"):
+    for name in ("state", "learn", "topic", "dialogue", "offers"):
         module = __getattr__(name)
         hook = getattr(module, "reset_for_tests", None)
         if callable(hook):

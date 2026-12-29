@@ -41,6 +41,11 @@ def _anchors(plan) -> tuple:
     """لنگرهای اجباری (باید در جمله بیایند تا پاسخ بی‌ربط نشود)."""
     evidence = plan.evidence
     values = []
+    if (plan.goal in (plan_module.ASK_PLAN, plan_module.ASK_ONGOING)
+            and evidence.noun):
+        values.append(evidence.noun)
+    if plan.goal == plan_module.CHOICE_PICK and evidence.option:
+        values.append(evidence.option)
     if plan.goal in (plan_module.ASK_ENTITY, plan_module.CLARIFY) and evidence.entity:
         values.append(evidence.entity)
     if evidence.aspect:
@@ -209,6 +214,75 @@ def _continue(plan, index: int) -> str:
     return ""
 
 
+def _ask_plan(plan, index: int) -> str:
+    """پرسش دربارهٔ *قصد* («می‌خوام فیلم ببینم») — نه دربارهٔ تجربهٔ گذشته."""
+    noun = plan.evidence.noun or "این کار"
+    if index == 0:
+        return morph.questionize(morph.clause(
+            "چه", noun + "ی", morph.conjugate("خواستن", 2, "s", "present")))
+    if index == 1:
+        return morph.questionize(morph.clause(
+            morph.pp("برای", noun), "برنامه" + "‌ای",
+            morph.conjugate("داشتن", 2, "s", "present")))
+    if index == 2:
+        return morph.questionize(morph.clause(
+            morph.attach("برنامه", 2), morph.pp("برای", noun), "چی", "هست"))
+    return ""
+
+
+def _ask_ongoing(plan, index: int) -> str:
+    """پرسش دربارهٔ کاری که همین حالا در جریان است."""
+    noun = plan.evidence.noun or "این کار"
+    if index == 0:
+        return morph.questionize(morph.clause(
+            morph.attach(noun, 2), "چطور", "پیش", "میره"))
+    if index == 1:
+        return morph.questionize(morph.clause(
+            "الان", "چی", morph.conjugate("دیدن", 2, "s", "present")))
+    if index == 2:
+        return morph.questionize(morph.clause(
+            morph.pp("از", morph.attach(noun, 2)), "چی", "بیشتر",
+            morph.conjugate("گفتن", 2, "s", "present")))
+    return ""
+
+
+def _choice_pick(plan, index: int) -> str:
+    """واکنش به انتخابِ کاربر («دومی») با ارجاع به همان گزینه."""
+    option = plan.evidence.option or ""
+    if not option:
+        return ""
+    if index == 0:
+        return morph.questionize(morph.clause(
+            "پس", option, "رو", "انتخاب", "کردی؛", "چی",
+            morph.pp("به", morph.attach("دل", 2)), "نشست"))
+    if index == 1:
+        return morph.questionize(morph.clause(
+            "چرا", option, "رو", "انتخاب", "کردی"))
+    if index == 2:
+        return morph.questionize(morph.clause(
+            morph.pp("دربارهٔ", option), "چی", "بیشتر",
+            morph.conjugate("گفتن", 2, "s", "present")))
+    return ""
+
+
+def _ask_topic(plan, index: int) -> str:
+    """کاربر «بگو» گفته ولی چیزی برای گفتن نیست ⇒ پرسشِ صادقانه، نه محتوای خیالی."""
+    if index == 0:
+        return morph.questionize(morph.clause(
+            morph.pp("دربارهٔ", "چی"), morph.conjugate("گفتن", 1, "s", "past",
+                                                      subjunctive=True)))
+    if index == 1:
+        return morph.sequence(
+            morph.questionize(morph.clause(
+                "چی", "رو", morph.conjugate("گفتن", 1, "s", "present",
+                                            subjunctive=True))),
+            "یه موضوع بده تا شروع کنم")
+    if index == 2:
+        return morph.questionize(morph.clause(
+            morph.pp("از", "چی"), "حرف", "بزنیم"))
+    return ""
+
+
 def _clarify(plan, index: int) -> str:
     evidence = plan.evidence
     cue = evidence.cue
@@ -261,6 +335,10 @@ _BUILDERS = {
     plan_module.CONTINUE: _continue,
     plan_module.CLARIFY: _clarify,
     plan_module.CAUTIOUS: _cautious,
+    plan_module.ASK_PLAN: _ask_plan,
+    plan_module.ASK_ONGOING: _ask_ongoing,
+    plan_module.CHOICE_PICK: _choice_pick,
+    plan_module.ASK_TOPIC: _ask_topic,
 }
 
 #: تعدادِ الگوهای نحویِ هر هدف (برای چرخش)
@@ -273,6 +351,10 @@ STRUCTURES = {
     plan_module.CONTINUE: 2,
     plan_module.CLARIFY: 3,
     plan_module.CAUTIOUS: 2,
+    plan_module.ASK_PLAN: 3,
+    plan_module.ASK_ONGOING: 3,
+    plan_module.CHOICE_PICK: 3,
+    plan_module.ASK_TOPIC: 3,
 }
 
 

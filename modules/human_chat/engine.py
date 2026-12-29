@@ -529,7 +529,46 @@ class FoxHumanChat:
     # -- پردازش -----------------------------------------------------------
     def consider(self, chat_id, user_id, text, *, now: float | None = None,
                  reply_to=None):
-        """تصمیم برای یک پیام. ``None`` = هیچ پاسخی نده."""
+        """تصمیم برای یک پیام + ثبتِ پاسخ در وضعیتِ مکالمه (Part X).
+
+        ثبتِ پاسخ این‌جا (و نه در تک‌تکِ مسیرها) انجام می‌شود تا **همهٔ**
+        مسیرهای پاسخ — نیت، Pattern، مغز، followthrough، قالب‌ها — در حافظهٔ
+        مکالمه دیده شوند و روباه حرفِ خودش را فراموش نکند.
+        """
+        stamp = time.monotonic() if now is None else now
+        decision = self._consider(chat_id, user_id, text, now=stamp,
+                                  reply_to=reply_to)
+        if decision is not None and getattr(decision, "text", ""):
+            try:
+                if brain.enabled("dialogue"):
+                    talk = brain.dialogue.peek(chat_id, user_id)
+                    if talk is not None:
+                        cleaned, reason = brain.dialogue.sanitize(
+                            talk, decision.text)
+                        if reason == "dropped_question" and cleaned:
+                            decision = Decision(
+                                kind=decision.kind, text=cleaned,
+                                intent=decision.intent, score=decision.score,
+                                fingerprint=decision.fingerprint,
+                                facts=dict(decision.facts or {}))
+                        elif reason == "repeated_question":
+                            decision = Decision(
+                                kind=decision.kind,
+                                text=brain.dialogue.fallback_line(),
+                                intent=decision.intent, score=decision.score,
+                                fingerprint=decision.fingerprint,
+                                facts=dict(decision.facts or {}))
+                    brain.dialogue.remember_reply(
+                        chat_id, user_id, text=decision.text,
+                        fingerprint=getattr(decision, "fingerprint", "") or "",
+                        now=stamp)
+            except Exception:
+                pass
+        return decision
+
+    def _consider(self, chat_id, user_id, text, *, now: float | None = None,
+                  reply_to=None):
+        """تصمیم برای یک پیام (مسیرِ اصلی). ``None`` = هیچ پاسخی نده."""
         stamp = time.monotonic() if now is None else now
         self._ensure_rules()
 
@@ -662,6 +701,16 @@ class FoxHumanChat:
 
         session.record_turn(intent_name, result.family, score, stamp)
         session.clear_clarify()
+
+        # ۰.۱) Part X: وضعیتِ مکالمه، کنشِ گفتاری و تعهدهای بازِ روباه.
+        #      اگر روباه قولی داده باشد («بگو» در جوابِ «نوبتِ منم هست…») یا
+        #      کاربر به گزینه‌های قبلی اشاره کند («دومی»)، همان‌جا پاسخ ساخته
+        #      می‌شود؛ وگرنه هیچ‌چیز عوض نمی‌شود و مسیرهای قبلی کار می‌کنند.
+        dialogue_decision = self._dialogue_step(
+            chat_id, user_id, session, facts, stamp, tok, norm, reading_view,
+            intent_name, score, result, new_facts)
+        if dialogue_decision is not None:
+            return dialogue_decision
 
         # ۰) «عباس چطوری؟» / «عباس» — صدازدن با نامِ روباه در این گروه یا با
         #    نامی که کاربر برای روباه صدا می‌زند. اگر پیام نیتِ دیگری نداشته
@@ -1087,6 +1136,92 @@ class FoxHumanChat:
                         intent=(hint or {}).get("intent"),
                         score=(hint or {}).get("score", 0.0),
                         fingerprint=fingerprint, facts=new_facts or {})
+
+    def _dialogue_step(self, chat_id, user_id, session, facts, stamp, tok, norm,
+                       reading_view, intent_name, score, result, new_facts):
+        """Part X: پاسخ بر اساسِ وضعیتِ مکالمه و تعهدهای روباه.
+
+        سه حالت (و فقط همین سه) پاسخ را از این‌جا می‌سازند تا هیچ رفتاری
+        دست‌نخورده نماند:
+
+        ۱. **قولِ باز** — روباه وعده داده («یه چیزی بگم؟»، «داستان تعریف
+           کنم؟») و کاربر می‌گوید «بگو»/«آره» ⇒ همان قول انجام می‌شود.
+        ۲. **انتخاب از گزینه** — «دومی» با گزینه‌های ثبت‌شدهٔ پیامِ قبلیِ
+           روباه به همان گزینه ارجاع داده می‌شود.
+        ۳. **پیامِ مبهمِ بی‌زمینه** — «بگو» بدونِ هیچ قول/موضوعی ⇒ پرسشِ
+           صادقانه («دربارهٔ چی بگم؟»)، نه محتوای خیالی.
+
+        هر پاسخ پیش از برگشت از فیلترِ ``dialogue.check`` می‌گذرد (تکرارِ همان
+        سؤال، همان جمله، یا درخواستِ دوبارهٔ حرف‌زدن از کاربر رد می‌شود).
+        """
+        if not brain.enabled("dialogue"):
+            return None
+        try:
+            talk = brain.dialogue.observe(
+                chat_id, user_id, text=norm.match, reading=reading_view,
+                intent=intent_name, now=stamp)
+        except Exception:
+            return None
+        act = talk.last_user_act
+        concept = getattr(reading_view, "dominant_concept", None) or \
+            (talk.topic or {}).get("concept")
+
+        # ۱) قولِ باز ⇒ انجامِ همان قول
+        commitment = brain.dialogue.due(talk, act, norm.match)
+        if commitment is not None:
+            text_out, fingerprint = brain.offers.fulfill(
+                commitment.kind, chat_id=chat_id)
+            if text_out and brain.dialogue.check(talk, text_out, fingerprint)[0]:
+                brain.dialogue.close(talk, commitment)
+                return self._record_brain_answer(
+                    chat_id, user_id, session, stamp, tok, text_out,
+                    fingerprint, label="dialogue", hint=None, new_facts=new_facts,
+                    result=result)
+
+        # ۲) انتخاب از گزینه‌های پیامِ قبلیِ روباه («دومی»)
+        if act in (brain.dialogue.CHOICE, brain.dialogue.AGREE) and talk.options:
+            index, option = brain.dialogue.choose(talk, norm.match)
+            if index >= 0:
+                reply = brain.plan.plan_for_choice(
+                    option, concept=concept, tone=session.tone,
+                    phase=talk.last_phase, options=talk.options)
+                text_out = brain.realize.best(
+                    reply, avoid=list(session.texts)[-4:])[0]
+                if text_out and brain.dialogue.check(talk, text_out)[0]:
+                    return self._record_brain_answer(
+                        chat_id, user_id, session, stamp, tok, text_out,
+                        "dialogue:choice", label="dialogue", hint=None,
+                        new_facts=new_facts, result=result)
+
+        # ۳) درخواستِ داستان: اول پیشنهاد (قول ثبت می‌شود)، بعد انجام
+        if (act in (brain.dialogue.COMMAND, brain.dialogue.STATEMENT)
+                and brain.offers.wants_story(norm.match)
+                and (intent_name is None or score < config.DOMINANT_THRESHOLD)):
+            offer = "می‌خوای برات یه داستانِ کوتاه تعریف کنم؟"
+            if brain.dialogue.check(talk, offer)[0]:
+                return self._record_brain_answer(
+                    chat_id, user_id, session, stamp, tok, offer,
+                    "dialogue:offer", label="dialogue", hint=None,
+                    new_facts=new_facts, result=result, question=offer)
+
+        # ۴) «بگو» بدونِ هیچ قول/موضوعی: پرسشِ صادقانه (نه محتوای خیالی)
+        if (act in (brain.dialogue.COMMAND, brain.dialogue.PROMISE_REQUEST)
+                # فقط وقتی پیام چیزی جز «بگو» نیست و نیتِ روشنی هم ندارد
+                # («شعر بگو» ⇒ POEM_REQUEST، «داستان بگو» ⇒ قولِ داستان)
+                and len(reading_view.words if reading_view else ()) <= 3
+                and (intent_name is None or score < config.DOMINANT_THRESHOLD)
+                and not talk.open_commitments() and not talk.options
+                and not talk.awaiting):
+            reply = brain.plan.plan_for_topic_request(
+                concept=concept, tone=session.tone)
+            text_out = brain.realize.best(
+                reply, avoid=list(session.texts)[-4:])[0]
+            if text_out and brain.dialogue.check(talk, text_out)[0]:
+                return self._record_brain_answer(
+                    chat_id, user_id, session, stamp, tok, text_out,
+                    "dialogue:ask-topic", label="dialogue", hint=None,
+                    new_facts=new_facts, result=result, question=text_out)
+        return None
 
     def _brain_answer(self, chat_id, user_id, tok, session, facts, stamp,
                       result, new_facts, match_text: str = "",

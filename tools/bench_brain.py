@@ -10,6 +10,7 @@
 * ``Part U``  — مغز روشن، پاسخ‌سازِ محتوامحور خاموش (``FOX_CHAT_COMPOSE=0``)
 * ``Part V``  — همه روشن (تحلیلِ محتوا + پاسخِ محتوامحور)
 * ``Part W``  — Part V + لایهٔ «طراحِ پاسخ + جمله‌ساز» (``FOX_CHAT_PLANNER``)
+* ``Part X``  — Part W + لایهٔ «وضعیتِ مکالمه/تعهدها» (``FOX_CHAT_DIALOGUE``)
 
 خروجی: میانگین/میانه/p95/p99 برای هر حالت و درصدِ اختلاف.
 هیچ داده‌ای روی دیسک نوشته نمی‌شود (پوشهٔ داده مؤقت است).
@@ -34,13 +35,15 @@ _SENTENCES = (
 
 MODES = (
     ("خاموش", {"BRAIN_ENABLED": False, "COMPOSE_ENABLED": True,
-               "PLANNER_ENABLED": False}),
+               "PLANNER_ENABLED": False, "DIALOGUE_ENABLED": False}),
     ("Part U", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": False,
-                "PLANNER_ENABLED": False}),
+                "PLANNER_ENABLED": False, "DIALOGUE_ENABLED": False}),
     ("Part V", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True,
-                "PLANNER_ENABLED": False}),
+                "PLANNER_ENABLED": False, "DIALOGUE_ENABLED": False}),
     ("Part W", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True,
-                "PLANNER_ENABLED": True}),
+                "PLANNER_ENABLED": True, "DIALOGUE_ENABLED": False}),
+    ("Part X", {"BRAIN_ENABLED": True, "COMPOSE_ENABLED": True,
+                "PLANNER_ENABLED": True, "DIALOGUE_ENABLED": True}),
 )
 
 
@@ -145,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(_SENTENCES)} جمله × {args.rounds} دور × {args.passes} پاس\n")
     results = {name: _summary(name, timings) for name, timings in samples.items()}
     base = results["خاموش"]["mean"]
-    for name in ("Part U", "Part V", "Part W"):
+    for name in ("Part U", "Part V", "Part W", "Part X"):
         delta = (results[name]["mean"] - base) / max(base, 1e-9) * 100
         print(f"اختلافِ میانگینِ {name} با خاموش: {delta:+.1f}%")
     delta_vu = (results["Part V"]["mean"] - results["Part U"]["mean"]) / max(
@@ -154,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     delta_wv = (results["Part W"]["mean"] - results["Part V"]["mean"]) / max(
         results["Part V"]["mean"], 1e-9) * 100
     print(f"اختلافِ Part W با Part V (اثرِ نقشه‌ساز): {delta_wv:+.1f}%")
+    delta_xw = (results["Part X"]["mean"] - results["Part W"]["mean"]) / max(
+        results["Part W"]["mean"], 1e-9) * 100
+    print(f"اختلافِ Part X با Part W (اثرِ وضعیتِ مکالمه): {delta_xw:+.1f}%")
 
     print("\nحافظهٔ لایه (tracemalloc، بعد از گرم‌کردن):")
     for name, flags in MODES:

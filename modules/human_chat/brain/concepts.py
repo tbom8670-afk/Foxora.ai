@@ -196,6 +196,15 @@ TOPIC_PHRASES = {
     "travel": "سفر",
 }
 
+#: اسمِ سادهٔ هر مفهوم — برای ساختنِ پرسشِ «چه {اسم}ی…؟» (Part X)
+TOPIC_NOUNS = {
+    "sad": "حال", "anger": "عصبانیت", "tired": "خستگی", "study": "درس",
+    "work": "کار", "money": "خرج", "game": "بازی", "internet": "اینترنت",
+    "food": "غذا", "sleep": "خواب", "family": "خانواده", "health": "حال",
+    "stress": "استرس", "sport": "ورزش", "music": "آهنگ", "weather": "هوا",
+    "love": "دل‌بستگی", "joy": "خبرِ خوب", "media": "فیلم", "travel": "سفر",
+}
+
 #: فهرستِ همهٔ توکن‌های مفهوم‌ها (برای جست‌وجوی سریع)
 ALL_TOKENS: frozenset = frozenset(
     token for data in CONCEPTS.values() for token in data["tokens"]
@@ -257,6 +266,11 @@ def label(concept: str | None) -> str:
 
 def topic_phrase(concept: str | None) -> str:
     return TOPIC_PHRASES.get(str(concept or ""), "")
+
+
+def topic_noun(concept: str | None) -> str:
+    """اسمِ سادهٔ مفهوم («فیلم»، «آهنگ»، «بازی») برای پرسشِ قصد/برنامه."""
+    return TOPIC_NOUNS.get(str(concept or ""), "")
 
 
 def intents_for(concept: str | None) -> tuple:

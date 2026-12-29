@@ -184,3 +184,14 @@ PLANNER_MAX_PLANS = int(_env_float("FOX_CHAT_PLANNER_MAX_PLANS", 3.0))
 PLANNER_MAX_CANDIDATES = int(_env_float("FOX_CHAT_PLANNER_MAX_CANDIDATES", 4.0))
 #: کمترین امتیازِ قبولیِ یک نامزد (زیرِ آن ⇒ نقشهٔ بعدی/مسیرِ پشتیبان)
 PLANNER_MIN_SCORE = _env_float("FOX_CHAT_PLANNER_MIN_SCORE", 0.45)
+
+# ---------------------------------------------------------------------------
+# لایهٔ وضعیتِ مکالمه (Part X) — مستقل و قابلِ خاموش‌کردن
+# ---------------------------------------------------------------------------
+#: کنشِ گفتاری، تعهدهای روباه، ارجاع به پیامِ قبلی و پرهیز از حلقه.
+#: با ۰ شدنِ این کلید، رفتار دقیقاً به Part W برمی‌گردد.
+DIALOGUE_ENABLED = _env_bool("FOX_CHAT_DIALOGUE", True)
+#: نگه‌داشتنِ موارد ضروری روی دیسک (برای ری‌استارتِ ربات)
+DIALOGUE_PERSIST = _env_bool("FOX_CHAT_DIALOGUE_PERSIST", True)
+#: عمرِ وضعیتِ مکالمه (ثانیه) — با موضوعِ مکالمه هم‌تراز است
+DIALOGUE_TTL = _env_float("FOX_CHAT_DIALOGUE_TTL", TOPIC_TTL_SECONDS)

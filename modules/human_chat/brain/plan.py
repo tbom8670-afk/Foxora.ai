@@ -34,6 +34,14 @@ EXPLAIN_WHY = "explain_why"
 CONTINUE = "continue"
 CLARIFY = "clarify"
 CAUTIOUS = "cautious"
+#: پرسش دربارهٔ *قصد/برنامه* — «می‌خوام فیلم ببینم» (Part X)
+ASK_PLAN = "ask_plan"
+#: پرسش دربارهٔ کاری که همین حالا در جریان است — «دارم فیلم می‌بینم» (Part X)
+ASK_ONGOING = "ask_ongoing"
+#: واکنش به انتخابِ کاربر از میانِ گزینه‌های قبلی — «دومی» (Part X)
+CHOICE_PICK = "choice_pick"
+#: کاربر از روباه خواسته حرف بزند ولی هیچ قول/موضوعی باز نیست (Part X)
+ASK_TOPIC = "ask_topic"
 
 #: حداقلِ اطمینان برای این‌که «حرفِ محتوایی» بزنیم
 MIN_CONFIDENCE = 0.45
@@ -55,6 +63,12 @@ class Evidence:
     kind: str = reading_module.STATEMENT
     certainty: float = 0.0
     source: dict = field(default_factory=dict)
+    #: فازِ زمانیِ پیام (Part X): قصد / در حال انجام / انجام‌شده / گزارش
+    phase: str = reading_module.PHASE_UNKNOWN
+    #: اسمِ سادهٔ موضوع («فیلم»، «آهنگ») برای پرسشِ قصد/در جریان
+    noun: str | None = None
+    #: گزینه‌ای که کاربر انتخاب کرده («دومی» ⇒ متنِ همان گزینه) — Part X
+    option: str | None = None
 
     def has_topic(self) -> bool:
         return bool(self.concept or self.entity or self.aspect or self.topic_phrase)
@@ -163,9 +177,13 @@ def _evidence(reading, concept, entity, thread) -> Evidence:
         source["aspect"] = "knowledge"
     if topic_phrase:
         source["topic_phrase"] = "knowledge"
+    phase = getattr(reading, "phase", reading_module.PHASE_UNKNOWN)
+    noun = concepts.topic_noun(concept) or None
     return Evidence(
         concept=concept,
         entity=entity,
+        phase=phase,
+        noun=noun,
         aspect=aspect,
         topic_phrase=topic_phrase or None,
         cue=getattr(reading, "cue", None),
@@ -226,12 +244,29 @@ def plans(reading, *, concept: str | None = None, entity: str | None = None,
             evidence, "serious" if tone == "serious" else tone,
             min(1.0, evidence.certainty + 0.1)))
 
+    # ۵.۵) فازِ زمانی (Part X): «می‌خوام فیلم ببینم» ⇒ پرسشِ قصد، نه
+    #      «داستانش چطور بود؟» (فیلمی که هنوز دیده نشده).
+    if (evidence.concept and evidence.noun
+            and evidence.phase == reading_module.PHASE_INTENT):
+        out.append(ReplyPlan(
+            ASK_PLAN,
+            (Move("ask_plan", "concept", True),),
+            evidence, tone, max(evidence.certainty, 0.6)))
+    elif (evidence.concept and evidence.noun
+            and evidence.phase == reading_module.PHASE_ONGOING):
+        out.append(ReplyPlan(
+            ASK_ONGOING,
+            (Move("ask_progress", "concept", True),),
+            evidence, tone, max(evidence.certainty, 0.6)))
+
     # ۶) خبر/توصیف دربارهٔ یک موضوع ⇒ پرسیدنِ جزئیات (فقط اگر جنبه/موضوعی
     #    برای پرسیدن باشد؛ وگرنه سؤالِ «جزئیات» لنگرِ محتوایی ندارد)
     # شرطِ «همین پیام» بودنِ مفهوم (نه فقط حافظه) تا پاسخ به پیامی که فقط یک
     # نام دارد، سؤالِ کلیِ «چی می‌دونی؟» نشود.
     if (evidence.concept and evidence.concept in getattr(reading, "concepts", ())
             and (evidence.aspect or evidence.topic_phrase)
+            and evidence.phase not in (reading_module.PHASE_INTENT,
+                                       reading_module.PHASE_ONGOING)
             and evidence.kind in (
                 reading_module.STATEMENT, reading_module.EXPLAIN,
                 reading_module.REQUEST, reading_module.JOKE)):
@@ -270,6 +305,27 @@ def conductable(evidence: Evidence) -> bool:
     # می‌خواهد که در ``realize`` با لنگر کنترل می‌شود.
     return evidence.certainty >= MIN_CONFIDENCE or bool(
         evidence.aspect or evidence.topic_phrase)
+
+
+def plan_for_choice(option: str, *, concept: str | None = None,
+                    tone: str = "normal", phase: str = reading_module.PHASE_UNKNOWN,
+                    options=()) -> ReplyPlan:
+    """نقشهٔ واکنش به انتخابِ کاربر از میانِ گزینه‌های قبلی («دومی»)."""
+    evidence = Evidence(concept=concept, option=str(option or ""), phase=phase,
+                        source={"option": "memory", "concept":
+                                "memory" if concept else "none"})
+    return ReplyPlan(
+        CHOICE_PICK,
+        (Move("acknowledge", "option"), Move("ask_opinion", "option", True)),
+        evidence, tone, 0.8)
+
+
+def plan_for_topic_request(*, concept: str | None = None,
+                           tone: str = "normal") -> ReplyPlan:
+    """کاربر گفته «بگو» ولی هیچ قول/موضوعی باز نیست ⇒ پرسشِ صادقانه."""
+    evidence = Evidence(concept=concept, source={"topic": "none"})
+    return ReplyPlan(ASK_TOPIC, (Move("ask_topic", "none", True),), evidence,
+                     tone, 0.5)
 
 
 def best(reading, **kwargs) -> ReplyPlan | None:
