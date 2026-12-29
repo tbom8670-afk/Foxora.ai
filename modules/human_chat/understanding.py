@@ -17,7 +17,7 @@ from functools import lru_cache
 
 from dataclasses import dataclass, field
 
-from . import config, intents as intents_module
+from . import config, intents as intents_module, normalizer
 from .intents import INDEX as INTENTS_INDEX
 from .intents import (
     SERIOUS_TOKENS,
@@ -104,7 +104,27 @@ def _clitic_hit(keyword: str, token: str) -> bool:
     return token[len(keyword):] in _CLITICS
 
 
+@lru_cache(maxsize=2048)
+def _canon_keyword(keyword: str) -> str:
+    """شکلِ تطبیقِ کلیدواژه، با همان نرمال‌سازِ پیام.
+
+    ریشهٔ باگ: کلیدواژه‌هایی مثلِ «آغوش»/«آشنایی»/«آها» با رسم‌الخطِ معیار
+    نوشته شده‌اند ولی توکن‌های پیام نرمال‌شده‌اند («اغوش»)؛ نتیجه اینکه آن
+    کلیدواژه‌ها هرگز به خودِ پیامِ خودشان هم نمی‌خوردند.
+    """
+    raw = str(keyword)
+    # زیرخطِ کلیدواژه‌ها جداکنندهٔ کلمه است («فست_فود»): نباید به فاصله بدل شود،
+    # وگرنه تطبیقِ چندکلمه‌ای (که با «_» کار می‌کند) هیچ‌وقت نمی‌خورد.
+    if "_" in raw:
+        parts = [normalizer.normalize(part).match or part for part in raw.split("_") if part]
+        return "_".join(parts) or raw
+    return normalizer.normalize(raw).match or raw
+
+
 def _keyword_hit(keyword: str, tok: Tokenized) -> bool:
+    cann = _canon_keyword(keyword)
+    if cann != keyword:
+        keyword = cann
     if keyword in tok.token_set or keyword in tok.stem_set:
         return True
     loose = getattr(tok, "loose_set", None)
@@ -326,8 +346,11 @@ def classify(tok: Tokenized, norm, session) -> Understanding:
             total += 0.10
         # پیام **عیناً** همان عبارت است («حال کردم»، «دعام کن») → نشانهٔ قوی
         flat_message = str(norm.match or "")
+        # مقایسه باید دوطرفه نرمال باشد: عبارت با رسم‌الخطِ معیار نوشته شده
+        # («آشنایی») ولی پیام نرمال‌شده است («اشنایی»)، پس تساویِ خام هرگز
+        # برقرار نمی‌شد و پیامِ عیناً برابر، پاداشِ تطبیقِ کامل نمی‌گرفت.
         if flat_message and any(
-                str(phrase).replace("_", " ") == flat_message
+                _normalized_probe(phrase) == flat_message
                 for phrase in intent.phrases):
             total += 0.30
         # «امتحان ریاضی داشتم» حرفِ درس و امتحان است، نه سؤالِ علمی/ریاضی

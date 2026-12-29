@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from .. import config
-from . import morph, plan as plan_module, quality
+from . import morph, plan as plan_module, quality, reading as reading_module
 
 #: سقفِ تعدادِ نامزدها (کنترلِ هزینه)
 MAX_CANDIDATES = 4
@@ -59,10 +59,21 @@ def _anchors(plan) -> tuple:
 
 # ── الگوهای نحوی، به‌ازای هر هدف ────────────────────────────────────────────
 def _ask_detail(plan, index: int) -> str:
+    """پرسشِ جزئیات — زمانش را فازِ پیام تعیین می‌کند.
+
+    ریشهٔ باگ: این پرسش همیشه گذشته بود («داستانش چطور بود؟») و برای پیامی که
+    فازش معلوم نبود هم می‌آمد؛ یعنی دربارهٔ چیزی که شاید هنوز رخ نداده سؤال
+    می‌شد. حالا فقط «انجام‌شده/گزارش» گذشته می‌گیرد و بقیه حالِ ساده.
+    """
     evidence = plan.evidence
     aspect = evidence.aspect
     entity = evidence.entity
+    past = evidence.phase in (reading_module.PHASE_DONE,
+                              reading_module.PHASE_REPORT)
     if index == 0 and aspect:
+        if not past:
+            return morph.questionize(morph.clause(
+                morph.np(aspect, person=3), "چطوره"))
         return morph.questionize(morph.clause(
             morph.np(aspect, person=3), "چطور", morph.copula(3, "s", "past")))
     if index == 1 and aspect:
@@ -72,7 +83,8 @@ def _ask_detail(plan, index: int) -> str:
     if index == 2 and aspect:
         return morph.questionize(morph.clause(
             "کدوم", morph.attach("بخش", 3), "بیشتر", "به",
-            morph.attach("دل", 2), morph.conjugate("نشستن", 3, "s", "past")))
+            morph.attach("دل", 2),
+            morph.conjugate("نشستن", 3, "s", "past" if past else "present")))
     if index == 3 and entity:
         return morph.questionize(morph.clause(
             morph.pp("دربارهٔ", entity), "چی",

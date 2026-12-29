@@ -343,12 +343,22 @@ _NOISE_TOKENS = frozenset({
 
 
 def _vocative_name(tokens) -> str | None:
-    """نامی که کاربر با آن روباه را صدا زده است («عباس چطوری؟» → عباس)."""
+    """نامی که کاربر با آن روباه را صدا زده است («عباس چطوری؟» → عباس).
+
+    ریشهٔ باگ: پیش‌تر **هر** واژهٔ تک‌ناشناخته «نامِ روباه» حساب می‌شد، پس
+    «کارآفرینم»/«کارمندم»/«عاشقمی» پاسخِ «جانم؟ 🦊 بگو ببینم» می‌گرفتند؛ یعنی
+    جملهٔ کاربر هیچ پاسخی نمی‌گرفت. حالا برای صدا‌زدن باید شاهدِ صدا‌زدن باشد:
+    واژه‌ای که در همان گروه به‌عنوانِ نامِ روباه ثبت شده (``mentioned`` در
+    فراخوان) یا دست‌کم یک نشانهٔ خطاب («چطوری»، «جان»، «هی»، «هستی»…) در پیام.
+    """
     tokens = tuple(str(t) for t in (tokens or ()))
     if not tokens or len(tokens) > 3:
         return None
     rest = [t for t in tokens if t not in _VOCATIVE_FILLERS]
     if len(rest) != 1:
+        return None
+    if not (set(tokens) & _VOCATIVE_FILLERS):
+        # پیامِ تک‌واژه‌ایِ ناشناخته («کارآفرینم») شاهدِ صدا‌زدن نیست.
         return None
     candidate = rest[0]
     if candidate in _VOCATIVE_ALLOWED_EXTRA or candidate in _NOISE_TOKENS:
@@ -912,7 +922,8 @@ class FoxHumanChat:
                 brain_decision = self._brain_answer(
                     chat_id, user_id, tok, session, facts, stamp, result,
                     new_facts, norm.match, reading_view)
-            except Exception:
+            except Exception as error:  # noqa: BLE001 - مسیرِ پیام نباید بشکند
+                _note_brain_error(error)
                 brain_decision = None
             if brain_decision is not None:
                 return brain_decision
@@ -932,7 +943,8 @@ class FoxHumanChat:
                 brain_decision = self._brain_answer(
                     chat_id, user_id, tok, session, facts, stamp, result,
                     new_facts, norm.match, reading_view)
-            except Exception:
+            except Exception as error:  # noqa: BLE001 - مسیرِ پیام نباید بشکند
+                _note_brain_error(error)
                 brain_decision = None
             if brain_decision is not None:
                 return brain_decision
@@ -952,7 +964,8 @@ class FoxHumanChat:
                 brain_decision = self._brain_answer(
                     chat_id, user_id, tok, session, facts, stamp, result,
                     new_facts, norm.match, reading_view)
-            except Exception:
+            except Exception as error:  # noqa: BLE001 - مسیرِ پیام نباید بشکند
+                _note_brain_error(error)
                 brain_decision = None
             if brain_decision is not None:
                 return brain_decision
@@ -1098,8 +1111,8 @@ class FoxHumanChat:
         if session.answered % 10 == 0:
             try:
                 memory.append_history(chat_id, user_id, intent_name, result.family or "")
-            except Exception:
-                pass
+            except Exception as error:  # noqa: BLE001 - خطای جانبی
+                _soft_fail(error)
 
         return Decision(
             kind="answer",
@@ -1123,8 +1136,8 @@ class FoxHumanChat:
             try:
                 brain.topic.remember_question(chat_id, user_id, "composed",
                                               text=text, now=stamp)
-            except Exception:
-                pass
+            except Exception as error:  # noqa: BLE001 - خطای جانبی
+                _soft_fail(error)
         self.stats["answered"] += 1
         improvement.record(
             chat_id, user_id, tok.tokens, label,
@@ -1160,7 +1173,7 @@ class FoxHumanChat:
             talk = brain.dialogue.observe(
                 chat_id, user_id, text=norm.match, reading=reading_view,
                 intent=intent_name, now=stamp)
-        except Exception:
+        except Exception as error:
             return None
         act = talk.last_user_act
         concept = getattr(reading_view, "dominant_concept", None) or \
@@ -1357,7 +1370,10 @@ class FoxHumanChat:
                             chat_id, user_id, session, stamp, tok, text_out,
                             fingerprint, label="clarified", hint=hint,
                             new_facts=new_facts, result=result)
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - نباید مسیرِ پیام را بشکند
+            # خطا پنهان نمی‌شود: در حالتِ DEBUG کامل لاگ می‌شود و همیشه یک
+            # ردِ کوتاه (نوع + محل) در آمارِ موتور می‌ماند.
+            _note_brain_error(error)
             return None
         return None
 
@@ -1372,6 +1388,54 @@ class FoxHumanChat:
             "feature": config.feature_available(),
             "brain": brain.stats(),
         }
+
+
+#: آخرین خطاهای لایهٔ مغز (نوع + محل؛ هیچ دادهٔ کاربری نگه داشته نمی‌شود)
+_BRAIN_ERRORS: list = []
+
+
+def _soft_fail(error) -> None:
+    """خطای جانبی (حافظه/موضوع/گفتگو) مسیرِ پاسخ را نمی‌شکند، ولی پنهان هم نمی‌ماند.
+
+    مثلِ ``_note_brain_error`` تنها با ``FOX_CHAT_DEBUG=1`` لاگ می‌شود تا
+    ریشه‌یابی در تولید هزینه نداشته باشد.
+    """
+    import os
+
+    if os.environ.get("FOX_CHAT_DEBUG"):
+        import logging
+
+        logging.getLogger("fox.human_chat").warning(
+            "human_chat soft error %s: %s", type(error).__name__, error,
+            exc_info=error)
+
+
+def _note_brain_error(error: BaseException) -> None:
+    """خطای لایهٔ مغز را ثبت کن: نه پنهان، نه مسیرشکن."""
+    import os as _os
+    import traceback as _traceback
+
+    frames = _traceback.extract_tb(error.__traceback__)
+    frame = frames[-1] if frames else None
+    record = {
+        "type": type(error).__name__,
+        "where": ("%s:%s" % (frame.filename.rsplit("/", 1)[-1], frame.lineno))
+        if frame else "",
+    }
+    _BRAIN_ERRORS.append(record)
+    del _BRAIN_ERRORS[:-20]
+    if _os.environ.get("FOX_CHAT_DEBUG"):
+        import logging
+
+        logging.getLogger("fox.human_chat").warning(
+            "FOX BRAIN ERROR %s at %s", record["type"], record["where"],
+            exc_info=error,
+        )
+
+
+def brain_errors() -> tuple:
+    """فهرستِ آخرین خطاهای لایهٔ مغز (برای تست و /status)."""
+    return tuple(_BRAIN_ERRORS)
 
 
 _ENGINE = FoxHumanChat()

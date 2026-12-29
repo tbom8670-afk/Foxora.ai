@@ -114,11 +114,22 @@ _STORY_PATTERNS = ("داستان تعریف کنم", "داستان برات", "�
 _JOKE_PATTERNS = ("جوک بگم", "لطیفه بگم", "بخندونمت")
 
 
+#: یکسان‌سازیِ نویسه‌ها — **همان** نگاشتِ ``normalizer`` تا پیامِ نرمال‌شده و
+#: واژه‌های این فایل با یک خط‌کش سنجیده شوند. ریشهٔ باگ: «آ» در پیام به «ا»
+#: تبدیل می‌شد ولی در واژگان‌ها «آ» مانده بود، پس «آره بگو» هرگز پذیرشِ قول
+#: حساب نمی‌شد.
+_CHAR_FOLD = str.maketrans({
+    "آ": "ا", "أ": "ا", "إ": "ا", "ٱ": "ا", "ٲ": "ا", "ٳ": "ا",
+    "ي": "ی", "ى": "ی", "ﻰ": "ی", "ك": "ک", "ﻙ": "ک", "ﻚ": "ک",
+    "ة": "ه", "ۀ": "ه", "ؤ": "و", "ئ": "ی", "\u0640": "",
+})
+
+
 @lru_cache(maxsize=512)
 def flat(text: str) -> str:
     """متنِ یکدست‌شده (کش‌شده: در هر پیام چند بار روی همان رشته صدا می‌شود)."""
-    value = (str(text or "").replace("\u200c", " ")
-             .replace("ي", "ی").replace("ك", "ک"))
+    value = (str(text or "").translate(_CHAR_FOLD)
+             .replace("\u200c", " "))
     return " ".join(value.split()).strip()
 
 
@@ -925,3 +936,30 @@ def describe(chat_id=None, user_id=None) -> dict:
 def stats() -> dict:
     return {"sessions": len(_states), **_stats,
             "acts": len(ACTS), "persist": _persist_allowed()}
+
+
+# ── یکدست‌سازیِ واژگانِ همین فایل ──────────────────────────────────────────
+def _canon(value):
+    """واژه/مجموعه/نگاشت را به شکلِ تطبیقِ پیام دربیاور (بازگشتی)."""
+    if isinstance(value, str):
+        return flat(value)
+    if isinstance(value, frozenset):
+        return frozenset(flat(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_canon(item) for item in value)
+    if isinstance(value, dict):
+        return {flat(key): _canon(item) for key, item in value.items()}
+    return value
+
+
+_LEXICONS = (
+    "_AGREE_WORDS", "_DISAGREE_WORDS", "_CHOICE_WORDS", "_COMMAND_MARKERS",
+    "_CONTINUE_MARKERS", "_CLARIFY_MARKERS", "_CORRECT_MARKERS",
+    "_PROMISE_MARKERS", "_QUESTION_WORDS", "_STOP", "_SAY_PATTERNS",
+    "_STORY_PATTERNS", "_JOKE_PATTERNS", "_GREETING_WORDS", "_DONT_KNOW",
+    "_STORY_CORE", "_JOKE_CORE", "_SAY_CORE", "_ACCEPT_WORDS", "_KIND_WORDS",
+    "_UNSURE_WORDS",
+)
+for _name in _LEXICONS:
+    if _name in globals():
+        globals()[_name] = _canon(globals()[_name])

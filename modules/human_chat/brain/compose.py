@@ -239,6 +239,18 @@ def _aspect_for(concept: str | None, session_thread: dict, fallback: str = "") -
     return fallback or concepts.topic_phrase(concept) or "این موضوع"
 
 
+def _detail_pool_allowed(phase) -> bool:
+    """آیا استخرِ پرسش‌های «جزئیات» برای این فاز درست است؟
+
+    ریشهٔ باگ: همهٔ پرسش‌های ``DETAIL`` گذشته‌اند («کارت تا کی طول کشید؟»)،
+    ولی برای پیامی که فازش معلوم نیست (نه انجام‌شده، نه گزارش، نه قصد) هم
+    استفاده می‌شدند و ادعای گذشته می‌ساختند. حالا فقط فازهای انجام‌شده/گزارش
+    (و مشاهدهٔ در جریان که همان تجربهٔ گذشته است) مجاز هستند؛ بقیه به پرسشِ
+    حاضرِ نقشه‌ساز (``ASK_DETAIL`` در Part W) می‌رسند.
+    """
+    return phase in (reading_module.PHASE_DONE, reading_module.PHASE_REPORT)
+
+
 def _plan(reading, concept, entity, facts, session_thread, clarify=""):
     """از خوانشِ پیام به نقشهٔ پاسخ برس (یا ``None`` = مسیرِ پشتیبان)."""
     name = str((facts or {}).get("name") or "")
@@ -264,13 +276,23 @@ def _plan(reading, concept, entity, facts, session_thread, clarify=""):
                 "topic": topic_text, "name": name}
     if reading.kind == reading_module.EMOTION and concept:
         return {"frame": "empathy", "topic": topic_text, "name": name}
-    if concept and reading.kind in (reading_module.STATEMENT, reading_module.EXPLAIN,
-                                    reading_module.REQUEST, reading_module.JOKE):
+    # ریشهٔ باگ: پرسش‌های «جزئیات» این استخر همه گذشته‌اند («کارت تا کی طول
+    # کشید؟»)، پس برای پیامی که فازش معلوم نیست یا هنوز انجام نشده، ادعای
+    # گذشته می‌ساختند. حالا فقط برای کارِ انجام‌شده/گزارش‌شده استفاده می‌شوند؛
+    # بقیهٔ فازها به پرسشِ حاضرِ نقشه‌ساز می‌رسند.
+    if (concept and reading.kind in (reading_module.STATEMENT,
+                                     reading_module.EXPLAIN,
+                                     reading_module.REQUEST, reading_module.JOKE)
+            and _detail_pool_allowed(getattr(reading, "phase", None))):
         pool = DETAIL.get(concept)
         if pool:
             return {"frame": "detail", "concept": concept, "pool": pool,
                     "topic": topic_text, "name": name}
-    if session_thread.get("concept") and reading.relates >= 0.5:
+    # پیامِ «قصد/در جریان» دربارهٔ موضوعِ باز، سؤالِ گذشته نمی‌خواهد
+    # («بریم سینما» بعد از حرفِ فیلم ⇒ «چه فیلمی می‌خوای؟»، نه «چطور بود؟»).
+    if (session_thread.get("concept") and reading.relates >= 0.5
+            and getattr(reading, "phase", None) not in (reading_module.PHASE_INTENT,
+                                                       reading_module.PHASE_ONGOING)):
         aspect = _aspect_for(session_thread.get("concept"), session_thread)
         return {"frame": "aspect_followup", "aspect": aspect, "name": name}
     return None
@@ -316,7 +338,10 @@ def _planned(reading, concept, entity, facts, clarify, tone, session_state,
         # می‌شود تا کیفیتِ اثبات‌شده پایین نیاید؛ جمله‌سازیِ تازه برای بقیهٔ
         # هدف‌ها (چرا/نام/واکنش/هم‌دلی/روشن‌سازی) کار می‌کند.
         if (not include_detail and reply.goal == plan_module.ASK_DETAIL
-                and (concept or session_state.concept) in DETAIL):
+                and (concept or session_state.concept) in DETAIL
+                and _detail_pool_allowed(getattr(reading, "phase", None))):
+            # وقتی استخرِ Part V واقعاً جواب می‌دهد، پرسشِ تازه لازم نیست؛
+            # وگرنه باید پرسشِ حاضرِ نقشه‌ساز جای خالیِ فازِ نامعلوم را پر کند.
             continue
         # نقشهٔ بی‌اطمینان فقط وقتی مجاز است که «احتیاط/روشن‌سازی» باشد
         if reply.confidence < plan_module.MIN_CONFIDENCE and reply.goal not in (

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from .. import normalizer
+
 #: مفهوم → توکن‌های کانونیک/نوشتاری + عبارتِ اسمی برای ارجاع در جمله
 CONCEPTS: dict = {
     "sad": {
@@ -47,7 +49,11 @@ CONCEPTS: dict = {
     },
     "work": {
         "tokens": ("کار", "شغل", "اداره", "شرکت", "بیکار", "شیفت", "پروژه",
-                   "رئیس", "رییس", "رییسم", "رئیسم", "حقوق", "استخدام", "همکار", "کارم", "شغلم", "شیفتم", "رئیسم", "بیکارم"),
+                   "رئیس", "رییس", "رییسم", "رئیسم", "حقوق", "استخدام", "همکار", "کارم", "شغلم", "شیفتم", "رئیسم", "بیکارم",
+                   # واژه‌های رایجِ کار/کسب‌وکار که تا امروز «ناشناخته» می‌ماندند
+                   "کارآفرین", "کارآفرینم", "کارآفرینی", "کارمند", "کارمندم",
+                   "کارفرما", "استارتاپ", "استارتاپی", "بیزینس", "فریلنسر",
+                   "پروژه‌ام", "شرکتم", "اداره‌ام"),
         "label": "کار",
     },
     "money": {
@@ -114,7 +120,9 @@ CONCEPTS: dict = {
     },
     "travel": {
         "tokens": ("سفر", "مسافرت", "هتل", "بلیط", "پرواز", "شمال", "کیش",
-                   "مشهد", "تور", "جاده", "سفرم", "رفتیم"),
+                   "مشهد", "تور", "جاده", "سفرم", "رفتیم",
+                   # «بیا بریم بیرون»/«گردش» تا امروز هیچ مفهومی نمی‌گرفت
+                   "بیرون", "گردش", "پارک", "کافه", "قدم_زدن", "دور_زدن", "سینما"),
         "label": "سفر",
     },
 }
@@ -212,18 +220,43 @@ ALL_TOKENS: frozenset = frozenset(
 
 
 # ── ایندکس‌های ساخته‌شده در import (هزینهٔ هر پیام: چند جست‌وجوی دیکشنری) ──
-_TOKEN_TO_CONCEPTS: dict = {}
-for _concept, _data in CONCEPTS.items():
-    for _token in _data["tokens"]:
-        _TOKEN_TO_CONCEPTS.setdefault(_token, set()).add(_concept)
+def canon(value: str) -> str:
+    """شکلِ تطبیقِ یک واژه/عبارت — **همان** نرمال‌سازیِ ورودی کاربر.
 
+    ریشهٔ باگ: واژگانِ مفهوم‌ها با رسم‌الخطِ معیار نوشته شده بودند
+    («رئیس»، «آش»، «خواب_آلود») ولی پیامِ کاربر پیش از رسیدن به این‌جا با
+    ``normalizer.normalize`` یکدست می‌شود («رییس»، «اش»، «خواب الود»). نتیجه:
+    ۳۶ توکن و چند عبارت **هرگز** تطبیق نمی‌خوردند. حالا هر دو طرف از یک تابع
+    می‌گذرند؛ لازم نیست برای هر واژه نسخهٔ دوم نوشته شود.
+    """
+    text = str(value or "").replace("_", " ")
+    try:
+        return normalizer.normalize(text).match
+    except Exception:  # pragma: no cover - نرمال‌ساز همیشه در دسترس است
+        return " ".join(text.split())
+
+
+_TOKEN_TO_CONCEPTS: dict = {}
 #: نخستین واژهٔ هر عبارت → [(عبارتِ آماده, مفهوم)]
 _PHRASE_INDEX: dict = {}
+
+for _concept, _data in CONCEPTS.items():
+    for _token in _data["tokens"]:
+        _key = canon(_token)
+        if not _key:
+            continue
+        if " " in _key:
+            # عبارتِ چندواژه‌ای (مثلِ «حالم بده») از راهِ ایندکسِ عبارت می‌آید
+            _PHRASE_INDEX.setdefault(_key.split()[0], []).append((_key, _concept))
+            continue
+        _TOKEN_TO_CONCEPTS.setdefault(_key, set()).add(_concept)
+
 for _concept, _phrases in PHRASES.items():
     for _phrase in _phrases:
-        _flat = _phrase.replace("\u200c", " ")
+        _flat = canon(_phrase)
         _head = _flat.split()[0] if _flat.split() else ""
-        _PHRASE_INDEX.setdefault(_head, []).append((_flat, _concept))
+        if _head:
+            _PHRASE_INDEX.setdefault(_head, []).append((_flat, _concept))
 
 _TOKEN_TO_CONCEPTS = {key: tuple(sorted(value)) for key, value in _TOKEN_TO_CONCEPTS.items()}
 
