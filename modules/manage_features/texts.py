@@ -1022,7 +1022,7 @@ def restrict_blocked():
 # فهرستِ ``(offset_u16, length_u16, user_id)`` و تبدیل به entity واقعی در
 # لایهٔ دستور انجام می‌شود (چون InputUser لازم دارد).
 SPECIAL_USERNAME_CREATED_QUOTE = "یوزرنیم اختصاصی ساخته شد"
-SPECIAL_USERNAME_CREATED_LINE = "◨ @{code} • {name} ◨"
+SPECIAL_USERNAME_CREATED_LINE = "▨ @{code} • {name} ▨"
 SPECIAL_USERNAME_CREATED_COMMANDS = (
     "« لیست یوزرنیم",
     "« لغو یوزرنیم",
