@@ -396,8 +396,15 @@ def main():
     try:
         event = ev(owner, "2")
         run(cmds.handle(bot, event, CHAT, OWNER, owner, "2", bot.logger))
+        first_captured = dict(captured)
+        captured.clear()
+        # منو با یک انتخاب لغو نمی‌شود: شمارهٔ بعدی بدونِ لیستِ دوباره.
+        run(cmds.handle(bot, ev(owner, "11"), CHAT, OWNER, owner, "11",
+                        bot.logger))
+        second_captured = dict(captured)
     finally:
         _mh.handle_new_message = original_handle
+    captured.update(first_captured)
     check("«سکوت» با همان متنِ فعلی از روتر اجرا شد",
           captured.get("text") == "سکوت"
           and captured.get("message_text") == "سکوت", captured)
@@ -409,8 +416,12 @@ def main():
           captured)
     check("فرستنده در بازاجرا همان مدیر است",
           captured.get("sender_id") == OWNER, captured)
-    check("بعد از اجرا انتخابی معلق نیست",
-          not cmds.is_awaiting(CHAT, OWNER))
+    check("منو با یک انتخاب لغو نشد (تا ۴۰ ثانیه باز می‌ماند)",
+          cmds.is_awaiting(CHAT, OWNER))
+    check("انتخابِ دوم (لغو vip) بدونِ لیستِ دوباره روی همان کاربر اجرا شد",
+          second_captured.get("text") == "لغو vip"
+          and second_captured.get("reply_to_msg_id") == melika_msg.id,
+          second_captured)
 
     # ---- عددِ فارسی و دستورِ «اختصاصی» ----
     run(cmds.handle(bot, ev(owner, "لیست یوزرنیم"), CHAT, OWNER, owner,
@@ -533,6 +544,22 @@ def main():
     check("پاسخِ عددیِ منو روی خطِ admin است",
           lane == group_dispatch.LANE_ADMIN, (prio, lane))
     cmds._clear_pending(CHAT, OWNER)
+
+    # ---- انقضای ۴۰ ثانیه‌ایِ منوی مدیریت ----
+    run(cmds.handle(bot, ev(owner, "لیست یوزرنیم"), CHAT, OWNER, owner,
+                    "لیست یوزرنیم", bot.logger))
+    run(cmds.handle(bot, ev(owner, "1"), CHAT, OWNER, owner, "1", bot.logger))
+    check("منوی مدیریت قبل از ۴۰ ثانیه باز است",
+          cmds.is_awaiting(CHAT, OWNER))
+    _key = (storage.group_key(CHAT), str(OWNER))
+    cmds._PENDING[_key]["ts"] -= cmds.ACTION_TTL + 1
+    check("بعد از ۴۰ ثانیه منوی مدیریت منقضی می‌شود",
+          not cmds.is_awaiting(CHAT, OWNER))
+    expired_event = ev(owner, "2")
+    used_after_expiry = run(cmds.handle(bot, expired_event, CHAT, OWNER,
+                                        owner, "2", bot.logger))
+    check("عدد بعد از انقضا مصرف نمی‌شود (باید دوباره لیست بگیرد)",
+          used_after_expiry is False and not expired_event.replies)
 
     # ---- پایداری روی دیسک ----
     from modules.manage_features.storage import Storage

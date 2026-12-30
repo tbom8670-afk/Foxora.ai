@@ -27,6 +27,10 @@ from types import SimpleNamespace
 from modules.manage_features import access, peers, special_usernames, storage, texts
 
 PENDING_TTL = 300.0
+#: منوی دستوراتِ مدیریتی با یک انتخاب بسته نمی‌شود: مدیر تا ۴۰ ثانیه
+#: بعد از هر انتخاب می‌تواند شمارهٔ بعدی را (بدونِ لیستِ دوباره) بزند و
+#: هر انتخابِ تازه این پنجره را ۴۰ ثانیهٔ دیگر تمدید می‌کند.
+ACTION_TTL = 40.0
 SCAN_LIMIT = 1200
 SCAN_TIMEOUT = 30.0
 
@@ -113,7 +117,8 @@ def _pending(chat_id, actor_id):
     state = _PENDING.get(key)
     if state is None:
         return None
-    if storage.monotonic() - float(state.get("ts") or 0) > PENDING_TTL:
+    ttl = float(state.get("ttl") or PENDING_TTL)
+    if storage.monotonic() - float(state.get("ts") or 0) > ttl:
         _PENDING.pop(key, None)
         return None
     return state
@@ -384,7 +389,7 @@ async def _handle_selection(bot, event, chat_id, user_id, sender, text, logger):
             return True
         _set_pending(chat_id, user_id, mode="action",
                      target_id=entry.get("user_id"), code=entry.get("code"),
-                     name=entry.get("name") or "کاربر")
+                     name=entry.get("name") or "کاربر", ttl=ACTION_TTL)
         await _reply(bot, event, texts.special_username_menu(
             code=entry.get("code", ""), name=entry.get("name") or "کاربر",
             user_id=entry.get("user_id")), logger)
@@ -397,13 +402,19 @@ async def _handle_selection(bot, event, chat_id, user_id, sender, text, logger):
                          logger)
             return True
         entry = special_usernames.get_by_user(chat_id, state.get("target_id"))
-        _clear_pending(chat_id, user_id)
         if entry is None:
+            _clear_pending(chat_id, user_id)
             await _reply(bot, event, _plain(
                 "این کاربر در لیست یوزرنیم های اختصاصی نیست"), logger)
             return True
         await _dispatch_action(bot, event, chat_id, user_id, sender, entry,
                                number, logger)
+        # منو با یک انتخاب لغو نمی‌شود: تا ۴۰ ثانیهٔ دیگر هم می‌توان
+        # شماره‌های بعدی را بدونِ لیستِ دوباره روی همین کاربر اجرا کرد؛
+        # هر انتخابِ تازه پنجره را از نو ۴۰ ثانیه تمدید می‌کند.
+        _set_pending(chat_id, user_id, mode="action",
+                     target_id=entry.get("user_id"), code=entry.get("code"),
+                     name=entry.get("name") or "کاربر", ttl=ACTION_TTL)
         return True
     return False
 
