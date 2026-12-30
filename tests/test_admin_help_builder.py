@@ -475,6 +475,35 @@ def test_member_rights_block_in_admin_section_2():
                    for chunk_text, _entities in build_section_messages(3))
 
 
+def test_special_username_block_in_admin_section_2():
+    """«یوزرنیم اختصاصی»: توضیح Bold + هر سه دستور در یک نقل‌قولِ Bold، فقط بخش ۲."""
+    messages = build_section_messages(2)
+    title = "🎳 برای ساخت یوزنیم اختصاصی برای کاربرانی که یوزنیم ندارند بنویسید"
+    commands = ["» یوزنیم اختصاصی", "» لیست یوزرنیم", "» لغو یوزرنیم"]
+    commands_text = "\n".join(commands)
+
+    text, entities = next((chunk_text, chunk_entities)
+                          for chunk_text, chunk_entities in messages
+                          if title in chunk_text)
+    assert f"{title}\n{commands_text}" in text
+
+    bolds = [_slice_u16(text, e.offset, e.length) for e in entities
+             if isinstance(e, MessageEntityBold)]
+    quotes = [_slice_u16(text, e.offset, e.length) for e in entities
+              if isinstance(e, MessageEntityBlockquote)]
+
+    assert title in bolds                                   # توضیح بولد
+    for command in commands:
+        assert command in bolds                             # هر دستور بولد
+    assert commands_text in quotes                          # هر سه در یک نقل‌قول
+    for command in commands:
+        assert command not in quotes
+
+    # فقط در بخش ۲ می‌آید، نه در بقیهٔ بخش‌ها
+    assert not any(title in chunk_text
+                   for chunk_text, _entities in build_section_messages(3))
+
+
 def test_spam_settings_block_in_admin_section_7():
     """«تغییر اسپم»: توضیح Bold و دستورِ زیرش Bold داخل نقل‌قول، فقط بخش ۷."""
     title = "🚫 برای تغییر اسپم خودکار ربات بنویسید"
