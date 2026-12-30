@@ -599,6 +599,45 @@ def main():
     check("عدد بعد از انقضا مصرف نمی‌شود (باید دوباره لیست بگیرد)",
           used_after_expiry is False and not expired_event.replies)
 
+    # ---- فقط مالک/ادمینِ ثبت‌شده حقِ استفاده دارند ----
+    newbie = FakeUser(7004, None, "newbie")
+    newbie_msg = FakeMessage(404, newbie, "سلام")
+    event = ev(stranger, "یوزنیم اختصاصی", newbie_msg)
+    used = run(cmds.handle(bot, event, CHAT, STRANGER, stranger,
+                           "یوزنیم اختصاصی", bot.logger))
+    check("کاربرِ عادی نمی‌تواند یوزرنیم اختصاصی بسازد",
+          used is True and engine.get_by_user(CHAT, 7004) is None
+          and bool(event.replies), event.replies)
+
+    event = ev(stranger, "لیست یوزرنیم")
+    used = run(cmds.handle(bot, event, CHAT, STRANGER, stranger,
+                           "لیست یوزرنیم", bot.logger))
+    check("کاربرِ عادی لیست نمی‌گیرد و انتخابی برایش ثبت نمی‌شود",
+          used is True and not cmds.is_awaiting(CHAT, STRANGER)
+          and "لیست یوزرنیم" not in event.last_text, event.last_text)
+
+    # ادمینِ ثبت‌شده لیست می‌گیرد؛ عددِ غریبه انتخابش را مصرف نمی‌کند.
+    event = ev(admin, "لیست یوزرنیم")
+    used = run(cmds.handle(bot, event, CHAT, ADMIN, admin,
+                           "لیست یوزرنیم", bot.logger))
+    check("ادمینِ ثبت‌شده لیست را می‌گیرد",
+          used is True and cmds.is_awaiting(CHAT, ADMIN)
+          and "لیست یوزرنیم" in event.last_text, event.last_text)
+    event = ev(stranger, "1")
+    used = run(cmds.handle(bot, event, CHAT, STRANGER, stranger, "1",
+                           bot.logger))
+    check("عددِ کاربرِ عادی انتخابِ ادمین را مصرف نمی‌کند",
+          used is False and not event.replies
+          and cmds.is_awaiting(CHAT, ADMIN))
+
+    before = len(engine.entries(CHAT))
+    event = ev(stranger, "لغو یوزرنیم")
+    used = run(cmds.handle(bot, event, CHAT, STRANGER, stranger,
+                           "لغو یوزرنیم", bot.logger))
+    check("کاربرِ عادی نمی‌تواند لغو کند و رکوردی حذف نمی‌شود",
+          used is True and len(engine.entries(CHAT)) == before
+          and not cmds.is_awaiting(CHAT, STRANGER))
+
     # ---- پایداری روی دیسک ----
     from modules.manage_features.storage import Storage
 

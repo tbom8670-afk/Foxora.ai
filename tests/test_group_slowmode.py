@@ -461,6 +461,50 @@ async def scenario():
     group = (raw.get("groups") or {}).get(str(CHAT)) or {}
     check("فاصله روی دیسک ذخیره شد", group.get("interval") == 30, raw)
     await engine.cancel_interval(bot, CHAT, actor_id=OWNER, logger=bot.logger)
+
+    # ---- فقط مالک/ادمینِ ثبت‌شده حقِ استفاده دارند ----
+    event = ev(stranger, "محدودیت پیام گروه")
+    used = await cmds.handle(bot, event, CHAT, STRANGER, stranger,
+                             "محدودیت پیام گروه", bot.logger)
+    check("کاربرِ عادی نه منو می‌گیرد نه انتخابی برایش ثبت می‌شود",
+          used is True and not event.replies
+          and not cmds.is_awaiting(CHAT, STRANGER)
+          and engine.interval_for(CHAT) is None)
+
+    event = ev(admin, "محدودیت پیام گروه")
+    used = await cmds.handle(bot, event, CHAT, ADMIN, admin,
+                             "محدودیت پیام گروه", bot.logger)
+    check("ادمینِ ثبت‌شده منو را می‌گیرد",
+          used is True and event.last_text == EXPECTED_MENU
+          and cmds.is_awaiting(CHAT, ADMIN))
+
+    event = ev(stranger, "1")
+    used = await cmds.handle(bot, event, CHAT, STRANGER, stranger, "1",
+                             bot.logger)
+    check("عددِ کاربرِ عادی انتخابِ ادمین را مصرف نمی‌کند",
+          used is False and not event.replies
+          and cmds.is_awaiting(CHAT, ADMIN)
+          and engine.interval_for(CHAT) is None)
+
+    event = ev(admin, "2")
+    used = await cmds.handle(bot, event, CHAT, ADMIN, admin, "2", bot.logger)
+    check("ادمینِ ثبت‌شده انتخاب می‌کند و محدودیت تنظیم می‌شود",
+          used is True and event.last_text == EXPECTED_SET_10
+          and engine.interval_for(CHAT) == 10)
+
+    event = ev(stranger, "لغو محدودیت گروه")
+    used = await cmds.handle(bot, event, CHAT, STRANGER, stranger,
+                             "لغو محدودیت گروه", bot.logger)
+    check("کاربرِ عادی نمی‌تواند محدودیت را لغو کند",
+          used is True and not event.replies
+          and engine.interval_for(CHAT) == 10)
+
+    event = ev(owner, "لغو محدودیت گروه")
+    used = await cmds.handle(bot, event, CHAT, OWNER, owner,
+                             "لغو محدودیت گروه", bot.logger)
+    check("مالکِ ثبت‌شده لغو می‌کند",
+          used is True and event.last_text == EXPECTED_CANCELLED
+          and engine.interval_for(CHAT) is None)
     await engine.wait_idle(timeout=3)
 
 
