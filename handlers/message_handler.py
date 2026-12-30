@@ -757,6 +757,7 @@ def _manage_features():
         from modules.manage_features import (admin_leave_commands,
                                              exclusive_commands,
                                              group_shutdown_commands,
+                                             group_slowmode_commands,
                                              message_limit_commands,
                                              report_commands,
                                              special_username_commands,
@@ -771,6 +772,7 @@ def _manage_features():
         "admin_leave": admin_leave_commands,
         "exclusive": exclusive_commands,
         "group_shutdown": group_shutdown_commands,
+        "group_slowmode": group_slowmode_commands,
         "message_limit": message_limit_commands,
         "special_username": special_username_commands,
         "timed": timed_commands,
@@ -796,6 +798,22 @@ def _message_limit_module():
             print(f"MESSAGE LIMIT IMPORT FAILED error={error!r}")
             _MESSAGE_LIMIT_MODULE = False
     return _MESSAGE_LIMIT_MODULE or None
+
+
+_GROUP_SLOWMODE_MODULE = None
+
+
+def _group_slowmode_module():
+    """ایمپورتِ تنبلِ موتورِ «محدودیت ارسال پیام گروه» برای مسیرِ گرم."""
+    global _GROUP_SLOWMODE_MODULE
+    if _GROUP_SLOWMODE_MODULE is None:
+        try:
+            from modules.manage_features import group_slowmode as _gs_engine
+            _GROUP_SLOWMODE_MODULE = _gs_engine
+        except Exception as error:                   # noqa: BLE001
+            print(f"GROUP SLOWMODE IMPORT FAILED error={error!r}")
+            _GROUP_SLOWMODE_MODULE = False
+    return _GROUP_SLOWMODE_MODULE or None
 
 
 def _is_muted_by_message_limit(chat_id, user_id) -> bool:
@@ -5547,6 +5565,30 @@ async def handle_new_message(bot, event):
             and user_id
             and user_id != getattr(bot, "bot_account_id", None)
         ):
+            # ⏱️ ===== محدودیت ارسال پیام گروه (اسلومود با سکوت) =====
+            # اولِ شمارشِ «محدودیت پیام» است: پیامِ زودهنگام حذف می‌شود و
+            # نباید شمرده شود؛ پیامِ مجاز چرخهٔ سکوتش را در پس‌زمینه می‌گیرد.
+            # بدونِ محدودیتِ فعال برای گروه در O(1) برمی‌گردد.
+            _gs_engine = _group_slowmode_module()
+            if _gs_engine is not None:
+                try:
+                    if await _gs_engine.observe_message(
+                        bot,
+                        event,
+                        chat_id,
+                        user_id,
+                        sender=sender,
+                        chat=event_chat,
+                        is_edit=is_edited_message,
+                        logger=bot.logger,
+                    ):
+                        return
+                except Exception as _gs_obs_err:
+                    bot.logger.log_error(
+                        "GROUP SLOWMODE OBSERVE FAILED "
+                        f"chat_id={chat_id} user_id={user_id} "
+                        f"error={_gs_obs_err!r}"
+                    )
             _ml_engine = _message_limit_module()
             if _ml_engine is not None:
                 try:
@@ -5687,6 +5729,17 @@ async def handle_new_message(bot, event):
                         if await _manage["special_username"].handle(
                             bot, event, chat_id, user_id, sender, message_text,
                             bot.logger,
+                        ):
+                            return
+                    # ⏱️ «محدودیت پیام گروه» قبل از «محدودیت پیام» بررسی می‌شود
+                    # تا پسوندِ «گروه» به‌اشتباه عددِ نامعتبرِ محدودیتِ تعداد
+                    # خوانده نشود؛ انتخابِ عددی فقط با منویِ معلقِ خودش.
+                    if not is_edited_message and _manage["group_slowmode"].claims(
+                        chat_id, user_id, message_text
+                    ):
+                        if await _manage["group_slowmode"].handle(
+                            bot, event, chat_id, user_id, sender, message_text,
+                            bot.logger, chat=event_chat,
                         ):
                             return
                     if not is_edited_message and _manage["group_shutdown"].is_command(

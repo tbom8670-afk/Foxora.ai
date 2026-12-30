@@ -1446,6 +1446,7 @@ class SoroushAntiSpamBot:
             from modules.manage_features import (admin_leave_commands,
                                                  exclusive_commands,
                                                  group_shutdown_commands,
+                                                 group_slowmode as _group_slowmode_engine,
                                                  message_limit as _message_limit_engine,
                                                  report_commands,
                                                  timed_commands,
@@ -1455,6 +1456,7 @@ class SoroushAntiSpamBot:
             _exclusive_pending = exclusive_commands.recover(self, self.logger)
             _violators_state = _violators_engine.recover(self, self.logger)
             _msg_limit_state = _message_limit_engine.recover(self, self.logger)
+            _slowmode_state = _group_slowmode_engine.recover(self, self.logger)
             _shutdown_state = group_shutdown_commands.recover(self, self.logger)
             # 🎒 «مرخصی ادمین»: مرخصی‌های فعال و زمانِ یادآوری/پایان از روی
             # timestampِ ذخیره‌شده دوباره بالا می‌آیند.
@@ -1484,6 +1486,7 @@ class SoroushAntiSpamBot:
                 f"violators={_violators_state.get('users', 0)} "
                 f"message_limits={_msg_limit_state.get('counting', 0) + _msg_limit_state.get('muted', 0)} "
                 f"group_shutdown={_shutdown_state.get('active', 0)} "
+                f"group_slowmode={_slowmode_state.get('groups', 0)} "
                 f"profile_guard_permanent={_pg_reapplied}"
             )
             # ⏰ «تأیید دو مرحله‌ای»: مسیرِ اجرای تأییدشدهٔ ۹ دستورِ خطرناک

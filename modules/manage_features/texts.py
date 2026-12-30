@@ -1206,3 +1206,59 @@ def special_username_left(*, code, name, user_id):
     if span:
         mentions.append(span)
     return text, entities, mentions
+
+
+# ---------------------------------------------------------------------------
+#  ۱۲) «محدودیت ارسال پیام گروه» (اسلومود با سکوت) — عیناً مطابق اسکرین‌شات
+# ---------------------------------------------------------------------------
+GROUP_SLOWMODE_MENU_TITLE = "محدودیت ارسال پیام کاربران"
+GROUP_SLOWMODE_MENU_BODY = (
+    "انتخاب کنید هر چند ثانیه یک بار کاربران میتوانند\n"
+    "دسترسی پیام داشته باشند"
+)
+GROUP_SLOWMODE_OPTION_SECONDS = (5, 10, 20, 30)
+GROUP_SLOWMODE_SET_TEXT = (
+    "تنظیم شد کاربران هر {seconds} ثانیه یک بار می\u200cتوانند پیام "
+    "ارسال کنند \u2705"
+)
+GROUP_SLOWMODE_CANCELLED_TEXT = "محدودیت ارسال پیام کاربران لغو شد \u2705"
+GROUP_SLOWMODE_WARNING_HEADER = "\u26a0\ufe0f کاربر : {user}"
+GROUP_SLOWMODE_WARNING_BODY = (
+    "این گروه محدودیت ارسال پیام داد\n"
+    "شما هر {seconds} ثانیه یک بار میتوانید پیام بدهید"
+)
+
+
+def group_slowmode_menu():
+    """قالبِ منوی انتخابِ فاصله: عنوان و هر گزینه داخل نقل‌قول، کلِ متن Bold."""
+    builder = _Builder()
+    builder.line(GROUP_SLOWMODE_MENU_TITLE, quote=True)
+    for body_line in GROUP_SLOWMODE_MENU_BODY.split("\n"):
+        builder.line(body_line)
+    for index, seconds in enumerate(GROUP_SLOWMODE_OPTION_SECONDS, 1):
+        builder.line(f"{index}- {int(seconds)} ثانیه یک بار", quote=True)
+    return builder.build()
+
+
+def group_slowmode_set(*, seconds):
+    """قالبِ «تنظیم شد»: یک خطِ Bold، بدونِ نقل‌قول."""
+    builder = _Builder()
+    builder.line(GROUP_SLOWMODE_SET_TEXT.format(seconds=int(seconds)))
+    return builder.build()
+
+
+def group_slowmode_cancelled():
+    """قالبِ لغوِ محدودیتِ گروه: یک خطِ Bold، بدونِ نقل‌قول."""
+    builder = _Builder()
+    builder.line(GROUP_SLOWMODE_CANCELLED_TEXT)
+    return builder.build()
+
+
+def group_slowmode_warning(*, user, seconds):
+    """هشدارِ یک‌باره به هر کاربر: خطِ «⚠️ کاربر» داخل نقل‌قول، بدنه Bold."""
+    builder = _Builder()
+    builder.line(GROUP_SLOWMODE_WARNING_HEADER.format(user=user), quote=True)
+    for body_line in GROUP_SLOWMODE_WARNING_BODY.format(
+            seconds=int(seconds)).split("\n"):
+        builder.line(body_line)
+    return builder.build()

@@ -10,6 +10,7 @@
                                 (``{chat_id: {user_id: {since, set_by,
                                 set_by_username}}}``)
 * ``special_usernames.json`` — یوزرنیم‌های اختصاصیِ ``FOX88####`` هر گروه
+* ``group_message_limits.json`` — محدودیتِ ارسالِ پیامِ گروه (فاصلهٔ ثانیه‌ای)
 
 قواعد مشترک (الزامات ماموریت):
 
@@ -215,6 +216,12 @@ VIOLATORS_STORAGE = Storage("violators.json", {})
 #: «یوزرنیم اختصاصی» — کدِ ``FOX88####`` برای کاربرانِ بدونِ یوزرنیمِ هر گروه:
 #: ``{"groups": {chat_id: {"by_user": {user_id: entry}, "by_code": {code: user_id}}}}``
 SPECIAL_USERNAME_STORAGE = Storage("special_usernames.json", {"groups": {}})
+#: «محدودیت ارسال پیام گروه» (اسلومود با سکوت) — فاصلهٔ مجازِ ارسالِ هر کاربر
+#: در هر گروه و چرخهٔ سکوتِ موقتِ او:
+#: ``{"groups": {chat_id: {"interval": seconds, "set_by": .., "set_at": ..,
+#: "warned": {user_id: true}, "users": {user_id: {"last_at": .., "cycle": ..,
+#: "unmute_at": .., "muted": bool}}}}}``
+GROUP_SLOWMODE_STORAGE = Storage("group_message_limits.json", {"groups": {}})
 
 
 def reset_all():
@@ -224,3 +231,4 @@ def reset_all():
     REPORT_STORAGE.reset()
     VIOLATORS_STORAGE.reset()
     SPECIAL_USERNAME_STORAGE.reset()
+    GROUP_SLOWMODE_STORAGE.reset()
