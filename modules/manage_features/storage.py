@@ -9,6 +9,7 @@
 * ``violators.json``         — متخلفانِ هر گروه
                                 (``{chat_id: {user_id: {since, set_by,
                                 set_by_username}}}``)
+* ``special_usernames.json`` — یوزرنیم‌های اختصاصیِ ``FOX88####`` هر گروه
 
 قواعد مشترک (الزامات ماموریت):
 
@@ -211,6 +212,9 @@ REPORT_STORAGE = Storage("user_reports.json", {"groups": {}, "limits": {}})
 #: «متخلف» — ساختارِ دقیقاً مطابق خواستهٔ کارفرما:
 #: ``{chat_id: {user_id: {since, set_by, set_by_username}}}``
 VIOLATORS_STORAGE = Storage("violators.json", {})
+#: «یوزرنیم اختصاصی» — کدِ ``FOX88####`` برای کاربرانِ بدونِ یوزرنیمِ هر گروه:
+#: ``{"groups": {chat_id: {"by_user": {user_id: entry}, "by_code": {code: user_id}}}}``
+SPECIAL_USERNAME_STORAGE = Storage("special_usernames.json", {"groups": {}})
 
 
 def reset_all():
@@ -219,3 +223,4 @@ def reset_all():
     TIMED_STORAGE.reset()
     REPORT_STORAGE.reset()
     VIOLATORS_STORAGE.reset()
+    SPECIAL_USERNAME_STORAGE.reset()

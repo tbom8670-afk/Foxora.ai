@@ -147,6 +147,10 @@ _ADMIN_EXACT = frozenset({
     "خاموشی گروه", "لغو خاموشی گروه", "لغو خاموشی",
     # 🎒 مرخصی ادمین
     "مرخصی", "لغو مرخصی",
+    # 🆔 یوزرنیم اختصاصی (هر دو املا) — مدیریتیِ مالک/ادمینِ ثبت‌شده
+    "یوزرنیم اختصاصی", "یوزنیم اختصاصی",
+    "لیست یوزرنیم", "لیست یوزنیم",
+    "لغو یوزرنیم", "لغو یوزنیم",
 })
 
 #: پیشوندهای خطِ دستور برای «اختصاصی @user».
@@ -321,6 +325,8 @@ def classify_priority(text, event=None):
         return PRIORITY_COMMAND, LANE_COMMAND
     if raw.startswith(_COMMAND_PREFIXES_MANAGE):
         return PRIORITY_ADMIN, LANE_ADMIN
+    if _is_active_special_username_input(event):
+        return PRIORITY_ADMIN, LANE_ADMIN
     if _is_active_group_shutdown_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN
     if _is_active_group_admin_input(event):
@@ -393,6 +399,22 @@ def _event_user_id(event):
         sender = getattr(event, "sender", None)
         user_id = getattr(sender, "id", None)
     return user_id
+
+
+def _is_active_special_username_input(event):
+    """پاسخِ عددیِ منوی «یوزرنیم اختصاصی» روی خطِ admin می‌ماند."""
+    if event is None or getattr(event, "is_private", False):
+        return False
+    chat_id = getattr(event, "chat_id", None)
+    user_id = _event_user_id(event)
+    if chat_id is None or user_id is None:
+        return False
+    try:
+        from modules.manage_features import special_username_commands
+
+        return special_username_commands.is_awaiting(chat_id, user_id)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _is_active_group_shutdown_input(event):

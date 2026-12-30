@@ -758,7 +758,9 @@ def _manage_features():
                                              exclusive_commands,
                                              group_shutdown_commands,
                                              message_limit_commands,
-                                             report_commands, timed_commands,
+                                             report_commands,
+                                             special_username_commands,
+                                             timed_commands,
                                              two_factor_commands,
                                              violator_commands)
     except Exception as error:                       # noqa: BLE001
@@ -770,6 +772,7 @@ def _manage_features():
         "exclusive": exclusive_commands,
         "group_shutdown": group_shutdown_commands,
         "message_limit": message_limit_commands,
+        "special_username": special_username_commands,
         "timed": timed_commands,
         "report": report_commands,
         "two_factor": two_factor_commands,
@@ -5676,6 +5679,16 @@ async def handle_new_message(bot, event):
             _manage = _manage_features()
             if _manage is not None:
                 try:
+                    # 🆔 «یوزرنیم اختصاصی» اولِ صفِ قابلیت‌هاست: پاسخِ عددیِ
+                    # انتخابش نباید به انتخابِ تایمردار/قابلیتِ دیگری برسد.
+                    if not is_edited_message and _manage["special_username"].claims(
+                        chat_id, user_id, message_text
+                    ):
+                        if await _manage["special_username"].handle(
+                            bot, event, chat_id, user_id, sender, message_text,
+                            bot.logger,
+                        ):
+                            return
                     if not is_edited_message and _manage["group_shutdown"].is_command(
                         message_text, chat_id, user_id
                     ):

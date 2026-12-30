@@ -1008,3 +1008,200 @@ def restrict_unknown_command():
 
 def restrict_blocked():
     return _Builder().line(RESTRICT_BLOCKED).build()
+
+
+# ---------------------------------------------------------------------------
+#  ۱۱) «یوزرنیم اختصاصی» — عیناً مطابق اسکرین‌شات‌های کارفرما
+# ---------------------------------------------------------------------------
+# قواعد: کلِ متن Bold است؛ هر بخشِ نقل‌قول دقیقاً همان بازهٔ
+# ``MessageEntityBlockquote`` را می‌گیرد؛ ارقام لاتین‌اند؛ بینِ گزینه‌های
+# لیست فاصلهٔ خالی نیست. روی «@FOX…» (و در منوی مدیریت روی «@نام») یک
+# ``InputMessageEntityMentionName`` ساخته می‌شود تا کلیک روی آن مستقیم به
+# پروفایلِ همان کاربر برود — مثل نامِ نمایشیِ کاربرِ بدونِ یوزرنیم.
+# این تابع‌ها ``(text, entities, mentions)`` برمی‌گردانند؛ ``mentions`` =
+# فهرستِ ``(offset_u16, length_u16, user_id)`` و تبدیل به entity واقعی در
+# لایهٔ دستور انجام می‌شود (چون InputUser لازم دارد).
+SPECIAL_USERNAME_CREATED_QUOTE = "یوزرنیم اختصاصی ساخته شد"
+SPECIAL_USERNAME_CREATED_LINE = "◨ @{code} • {name} ◨"
+SPECIAL_USERNAME_CREATED_COMMANDS = (
+    "« لیست یوزرنیم",
+    "« لغو یوزرنیم",
+)
+SPECIAL_USERNAME_CREATED_BODY = (
+    "برای انتخاب دستورات امنیتی و دیدن لیست یوزنیم\n"
+    "دستور لیست یوزنیم رو بنویسید"
+)
+#: هشدارِ «کاربر یوزرنیم دارد» — عیناً یک خطِ منطقی (در کلاینت دوسطری می‌شود).
+SPECIAL_USERNAME_HAS_USERNAME = (
+    "⚠️ : این کاربر یوزنیم دارد و اختصاصی براش ساخته نخواهد شد "
+    "فقط کاربرانی که یوزنیم ندارند"
+)
+SPECIAL_USERNAME_LIST_QUOTE = "لیست یوزرنیم های اختصاصی"
+SPECIAL_USERNAME_LIST_MANAGE_BODY = (
+    "برای انتخاب و اعمال دستورات مدیریتی روی کاربران\n"
+    "بدون یوزنیم یکی از گزینه هارو ارسال کنید"
+)
+SPECIAL_USERNAME_LIST_REVOKE_BODY = "برای لغو یکی از گزینه هارو انتخاب کنید"
+SPECIAL_USERNAME_MENU_HEADER = "کاربر اختصاصی : @{name} • {code}"
+SPECIAL_USERNAME_MENU_BODY = "یکی از دستورات مدیریتی رو انتخاب کنید"
+#: برچسب‌های منوی مدیریت — عیناً و به همان ترتیبِ اسکرین‌شات.
+SPECIAL_USERNAME_ACTIONS = (
+    "لغو ادمین",
+    "سکوت",
+    "اخراج",
+    "وی آی پی vip",
+    "متخلف",
+    "ثبت ادمین",
+    "پاک کامل",
+    "رفع سکوت",
+    "آزاد",
+    "مجاز کردن هوش روباه fox",
+    "لغو vip",
+    "اختصاصی",
+    "ادمین گروه",
+)
+SPECIAL_USERNAME_REVOKED_QUOTE = "یوزرنیم اختصاصی لغو شد"
+SPECIAL_USERNAME_LEFT_BODY = (
+    "کاربر از گروه خارج شد و یوزرنیم اختصاصیش لغو شد"
+)
+SPECIAL_USERNAME_ALREADY_QUOTE = "این کاربر از قبل یوزرنیم اختصاصی دارد"
+SPECIAL_USERNAME_EMPTY_BODY = "لیست یوزرنیم های اختصاصی خالی است"
+SPECIAL_USERNAME_NO_PERMISSION = (
+    "فقط مالک یا ادمین ثبت شده میتواند این دستور را بزند"
+)
+SPECIAL_USERNAME_NO_TARGET = "روی پیام کاربر ریپلای کنید"
+SPECIAL_USERNAME_BAD_CHOICE = "عدد معتبری نیست؛ یکی از گزینه هارو ارسال کنید"
+SPECIAL_USERNAME_NOT_FOUND = "کاربر پیدا نشد؛ روی پیام خودش ریپلای کنید"
+SPECIAL_USERNAME_ACTION_FAILED = "انجام دستور ناموفق بود"
+SPECIAL_USERNAME_NO_RECENT_MESSAGE = (
+    "پیام اخیر کاربر پیدا نشد؛ دستور انجام نشد"
+)
+
+
+def _special_mention(text, needle, user_id, *, start=0):
+    """بازهٔ UTF-16ِ اولین ``needle`` از ``start`` به بعد، یا ``None``."""
+    if not needle or user_id is None:
+        return None
+    index = text.find(needle, start)
+    if index < 0:
+        return None
+    return (u16(text[:index]), u16(needle), user_id)
+
+
+def special_plain(text):
+    """یک خطِ Boldِ ساده (بدون نقل‌قول/منشن) — پیام‌های کمکیِ قابلیت."""
+    return _Builder().line(text).build() + ([],)
+
+
+def special_username_created(*, code, name, user_id):
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_CREATED_QUOTE, quote=True)
+    builder.line()
+    builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
+    builder.line()
+    for line in SPECIAL_USERNAME_CREATED_COMMANDS:
+        builder.line(line)
+    for line in SPECIAL_USERNAME_CREATED_BODY.split("\n"):
+        builder.line(line)
+    text, entities = builder.build()
+    mentions = []
+    span = _special_mention(text, "@" + str(code), user_id)
+    if span:
+        mentions.append(span)
+    return text, entities, mentions
+
+
+def special_username_already(*, code, name, user_id):
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_ALREADY_QUOTE, quote=True)
+    builder.line()
+    builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
+    text, entities = builder.build()
+    mentions = []
+    span = _special_mention(text, "@" + str(code), user_id)
+    if span:
+        mentions.append(span)
+    return text, entities, mentions
+
+
+def special_username_has_username():
+    return special_plain(SPECIAL_USERNAME_HAS_USERNAME)
+
+
+def special_username_list(entries, *, mode="manage"):
+    """``entries``: فهرستِ ``(code, name, user_id)`` به ترتیبِ نمایش."""
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_LIST_QUOTE, quote=True)
+    builder.line()
+    for index, (code, name, _uid) in enumerate(entries, 1):
+        builder.line(f"{index}- @{code} • {name}")
+    builder.line()
+    builder.line()
+    body = (SPECIAL_USERNAME_LIST_REVOKE_BODY if mode == "revoke"
+            else SPECIAL_USERNAME_LIST_MANAGE_BODY)
+    for line in body.split("\n"):
+        builder.line(line)
+    text, entities = builder.build()
+    mentions = []
+    search_from = 0
+    for code, _name, uid in entries:
+        span = _special_mention(text, "@" + str(code), uid,
+                                start=search_from)
+        if span:
+            mentions.append(span)
+            search_from = span[0] + span[1]
+    return text, entities, mentions
+
+
+def special_username_empty():
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_LIST_QUOTE, quote=True)
+    builder.line()
+    builder.line(SPECIAL_USERNAME_EMPTY_BODY)
+    return builder.build() + ([],)
+
+
+def special_username_menu(*, code, name, user_id):
+    builder = _Builder()
+    header = SPECIAL_USERNAME_MENU_HEADER.format(code=code, name=name)
+    builder.line(header, quote=True)
+    builder.line(SPECIAL_USERNAME_MENU_BODY, quote=True)
+    # نقل‌قولِ دوسطری باید **یک** entity باشد (عینِ تصویر).
+    builder.quotes = [(0, u16(header) + 1 + u16(SPECIAL_USERNAME_MENU_BODY))]
+    builder.line()
+    for index, label in enumerate(SPECIAL_USERNAME_ACTIONS, 1):
+        builder.line(f"{index}- {label}")
+    text, entities = builder.build()
+    mentions = []
+    span = _special_mention(text, "@" + str(name), user_id)
+    if span:
+        mentions.append(span)
+    return text, entities, mentions
+
+
+def special_username_revoked(*, code, name, user_id):
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_REVOKED_QUOTE, quote=True)
+    builder.line()
+    builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
+    text, entities = builder.build()
+    mentions = []
+    span = _special_mention(text, "@" + str(code), user_id)
+    if span:
+        mentions.append(span)
+    return text, entities, mentions
+
+
+def special_username_left(*, code, name, user_id):
+    builder = _Builder()
+    builder.line(SPECIAL_USERNAME_REVOKED_QUOTE, quote=True)
+    builder.line()
+    builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
+    builder.line()
+    builder.line(SPECIAL_USERNAME_LEFT_BODY)
+    text, entities = builder.build()
+    mentions = []
+    span = _special_mention(text, "@" + str(code), user_id)
+    if span:
+        mentions.append(span)
+    return text, entities, mentions

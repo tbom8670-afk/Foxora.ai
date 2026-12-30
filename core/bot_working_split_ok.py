@@ -1808,6 +1808,17 @@ class SoroushAntiSpamBot:
                 f"GROWTH RECORDER SETUP FAILED error={growth_setup_error!r}"
             )
 
+        # 🆔 «یوزرنیم اختصاصی»: شنوندهٔ خروجِ کاربر از گروه؛ اگر کاربر کدِ
+        # اختصاصی داشت، رکوردش خودکار لغو و در گروه اعلام می‌شود.
+        try:
+            from modules.manage_features import special_username_commands
+            special_username_commands.register_sync(self)
+        except Exception as special_username_setup_error:
+            self.logger.log_error(
+                "SPECIAL USERNAME SETUP FAILED "
+                f"error={special_username_setup_error!r}"
+            )
+
         # 🎯 «ربات ریکت زن» — اخراج خودکار و سراسریِ کاربرانِ فیلترشده
         # (نام/بیو/کپشن استوری) به‌محض ریکت روی پیام. فقط یک شنوندهٔ رویدادِ
         # خام نصب می‌شود؛ هیچ دستور و هیچ تغییرِ دیگری در هسته ندارد.
