@@ -129,6 +129,7 @@ class FakeClient:
         self.sent = []
         self.bot_id = BOT_ID
         self._self_id = BOT_ID
+        self.fail_resolve = False   # شبیه‌سازی «کشِ خالیِ کلاینت» موقعِ لیست
 
     async def get_me(self):
         return FakeUser(BOT_ID, "foxora_bot", "Fox", "Bot")
@@ -146,6 +147,8 @@ class FakeClient:
         return _AsyncIter(items)
 
     async def get_entity(self, target):
+        if self.fail_resolve:
+            raise RuntimeError("entity not in cache")
         if isinstance(target, int):
             return self.users.get(target)
         for user in self.users.values():
@@ -154,6 +157,8 @@ class FakeClient:
         return None
 
     async def get_input_entity(self, target):
+        if self.fail_resolve:
+            raise RuntimeError("entity not in cache")
         if isinstance(target, int):
             user = self.users.get(target)
             if user is not None:
@@ -274,6 +279,9 @@ def main():
     check("کد FOX88#### ساخته شد",
           bool(entry) and len(code) == 9 and code.startswith("FOX88")
           and code[5:].isdigit(), entry)
+    check("access_hash کاربر موقعِ ساخت ذخیره شد (برای منشنِ لیست)",
+          entry is not None
+          and entry.get("access_hash") == amir.access_hash, entry)
     check("قالبِ ساخته‌شدن عینِ اسکرین‌شات است",
           event.last_text == expected_created, event.last_text)
     bolds, quotes = bold_of(event.last_text, event.last_entities), \
@@ -356,6 +364,31 @@ def main():
     check("لیست منشنِ هر کد را دارد",
           len(mentions_of(event.last_entities)) == 2,
           mentions_of(event.last_entities))
+
+    # ---- منشنِ لیست وقتی resolve با آیدی در دسترس نیست ----
+    # (گیر اصلی: کلیک روی @FOX… در لیست «هیچ حسابی وجود ندارد» می‌داد
+    # چون منشن ساخته نمی‌شد و متنِ خام به‌عنوان یوزرنیم لینک می‌شد.)
+    def _drop_melika_hash(data):
+        group = data["groups"][storage.group_key(CHAT)]
+        group["by_user"][str(MELIKA)]["access_hash"] = None
+
+    storage.SPECIAL_USERNAME_STORAGE.update(_drop_melika_hash)
+    cmds._INPUT_USERS.clear()
+    client.fail_resolve = True
+    try:
+        event = ev(owner, "لیست یوزرنیم")
+        run(cmds.handle(bot, event, CHAT, OWNER, owner, "لیست یوزرنیم",
+                        bot.logger))
+        list_mentions = mentions_of(event.last_entities)
+        mentioned_ids = [getattr(m.user_id, "user_id", None)
+                         for m in list_mentions]
+    finally:
+        client.fail_resolve = False
+    check("لیست حتی بدونِ resolve منشنِ پروفایل دارد (hash ذخیره‌شده + اسکن)",
+          sorted(x for x in mentioned_ids if x) == [AMIR, MELIKA],
+          mentioned_ids)
+    check("متنِ خامِ @FOX بدونِ منشن رها نشده است",
+          len(list_mentions) == 2, list_mentions)
     check("انتخابِ لیست معلق است", cmds.is_awaiting(CHAT, OWNER))
 
     # ---- انتخابِ کاربر ⇒ منوی ۱۳ دستور ----

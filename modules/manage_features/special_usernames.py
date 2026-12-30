@@ -85,11 +85,12 @@ def get_by_code(chat_id, code):
     return dict(row) if row else None
 
 
-def create(chat_id, user_id, *, name="", created_by=None):
+def create(chat_id, user_id, *, name="", created_by=None, access_hash=None):
     """ثبتِ کدِ تازه؛ خروجی ``(entry, created)``.
 
     اگر کاربر از قبل کد داشته باشد ``created=False`` و همان رکورد برمی‌گردد
-    (با نامِ تازه به‌روز می‌شود).
+    (با نامِ تازه به‌روز می‌شود). ``access_hash`` اگر داده شود ذخیره می‌شود
+    تا منشنِ کلیکیِ لیست بعد از ری‌استارت هم بدونِ resolve ساخته شود.
     """
     user_key = storage.user_key(user_id)
 
@@ -99,10 +100,13 @@ def create(chat_id, user_id, *, name="", created_by=None):
         if existing:
             if name:
                 existing["name"] = str(name)
+            if access_hash is not None:
+                existing["access_hash"] = access_hash
             return dict(existing), False
         code = generate_code(group["by_code"].keys())
         entry = {
             "code": code,
+            "access_hash": access_hash,
             "name": str(name or ""),
             "user_id": int(user_id) if str(user_id).lstrip("-").isdigit()
                        else user_id,

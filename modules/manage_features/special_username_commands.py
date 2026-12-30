@@ -168,8 +168,52 @@ def _display_name_of(user) -> str:
                     for p in parts if p and str(p).strip()).strip()
 
 
-async def _input_user(bot, user_id, entity=None):
-    """InputUserِ کاربر برای ``InputMessageEntityMentionName`` یا ``None``."""
+def _make_input_user(uid, access_hash, bot_flag=False):
+    """ساختِ ``InputUser`` از آیدی+hash خام، یا ``None``."""
+    if access_hash is None:
+        return None
+    try:
+        from splusthon.tl.types import InputUser
+    except Exception:                                # noqa: BLE001
+        return None
+    # امضای InputUser بینِ بیلدهای SPlusthon فرق می‌کند (`bot` گاهی نیست).
+    for kwargs in ({"user_id": uid, "access_hash": access_hash},
+                   {"user_id": uid, "access_hash": access_hash,
+                    "bot": bool(bot_flag)}):
+        try:
+            return InputUser(**kwargs)
+        except TypeError:
+            continue
+        except Exception:                            # noqa: BLE001
+            return None
+    return None
+
+
+def _input_from(resolved, uid, utils):
+    """``InputUser`` از هر شیءِ resolve‌شدهٔ کاربر، یا ``None``."""
+    if resolved is None or peers.user_identifier(resolved) != uid:
+        return None
+    try:
+        candidate = utils.get_input_user(resolved)
+        if candidate is not None and peers.user_identifier(candidate) == uid:
+            return candidate
+    except Exception:                                # noqa: BLE001
+        pass
+    return _make_input_user(uid, getattr(resolved, "access_hash", None),
+                            bool(getattr(resolved, "bot", False)))
+
+
+async def _input_user(bot, user_id, entity=None, *, chat_id=None,
+                      access_hash=None):
+    """InputUserِ کاربر برای ``InputMessageEntityMentionName`` یا ``None``.
+
+    ترتیبِ تلاش — تا منشنِ لیست مثلِ منشنِ «ساخته شد» همیشه کلیک‌پذیر
+    باشد و متنِ خامِ ``@FOX…`` به‌عنوان یوزرنیمِ واقعی لینک نشود:
+
+    1. کشِ حافظه، 2. ``access_hash`` ذخیره‌شده موقعِ ساخت، 3. entityِ داده‌شده،
+    4. ``get_input_entity``، 5. ``get_entity``،
+    6. پیامِ اخیرِ کاربر در همین گروه ← فرستندهٔ زندهٔ او.
+    """
     try:
         uid = int(user_id)
     except (TypeError, ValueError):
@@ -177,50 +221,53 @@ async def _input_user(bot, user_id, entity=None):
     cached = _INPUT_USERS.get(uid)
     if cached is not None:
         return cached
+    if access_hash is not None:
+        made = _make_input_user(uid, access_hash)
+        if made is not None:
+            _INPUT_USERS[uid] = made
+            return made
     try:
         from splusthon import utils
     except Exception:                                # noqa: BLE001
         return None
-    resolved = entity
-    if resolved is None:
-        try:
-            resolved = await asyncio.wait_for(
-                bot.client.get_input_entity(uid), timeout=10.0)
-        except Exception:                            # noqa: BLE001
-            return None
-    candidates = []
-    try:
-        candidates.append(utils.get_input_user(resolved))
-    except Exception:                                # noqa: BLE001
-        pass
-    access_hash = getattr(resolved, "access_hash", None)
-    resolved_id = peers.user_identifier(resolved)
-    if access_hash is not None and resolved_id == uid:
-        try:
-            from splusthon.tl.types import InputUser
-
-            # امضای InputUser بینِ بیلدهای SPlusthon فرق می‌کند (`bot`
-            # گاهی نیست)؛ هر شکلِ سازگار را امتحان کن.
-            for kwargs in ({"user_id": uid, "access_hash": access_hash},
-                           {"user_id": uid, "access_hash": access_hash,
-                            "bot": bool(getattr(resolved, "bot", False))}):
-                try:
-                    candidates.append(InputUser(**kwargs))
-                    break
-                except TypeError:
-                    continue
-        except Exception:                            # noqa: BLE001
-            pass
-    for candidate in candidates:
-        if candidate is None:
+    attempts = [entity] if entity is not None else []
+    client = getattr(bot, "client", None)
+    for getter_name in ("get_input_entity", "get_entity"):
+        getter = getattr(client, getter_name, None)
+        if not callable(getter):
             continue
-        if peers.user_identifier(candidate) == uid:
+        try:
+            resolved = await asyncio.wait_for(getter(uid), timeout=10.0)
+        except Exception:                            # noqa: BLE001
+            resolved = None
+        if resolved is not None:
+            attempts.append(resolved)
+    for resolved in attempts:
+        candidate = _input_from(resolved, uid, utils)
+        if candidate is not None:
             _INPUT_USERS[uid] = candidate
             return candidate
+    if chat_id is not None and client is not None:
+        try:
+            mid = await _find_target_message_id(bot, chat_id, uid,
+                                                limit=300, timeout=10.0)
+            if mid:
+                message = await client.get_messages(
+                    peers.group_peer(bot, chat_id), ids=mid)
+                if isinstance(message, (list, tuple)):
+                    message = message[0] if message else None
+                sender = await message.get_sender() if message else None
+                candidate = _input_from(sender, uid, utils)
+                if candidate is not None:
+                    _INPUT_USERS[uid] = candidate
+                    return candidate
+        except Exception:                            # noqa: BLE001
+            pass
     return None
 
 
-async def _finalize(bot, payload, *, entity=None):
+async def _finalize(bot, payload, *, entity=None, chat_id=None,
+                    access_hashes=None):
     """``(text, entities, mentions)`` ⇒ ``(text, entities)`` آمادهٔ ارسال."""
     if len(payload) == 3:
         text, entities, mentions = payload
@@ -229,7 +276,13 @@ async def _finalize(bot, payload, *, entity=None):
         mentions = []
     entities = list(entities or [])
     for offset, length, uid in mentions or []:
-        input_user = await _input_user(bot, uid, entity)
+        stored_hash = None
+        if access_hashes:
+            stored_hash = access_hashes.get(uid)
+            if stored_hash is None:
+                stored_hash = access_hashes.get(str(uid))
+        input_user = await _input_user(bot, uid, entity, chat_id=chat_id,
+                                       access_hash=stored_hash)
         if input_user is None:
             continue
         try:
@@ -242,9 +295,12 @@ async def _finalize(bot, payload, *, entity=None):
     return text, entities
 
 
-async def _reply(bot, event, payload, logger=None, *, entity=None):
+async def _reply(bot, event, payload, logger=None, *, entity=None,
+                 chat_id=None, access_hashes=None):
     try:
-        text, entities = await _finalize(bot, payload, entity=entity)
+        text, entities = await _finalize(
+            bot, payload, entity=entity, chat_id=chat_id,
+            access_hashes=access_hashes)
         return await event.reply(text, formatting_entities=entities)
     except Exception as error:                       # noqa: BLE001
         if logger is not None:
@@ -318,8 +374,14 @@ async def _handle_create(bot, event, chat_id, user_id, sender, text, logger):
     name = _display_name_of(entity) or str(target_name or "").strip()
     if not name or name == "----":
         name = "کاربر"
+    # access_hash همین‌جا ذخیره می‌شود تا منشنِ لیست (بعداً و بعد از
+    # ری‌استارت) هم مثلِ منشنِ همین پیامِ «ساخته شد» به پروفایل برود.
+    resolved_user = await _input_user(bot, target_id, entity)
+    stored_hash = (getattr(resolved_user, "access_hash", None)
+                   or getattr(entity, "access_hash", None))
     entry, created = special_usernames.create(
-        chat_id, target_id, name=name, created_by=user_id)
+        chat_id, target_id, name=name, created_by=user_id,
+        access_hash=stored_hash)
     if created:
         payload = texts.special_username_created(
             code=entry["code"], name=entry.get("name") or name,
@@ -340,6 +402,15 @@ def _entry_payloads(rows):
              row.get("user_id")) for row in rows]
 
 
+def _hashes_of(rows):
+    """``{user_id: access_hash ذخیره‌شده}`` — برای منشنِ بدونِ resolve."""
+    hashes = {}
+    for row in rows or []:
+        if row.get("access_hash") is not None and row.get("user_id") is not None:
+            hashes[row.get("user_id")] = row.get("access_hash")
+    return hashes
+
+
 async def _handle_list(bot, event, chat_id, user_id, logger, *, mode):
     rows = special_usernames.entries(chat_id)
     if not rows:
@@ -348,7 +419,8 @@ async def _handle_list(bot, event, chat_id, user_id, logger, *, mode):
     _set_pending(chat_id, user_id, mode=mode)
     await _reply(bot, event,
                  texts.special_username_list(_entry_payloads(rows), mode=mode),
-                 logger)
+                 logger, chat_id=chat_id,
+                 access_hashes=_hashes_of(rows))
     return True
 
 
@@ -385,14 +457,16 @@ async def _handle_selection(bot, event, chat_id, user_id, sender, text, logger):
             row = removed or entry
             await _reply(bot, event, texts.special_username_revoked(
                 code=row.get("code", ""), name=row.get("name") or "کاربر",
-                user_id=row.get("user_id")), logger)
+                user_id=row.get("user_id")), logger, chat_id=chat_id,
+                access_hashes=_hashes_of([row]))
             return True
         _set_pending(chat_id, user_id, mode="action",
                      target_id=entry.get("user_id"), code=entry.get("code"),
                      name=entry.get("name") or "کاربر", ttl=ACTION_TTL)
         await _reply(bot, event, texts.special_username_menu(
             code=entry.get("code", ""), name=entry.get("name") or "کاربر",
-            user_id=entry.get("user_id")), logger)
+            user_id=entry.get("user_id")), logger, chat_id=chat_id,
+            access_hashes=_hashes_of([entry]))
         return True
 
     if mode == "action":
@@ -514,7 +588,8 @@ def _is_target_message(message, target_id) -> bool:
     return sender_id is not None and str(sender_id) == str(target_id)
 
 
-async def _find_target_message_id(bot, chat_id, target_id):
+async def _find_target_message_id(bot, chat_id, target_id, *,
+                                  limit=SCAN_LIMIT, timeout=SCAN_TIMEOUT):
     """یک پیامِ واقعیِ اخیر از کاربرِ هدف (برای ریپلایِ دستورهای فعلی)."""
     if target_id is None:
         return None
@@ -526,18 +601,18 @@ async def _find_target_message_id(bot, chat_id, target_id):
     async def scan():
         iterator = getattr(client, "iter_messages", None)
         if callable(iterator):
-            async for message in iterator(peer, limit=SCAN_LIMIT):
+            async for message in iterator(peer, limit=limit):
                 if _is_target_message(message, target_id):
                     return getattr(message, "id", None)
             return None
-        messages = await client.get_messages(peer, limit=SCAN_LIMIT)
+        messages = await client.get_messages(peer, limit=limit)
         for message in messages or []:
             if _is_target_message(message, target_id):
                 return getattr(message, "id", None)
         return None
 
     try:
-        return await asyncio.wait_for(scan(), timeout=SCAN_TIMEOUT)
+        return await asyncio.wait_for(scan(), timeout=timeout)
     except Exception as error:                       # noqa: BLE001
         logger = getattr(bot, "logger", None)
         if logger is not None:
@@ -899,7 +974,9 @@ async def note_left(bot, chat_id, user_ids, logger=None):
             code=entry.get("code", ""), name=entry.get("name") or "کاربر",
             user_id=uid)
         try:
-            text, entities = await _finalize(bot, payload)
+            text, entities = await _finalize(
+                bot, payload, chat_id=chat_id,
+                access_hashes=_hashes_of([entry]))
             await bot.client.send_message(
                 peers.group_peer(bot, chat_id), text,
                 formatting_entities=entities)

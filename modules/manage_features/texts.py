@@ -1143,13 +1143,14 @@ def special_username_list(entries, *, mode="manage"):
         builder.line(line)
     text, entities = builder.build()
     mentions = []
-    search_from = 0
+    search_from = 0  # ایندکسِ کاراکتری برای find؛ آفستِ entity جدا با u16 حساب می‌شود
     for code, _name, uid in entries:
-        span = _special_mention(text, "@" + str(code), uid,
-                                start=search_from)
-        if span:
-            mentions.append(span)
-            search_from = span[0] + span[1]
+        needle = "@" + str(code)
+        index = text.find(needle, search_from)
+        if index < 0:
+            continue
+        mentions.append((u16(text[:index]), u16(needle), uid))
+        search_from = index + len(needle)
     return text, entities, mentions
 
 
