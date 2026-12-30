@@ -1178,6 +1178,13 @@ async def _send_limit_reached_notice(
         username=label,
         limit=record["allowed_count"],
     )
+    # کاربرِ بدونِ یوزرنیم: نامِ نمایشی منشنِ کلیکی می‌شود (کلیک ⇒ پروفایل).
+    if not str(label).startswith("@"):
+        _ent = await peers.mention_name_entity(
+            bot, text, label, record.get("user_id"), sender,
+            start=max(0, text.find("کاربر")))
+        if _ent is not None:
+            entities = list(entities) + [_ent]
     try:
         if event is not None and hasattr(event, "reply"):
             await call(

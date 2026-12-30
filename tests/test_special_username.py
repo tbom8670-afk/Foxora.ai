@@ -295,9 +295,14 @@ def main():
           quotes)
     mentions = mentions_of(event.last_entities)
     check("روی @کد منشنِ کلیکیِ پروفایل است",
-          len(mentions) == 1
+          len(mentions) == 2
           and slice16(event.last_text, mentions[0]) == "@" + code
           and getattr(mentions[0].user_id, "user_id", None) == AMIR,
+          mentions)
+    check("روی نامِ نمایشی هم منشنِ کلیکیِ پروفایل است",
+          len(mentions) == 2
+          and slice16(event.last_text, mentions[1]) == "amir"
+          and getattr(mentions[1].user_id, "user_id", None) == AMIR,
           mentions)
 
     # ---- ساختِ دوباره: همان کد، پیامِ «از قبل» ----
@@ -361,8 +366,8 @@ def main():
     ])
     check("قالبِ لیست عینِ اسکرین‌شات است (بدونِ فاصله بین گزینه‌ها)",
           event.last_text == expected_list, event.last_text)
-    check("لیست منشنِ هر کد را دارد",
-          len(mentions_of(event.last_entities)) == 2,
+    check("لیست منشنِ هر کد و نام را دارد",
+          len(mentions_of(event.last_entities)) == 4,
           mentions_of(event.last_entities))
 
     # ---- منشنِ لیست وقتی resolve با آیدی در دسترس نیست ----
@@ -385,10 +390,10 @@ def main():
     finally:
         client.fail_resolve = False
     check("لیست حتی بدونِ resolve منشنِ پروفایل دارد (hash ذخیره‌شده + اسکن)",
-          sorted(x for x in mentioned_ids if x) == [AMIR, MELIKA],
+          sorted(x for x in mentioned_ids if x) == [AMIR, AMIR, MELIKA, MELIKA],
           mentioned_ids)
-    check("متنِ خامِ @FOX بدونِ منشن رها نشده است",
-          len(list_mentions) == 2, list_mentions)
+    check("متنِ خامِ @FOX و نامِ نمایشی بدونِ منشن رها نشده‌اند",
+          len(list_mentions) == 4, list_mentions)
     check("انتخابِ لیست معلق است", cmds.is_awaiting(CHAT, OWNER))
 
     # ---- انتخابِ کاربر ⇒ منوی ۱۳ دستور ----

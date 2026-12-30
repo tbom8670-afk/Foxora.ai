@@ -380,6 +380,17 @@ async def scenario():
         bot, event, CHAT, MELIKA, sender=melika, logger=bot.logger)
     ok = await poll_until(lambda: len(actions.mutes) == 1)
     check("کاربرِ بدونِ یوزرنیم هم چرخه گرفت", consumed is False and ok)
+    ok = await poll_until(
+        lambda: any("کاربر : melika" in t for _p, t, _e in client.sent))
+    _mt, _me = next(((_t, _e) for _p, _t, _e in client.sent
+                     if "کاربر : melika" in _t), ("", []))
+    _mentions = [e for e in _me
+                 if type(e).__name__ == "InputMessageEntityMentionName"]
+    check("نامِ نمایشیِ کاربرِ بدونِ یوزرنیم منشنِ کلیکیِ پروفایل است",
+          ok and len(_mentions) == 1
+          and slice16(_mt, _mentions[0]) == "melika"
+          and getattr(_mentions[0].user_id, "user_id", None) == MELIKA,
+          _mentions)
     cycle = engine.get_state(CHAT)["users"][str(MELIKA)]["cycle"]
     manual_mute_storage.add_manual_mute(CHAT, MELIKA, None, "melika")
     actions.unmutes.clear()

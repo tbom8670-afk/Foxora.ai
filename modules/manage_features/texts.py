@@ -1088,6 +1088,22 @@ def _special_mention(text, needle, user_id, *, start=0):
     return (u16(text[:index]), u16(needle), user_id)
 
 
+def _code_and_name_mentions(text, code, name, user_id):
+    """منشن روی «@کد» و روی نامِ نمایشیِ بعدِ آن؛ هر دو کلیک ⇒ پروفایل."""
+    mentions = []
+    code_needle = "@" + str(code)
+    code_index = text.find(code_needle)
+    name_start = 0
+    if code_index >= 0:
+        mentions.append((u16(text[:code_index]), u16(code_needle), user_id))
+        name_start = code_index + len(code_needle)
+    if name:
+        span = _special_mention(text, str(name), user_id, start=name_start)
+        if span:
+            mentions.append(span)
+    return mentions
+
+
 def special_plain(text):
     """یک خطِ Boldِ ساده (بدون نقل‌قول/منشن) — پیام‌های کمکیِ قابلیت."""
     return _Builder().line(text).build() + ([],)
@@ -1104,10 +1120,7 @@ def special_username_created(*, code, name, user_id):
     for line in SPECIAL_USERNAME_CREATED_BODY.split("\n"):
         builder.line(line)
     text, entities = builder.build()
-    mentions = []
-    span = _special_mention(text, "@" + str(code), user_id)
-    if span:
-        mentions.append(span)
+    mentions = _code_and_name_mentions(text, code, name, user_id)
     return text, entities, mentions
 
 
@@ -1117,10 +1130,7 @@ def special_username_already(*, code, name, user_id):
     builder.line()
     builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
     text, entities = builder.build()
-    mentions = []
-    span = _special_mention(text, "@" + str(code), user_id)
-    if span:
-        mentions.append(span)
+    mentions = _code_and_name_mentions(text, code, name, user_id)
     return text, entities, mentions
 
 
@@ -1144,13 +1154,20 @@ def special_username_list(entries, *, mode="manage"):
     text, entities = builder.build()
     mentions = []
     search_from = 0  # ایندکسِ کاراکتری برای find؛ آفستِ entity جدا با u16 حساب می‌شود
-    for code, _name, uid in entries:
+    for code, name, uid in entries:
         needle = "@" + str(code)
         index = text.find(needle, search_from)
         if index < 0:
             continue
         mentions.append((u16(text[:index]), u16(needle), uid))
         search_from = index + len(needle)
+        # نامِ نمایشیِ بعدِ کد هم منشنِ کلیکی می‌گیرد (کلیک ⇒ پروفایل).
+        if name:
+            name_index = text.find(str(name), search_from)
+            if name_index >= 0:
+                mentions.append(
+                    (u16(text[:name_index]), u16(str(name)), uid))
+                search_from = name_index + len(str(name))
     return text, entities, mentions
 
 
@@ -1186,10 +1203,7 @@ def special_username_revoked(*, code, name, user_id):
     builder.line()
     builder.line(SPECIAL_USERNAME_CREATED_LINE.format(code=code, name=name))
     text, entities = builder.build()
-    mentions = []
-    span = _special_mention(text, "@" + str(code), user_id)
-    if span:
-        mentions.append(span)
+    mentions = _code_and_name_mentions(text, code, name, user_id)
     return text, entities, mentions
 
 
@@ -1201,10 +1215,7 @@ def special_username_left(*, code, name, user_id):
     builder.line()
     builder.line(SPECIAL_USERNAME_LEFT_BODY)
     text, entities = builder.build()
-    mentions = []
-    span = _special_mention(text, "@" + str(code), user_id)
-    if span:
-        mentions.append(span)
+    mentions = _code_and_name_mentions(text, code, name, user_id)
     return text, entities, mentions
 
 

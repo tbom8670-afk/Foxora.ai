@@ -15,8 +15,8 @@ entity``/خطای شبکه، یا عملیاتِ بی‌اثر (حذف/ویرا�
 (``exclusive._LOCKED_CACHE`` و ``exclusive_commands._LOCK_CACHE``) وجود نداشته
 باشد؛ همهٔ مصرف‌کننده‌ها از همین توابع استفاده می‌کنند.
 
-هیچ RPC‌ای این‌جا زده نمی‌شود (به‌جز ``resolve_user`` که صریحاً صدا زده
-می‌شود و فقط در مسیر دستور است).
+RPC فقط در ``resolve_user`` و ``input_user_for_mention`` (برای منشنِ کلیکیِ
+نامِ نمایشی) و آن هم صریحاً و فقط در مسیر دستور/ارسال زده می‌شود.
 """
 from __future__ import annotations
 
@@ -221,3 +221,115 @@ async def resolve_user(bot, value, *, chat_id=None):
         return None, None
     resolved = await bot.client.get_entity(text)
     return resolved, user_identifier(resolved)
+
+
+# ---------------------------------------------------------------------------
+#  منشنِ کلیکی روی نامِ نمایشی (کاربرِ بدونِ یوزرنیم ⇒ پروفایل)
+# ---------------------------------------------------------------------------
+_MENTION_INPUT_CACHE: dict = {}
+
+
+def _u16len(value) -> int:
+    return len(str(value).encode("utf-16-le")) // 2
+
+
+def _make_mention_input_user(uid, access_hash):
+    """ساختِ ``InputUser`` از آیدی+hash خام، یا ``None``."""
+    if access_hash is None:
+        return None
+    try:
+        from splusthon.tl.types import InputUser
+    except Exception:                                # noqa: BLE001
+        return None
+    for kwargs in ({"user_id": uid, "access_hash": access_hash},
+                   {"user_id": uid, "access_hash": access_hash,
+                    "bot": False}):
+        try:
+            return InputUser(**kwargs)
+        except TypeError:
+            continue
+        except Exception:                            # noqa: BLE001
+            return None
+    return None
+
+
+def _input_user_from(resolved, uid):
+    """``InputUser`` از هر شیءِ resolve‌شدهٔ کاربر، یا ``None``."""
+    if resolved is None or user_identifier(resolved) != uid:
+        return None
+    try:
+        from splusthon import utils
+
+        candidate = utils.get_input_user(resolved)
+        if candidate is not None and user_identifier(candidate) == uid:
+            return candidate
+    except Exception:                                # noqa: BLE001
+        pass
+    return _make_mention_input_user(
+        uid, getattr(resolved, "access_hash", None))
+
+
+async def input_user_for_mention(bot, user_id, entity=None):
+    """InputUserِ کاربر برای ``InputMessageEntityMentionName`` یا ``None``.
+
+    ترتیب: کشِ حافظه، entityِ داده‌شده (فرستندهٔ زنده)، کشِ peerِ ربات،
+    ``get_input_entity``، ``get_entity``. موفقیت کش می‌شود.
+    """
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    cached = _MENTION_INPUT_CACHE.get(uid)
+    if cached is not None:
+        return cached
+    attempts = []
+    if entity is not None:
+        attempts.append(entity)
+    cache = getattr(bot, "reply_input_peer_cache", None) if bot else None
+    if isinstance(cache, dict) and cache.get(uid) is not None:
+        attempts.append(cache.get(uid))
+    client = getattr(bot, "client", None) if bot else None
+    if client is not None:
+        import asyncio
+
+        for getter_name in ("get_input_entity", "get_entity"):
+            getter = getattr(client, getter_name, None)
+            if not callable(getter):
+                continue
+            try:
+                resolved = await asyncio.wait_for(getter(uid), timeout=10.0)
+            except Exception:                        # noqa: BLE001
+                resolved = None
+            if resolved is not None:
+                attempts.append(resolved)
+    for resolved in attempts:
+        candidate = _input_user_from(resolved, uid)
+        if candidate is not None:
+            _MENTION_INPUT_CACHE[uid] = candidate
+            return candidate
+    return None
+
+
+async def mention_name_entity(bot, text, needle, user_id, entity=None,
+                              *, start=0):
+    """entityِ منشن روی اولین ``needle`` در ``text`` ⇒ کلیک = پروفایل.
+
+    برای نامِ نمایشیِ کاربرانِ بدونِ یوزرنیم؛ اگر InputUser پیدا نشد
+    ``None`` برمی‌گردد و فرستنده متنِ ساده می‌فرستد (بدون تغییرِ متن).
+    """
+    if not needle or user_id is None:
+        return None
+    index = str(text).find(str(needle), int(start or 0))
+    if index < 0:
+        return None
+    input_user = await input_user_for_mention(bot, user_id, entity)
+    if input_user is None:
+        return None
+    try:
+        from splusthon.tl.types import InputMessageEntityMentionName
+
+        return InputMessageEntityMentionName(
+            offset=_u16len(str(text)[:index]), length=_u16len(needle),
+            user_id=input_user)
+    except Exception:                                # noqa: BLE001
+        return None

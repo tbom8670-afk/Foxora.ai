@@ -282,6 +282,14 @@ async def handle(
             username=final_label,
             limit=saved["allowed_count"],
         )
+        # کاربرِ بدونِ یوزرنیم: نامِ نمایشی منشنِ کلیکی می‌شود (کلیک ⇒ پروفایل).
+        if not str(final_label).startswith("@"):
+            _text, _entities = payload
+            _ent = await peers.mention_name_entity(
+                bot, _text, final_label, target_id, target_entity,
+                start=max(0, _text.find("کاربر")))
+            if _ent is not None:
+                payload = (_text, list(_entities) + [_ent])
         await _send_reply(event, payload, logger=log, what=f"MSG_LIMIT SET chat={chat_id}")
         return True
 

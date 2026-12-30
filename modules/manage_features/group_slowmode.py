@@ -322,9 +322,18 @@ async def _delete_message(bot, event, chat_id, logger=None) -> bool:
     return False
 
 
-async def _send_warning(bot, chat_id, label, seconds, logger=None) -> None:
+async def _send_warning(bot, chat_id, label, seconds, logger=None, *,
+                        sender=None, user_id=None) -> None:
     text, entities = texts.group_slowmode_warning(user=label,
                                                   seconds=int(seconds))
+    entities = list(entities)
+    # کاربرِ بدونِ یوزرنیم: نامِ نمایشی‌اش منشنِ کلیکی می‌شود (کلیک ⇒ پروفایل).
+    if user_id is not None and not str(label).startswith("@"):
+        ent = await peers.mention_name_entity(
+            bot, text, label, user_id, sender,
+            start=max(0, text.find("کاربر")))
+        if ent is not None:
+            entities.append(ent)
     client = getattr(bot, "client", None)
     if client is None or not hasattr(client, "send_message"):
         return
@@ -342,10 +351,12 @@ async def _send_warning(bot, chat_id, label, seconds, logger=None) -> None:
                            f"chat={chat_id}: {exc!r}")
 
 
-def _spawn_warning(bot, chat_id, label, seconds, logger=None):
+def _spawn_warning(bot, chat_id, label, seconds, logger=None, *,
+                   sender=None, user_id=None):
     try:
         task = asyncio.create_task(
-            _send_warning(bot, chat_id, label, seconds, logger))
+            _send_warning(bot, chat_id, label, seconds, logger,
+                          sender=sender, user_id=user_id))
     except RuntimeError:
         return
     _BG_TASKS.add(task)
@@ -438,7 +449,8 @@ async def _cycle_main(bot, chat_id, uid, cycle, seconds, sender, chat,
             # (رفعِ سکوتِ چرخهٔ قبلی با همان تنظیم/لغو انجام شده است).
             return
         if should_warn:
-            await _send_warning(bot, chat_id, label, seconds, logger)
+            await _send_warning(bot, chat_id, label, seconds, logger,
+                                sender=sender, user_id=uid)
         await _sleep_until_changed(chat_id, uid, cycle, unmute_at)
         await _finish_cycle(bot, chat_id, uid, cycle, sender=sender,
                             chat=chat, logger=logger)
@@ -648,7 +660,8 @@ async def observe_message(bot, event, chat_id, user_id, *, sender=None,
     if too_fast:
         await _delete_message(bot, event, chat_id, logger)
         if should_warn:
-            _spawn_warning(bot, chat_id, label, seconds, logger)
+            _spawn_warning(bot, chat_id, label, seconds, logger,
+                           sender=sender, user_id=uid)
         _log_info(logger, f"[GROUP_SLOWMODE] پیامِ زودهنگام حذف شد "
                           f"chat={chat_id} user={uid}")
         return True
