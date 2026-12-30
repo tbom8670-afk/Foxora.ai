@@ -504,6 +504,35 @@ def test_special_username_block_in_admin_section_2():
                    for chunk_text, _entities in build_section_messages(3))
 
 
+def test_group_slowmode_block_in_admin_section_4():
+    """«محدودیت پیام گروه»: توضیح Bold + هر دو دستور در یک نقل‌قولِ Bold، فقط بخش ۴."""
+    messages = build_section_messages(4)
+    title = "🔐برای ایجاد محدودیت پیام گروه بنویسید"
+    commands = ["محدودیت پیام گروه", "لغو محدودیت گروه"]
+    commands_text = "\n".join(commands)
+
+    text, entities = next((chunk_text, chunk_entities)
+                          for chunk_text, chunk_entities in messages
+                          if title in chunk_text)
+    assert f"{title}\n{commands_text}" in text
+
+    bolds = [_slice_u16(text, e.offset, e.length) for e in entities
+             if isinstance(e, MessageEntityBold)]
+    quotes = [_slice_u16(text, e.offset, e.length) for e in entities
+             if isinstance(e, MessageEntityBlockquote)]
+
+    assert title in bolds                                   # توضیح بولد
+    for command in commands:
+        assert command in bolds                             # هر دستور بولد
+    assert commands_text in quotes                          # هر دو در یک نقل‌قول
+    for command in commands:
+        assert command not in quotes
+
+    # فقط در بخش ۴ می‌آید، نه در بقیهٔ بخش‌ها
+    assert not any(title in chunk_text
+                   for chunk_text, _entities in build_section_messages(3))
+
+
 def test_spam_settings_block_in_admin_section_7():
     """«تغییر اسپم»: توضیح Bold و دستورِ زیرش Bold داخل نقل‌قول، فقط بخش ۷."""
     title = "🚫 برای تغییر اسپم خودکار ربات بنویسید"
