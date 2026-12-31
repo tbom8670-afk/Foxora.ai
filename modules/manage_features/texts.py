@@ -1273,3 +1273,32 @@ def group_slowmode_warning(*, user, seconds):
             seconds=int(seconds)).split("\n"):
         builder.line(body_line)
     return builder.build()
+
+
+# ---------------------------------------------------------------------------
+#  ۱۳) «ثبت شده ها» — لیست مالکِ ثبت‌شدهٔ هر گروه (فقط مالک سراسری)
+# ---------------------------------------------------------------------------
+REGISTERED_OWNERS_TITLE = "ثبت شده ها"
+REGISTERED_OWNERS_EMPTY_BODY = "لیست ثبت شده ها خالی است"
+
+
+def registered_owners_list(rows):
+    """``rows``: فهرستِ ``(برچسبِ مالک, برچسبِ گروه)`` به ترتیبِ نمایش.
+
+    عنوان داخل نقل‌قول و کلِ متن Bold؛ هر مالک جلوی گروهِ خودش نوشته
+    می‌شود. منشنِ نامِ نمایشیِ کاربرِ بدونِ یوزرنیم را فرستنده اضافه
+    می‌کند (شناسه و entity در دستِ لایهٔ ارسال است).
+    """
+    builder = _Builder()
+    builder.line(REGISTERED_OWNERS_TITLE, quote=True)
+    for index, (label, group_label) in enumerate(rows, 1):
+        builder.line(f"{index}- {label} • {group_label}")
+    return builder.build()
+
+
+def registered_owners_empty():
+    """قالبِ خالی بودنِ لیست: عنوان داخل نقل‌قول، کلِ متن Bold."""
+    builder = _Builder()
+    builder.line(REGISTERED_OWNERS_TITLE, quote=True)
+    builder.line(REGISTERED_OWNERS_EMPTY_BODY)
+    return builder.build()

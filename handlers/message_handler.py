@@ -759,6 +759,7 @@ def _manage_features():
                                              group_shutdown_commands,
                                              group_slowmode_commands,
                                              message_limit_commands,
+                                             registered_owners_commands,
                                              report_commands,
                                              special_username_commands,
                                              timed_commands,
@@ -774,6 +775,7 @@ def _manage_features():
         "group_shutdown": group_shutdown_commands,
         "group_slowmode": group_slowmode_commands,
         "message_limit": message_limit_commands,
+        "registered_owners": registered_owners_commands,
         "special_username": special_username_commands,
         "timed": timed_commands,
         "report": report_commands,
@@ -5729,6 +5731,16 @@ async def handle_new_message(bot, event):
                         if await _manage["special_username"].handle(
                             bot, event, chat_id, user_id, sender, message_text,
                             bot.logger,
+                        ):
+                            return
+                    # 👑 «ثبت شده ها» — فقط مالکِ سراسریِ اصلی؛ روتر خودش
+                    # هم شناسه را با owner.json تطبیق می‌دهد.
+                    if not is_edited_message and _manage["registered_owners"].claims(
+                        chat_id, user_id, message_text
+                    ):
+                        if await _manage["registered_owners"].handle(
+                            bot, event, chat_id, user_id, sender, message_text,
+                            bot.logger, chat=event_chat,
                         ):
                             return
                     # ⏱️ «محدودیت پیام گروه» قبل از «محدودیت پیام» بررسی می‌شود
