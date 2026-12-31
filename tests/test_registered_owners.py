@@ -23,7 +23,9 @@ if str(ROOT) not in sys.path:
 os.environ["BOT_INSTANCE"] = "testregistered"
 os.environ["SOROUSH_BOT_DATA_DIR"] = tempfile.mkdtemp(prefix="foxora-registered-")
 
-from modules import admin_storage, group_storage, owner_check  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from modules import admin_storage, group_expiry, group_storage, owner_check  # noqa: E402
 from modules.manage_features import registered_owners_commands as cmds  # noqa: E402
 from modules.manage_features.texts import u16  # noqa: E402
 
@@ -36,8 +38,17 @@ CHAT1 = 555000111
 CHAT2 = 555000222
 CHAT3 = 555000333
 CHAT4 = 555000444
+CHAT5 = 555000555
+CHAT6 = 555000666
+CHAT7 = 555000777
+CHAT8 = 555000888
 ALI = 9101          # مالکِ دارای یوزرنیم (دو گروه)
 REZA = 9102         # مالکِ بدونِ یوزرنیم
+DINA = 9103         # مالکِ گروهِ منقضی (بعداً تمدید می‌شود)
+GHOST = 9104        # مالکِ ناشناحتن‌شدنی (نه entity دارد نه پیام)
+EBI = 9105          # مالکِ گروهِ بدونِ تاریخِ انقضا
+SARA = 9106         # فقط از پیام‌های خودش در گروه پیدا می‌شود (یوزرنیم‌دار)
+MARYAM = 9107       # فقط از پیام‌های خودش پیدا می‌شود (بدونِ یوزرنیم)
 ADMIN = 777
 STRANGER = 31337
 
@@ -105,12 +116,23 @@ class FakeMessage:
         self.message = text
         self.action = None
 
+    async def get_sender(self):
+        return self.sender
+
 
 class FakeClient:
-    def __init__(self, users, group_titles):
+    def __init__(self, users, group_titles, messages_by_short=None):
         self.users = users
         self.group_titles = group_titles  # short str id -> title
+        self.messages_by_short = messages_by_short or {}
         self.bot_id = MAIN_ID
+
+    async def get_messages(self, peer, limit=None, ids=None):
+        if isinstance(peer, int) and peer < 0:
+            short = str(abs(peer) - 1_000_000_000_000)
+            rows = list(self.messages_by_short.get(short, []))
+            return rows[:limit] if limit else rows
+        return []
 
     async def get_entity(self, target):
         if isinstance(target, int) and target > 0:
@@ -163,8 +185,16 @@ async def scenario():
     reza = FakeUser(REZA, None, "رضا")
     admin = FakeUser(ADMIN, "admin1", "Admin")
     stranger = FakeUser(STRANGER, "stranger", "Stranger")
-    users = {u.id: u for u in (main_owner, ali, reza, admin, stranger)}
-    client = FakeClient(users, {str(CHAT3): "گروه سوم"})
+    dina = FakeUser(DINA, "dina", "Dina")
+    ebi = FakeUser(EBI, "ebi", "Ebi")
+    sara = FakeUser(SARA, "sara_j", "Sara")
+    maryam = FakeUser(MARYAM, None, "مریم")
+    # سارا و مریم در get_entity پیدا نمی‌شوند؛ فقط پیامِ خودشان در گروه‌شان
+    users = {u.id: u for u in (main_owner, ali, reza, admin, stranger, dina, ebi)}
+    client = FakeClient(
+        users, {str(CHAT3): "گروه سوم"},
+        {str(CHAT7): [FakeMessage(sara, "سلام")],
+         str(CHAT8): [FakeMessage(maryam, "سلام")]})
     bot = FakeBot(client)
 
     group_storage.activate_group(CHAT1, "گروه الف")
@@ -172,7 +202,22 @@ async def scenario():
     group_storage.activate_group(CHAT2, "گروه ب")
     group_storage.set_group_owner(CHAT2, REZA)
     group_storage.set_group_owner(CHAT3, ALI)          # بدونِ عنوانِ ذخیره‌شده
-    group_storage.activate_group(CHAT4, "گروه بی‌مالک")
+    group_storage.activate_group(CHAT4, "گروه منقضی")
+    group_storage.set_group_owner(CHAT4, DINA)
+    group_storage.activate_group(CHAT5, "گروه شبح")
+    group_storage.set_group_owner(CHAT5, GHOST)
+    group_storage.activate_group(CHAT6, "گروه بدون تاریخ")
+    group_storage.set_group_owner(CHAT6, EBI)
+    group_storage.activate_group(CHAT7, "گروه سارا")
+    group_storage.set_group_owner(CHAT7, SARA)
+    group_storage.activate_group(CHAT8, "گروه مریم")
+    group_storage.set_group_owner(CHAT8, MARYAM)
+    # تاریخِ انقضا: گروه‌های ۱/۲/۳/۵/۷/۸ فعال، ۴ منقضی، ۶ بدونِ تاریخ
+    for chat in (CHAT1, CHAT2, CHAT3, CHAT5, CHAT7, CHAT8):
+        assert group_expiry.set_expiry(chat, "یک ماه") is not None
+    assert group_expiry.set_expiry(
+        CHAT4, "یک ماه",
+        now=datetime.now(timezone.utc) - timedelta(days=40)) is not None
 
     def ev(sender_user, text=""):
         return FakeEvent(CHAT1, sender_user, text)
@@ -202,6 +247,8 @@ async def scenario():
         "1- @ali_1 • گروه الف",
         "2- رضا • گروه ب",
         "3- @ali_1 • گروه سوم",
+        "4- @sara_j • گروه سارا",
+        "5- مریم • گروه مریم",
     ])
     check("دستورِ مالکِ سراسری مصرف شد", used is True)
     check("قالبِ لیست ثبت شده ها درست است", event.last_text == expected,
@@ -214,12 +261,18 @@ async def scenario():
           quotes_of(event.last_text, event.last_entities) == ["ثبت شده ها"],
           quotes_of(event.last_text, event.last_entities))
     mentions = mentions_of(event.last_entities)
-    check("نامِ نمایشیِ بدونِ یوزرنیم منشنِ پروفایل دارد (فقط رضا)",
-          len(mentions) == 1
-          and slice16(event.last_text, mentions[0]) == "رضا"
-          and getattr(mentions[0].user_id, "user_id", None) == REZA,
+    check("نامِ نمایشیِ بدونِ یوزرنیم منشنِ پروفایل دارد (رضا و مریم)",
+          len(mentions) == 2
+          and [slice16(event.last_text, m) for m in mentions] == ["رضا", "مریم"]
+          and [getattr(m.user_id, "user_id", None) for m in mentions]
+          == [REZA, MARYAM],
           mentions)
-    check("گروهِ بی‌مالک در لیست نیست", "گروه بی‌مالک" not in event.last_text)
+    check("گروهِ منقضی/شبح/بدونِ تاریخ در لیست نیست",
+          all(t not in event.last_text
+              for t in ("گروه منقضی", "گروه شبح", "گروه بدون تاریخ")))
+    check("هیچ شناسهٔ عددیِ مالک یا گروهی در متن نیست",
+          all(str(uid) not in event.last_text
+              for uid in (ALI, REZA, DINA, GHOST, EBI, SARA, MARYAM)))
 
     # ---- لاینِ دیسپچ ----
     from modules.group_dispatch import (LANE_ADMIN, PRIORITY_ADMIN,  # noqa: E402
@@ -246,8 +299,17 @@ async def scenario():
     check("غریبه در پیوی هم پاسخی نمی‌گیرد",
           handled is True and not pv_stranger.replies)
 
+    # ---- تمدیدِ انقضا: گروه برمی‌گردد (به‌روزرسانیِ زندهٔ لیست) ----
+    assert group_expiry.set_expiry(CHAT4, "یک ماه") is not None
+    event = ev(main_owner, "ثبت شده ها")
+    await cmds.handle(bot, event, CHAT1, MAIN_ID, main_owner, "ثبت شده ها",
+                      bot.logger)
+    check("بعد از تمدید، گروه دوباره در لیست می‌آید",
+          "@dina • گروه منقضی" in event.last_text
+          and "4- @dina" in event.last_text, repr(event.last_text))
+
     # ---- لیستِ خالی ----
-    for chat in (CHAT1, CHAT2, CHAT3):
+    for chat in (CHAT1, CHAT2, CHAT3, CHAT4, CHAT5, CHAT6, CHAT7, CHAT8):
         group_storage.remove_group_owner(chat)
     cmds.reset_all()
     event = ev(main_owner, "ثبت شده ها")

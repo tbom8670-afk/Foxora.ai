@@ -177,7 +177,9 @@ async def try_handle_registered_owners(bot, event):
         from modules.manage_features import registered_owners_commands
     except Exception:                                # noqa: BLE001
         return False
-    if not registered_owners_commands.is_command(text):
+    if not registered_owners_commands.claims(
+            getattr(event, "chat_id", None), getattr(event, "sender_id", None),
+            text):
         return False
     sender_id = getattr(event, "sender_id", None)
     sender = getattr(event, "sender", None)
