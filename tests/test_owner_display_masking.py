@@ -11,7 +11,7 @@ from modules import owner_check
 from modules.support_access import SUPPORT_USER_ID, SUPPORT_USERNAME
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN_ID = 71881594
+MAIN_ID = 71984794
 
 
 def test_main_owner_display_is_main_owner():
