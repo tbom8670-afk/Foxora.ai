@@ -101,6 +101,7 @@ from handlers.private_handler import (
     register_private_handlers,
     try_handle_owner_report_decision,
     try_handle_private_start,
+    try_handle_registered_owners,
 )
 from modules.name_family import cancel_round as cancel_name_family_round
 from modules.broadcast_state import (
@@ -3595,6 +3596,16 @@ class SoroushAntiSpamBot:
                 self.logger.log_error(
                     "REPORT PV DECISION FAILED "
                     f"error={owner_report_error!r}"
+                )
+            # 👑 «ثبت شده ها» در پیوی: لیستِ مالکِ ثبت‌شدهٔ همهٔ گروه‌ها؛
+            # فقط مالکِ سراسریِ اصلی پاسخ می‌گیرد (روتر تطبیق می‌دهد).
+            try:
+                if await try_handle_registered_owners(self, event):
+                    return
+            except Exception as registered_owners_error:
+                self.logger.log_error(
+                    "REGISTERED OWNERS PV FAILED "
+                    f"error={registered_owners_error!r}"
                 )
             # 👑 این دو دستور در پیوی به گروهی route نمی‌شوند. پاسخِ روشن
             # بده، ولی هیچ وضعیت/درخواستِ ادمینی ایجاد نکن.

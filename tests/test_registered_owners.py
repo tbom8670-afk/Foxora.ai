@@ -230,6 +230,22 @@ async def scenario():
           classify_priority("ثبت شده ها", fake_event)
           == (PRIORITY_ADMIN, LANE_ADMIN))
 
+    # ---- در پیوی هم کار می‌کند (مسیرِ private_handler) ----
+    from handlers.private_handler import try_handle_registered_owners
+
+    pv_event = FakeEvent(CHAT1, main_owner, "ثبت شده ها")
+    pv_event.is_private = True
+    handled = await try_handle_registered_owners(bot, pv_event)
+    check("در پیویِ مالکِ سراسری لیست می‌آید",
+          handled is True and pv_event.last_text == expected,
+          repr(pv_event.last_text))
+
+    pv_stranger = FakeEvent(CHAT1, stranger, "ثبت شده ها")
+    pv_stranger.is_private = True
+    handled = await try_handle_registered_owners(bot, pv_stranger)
+    check("غریبه در پیوی هم پاسخی نمی‌گیرد",
+          handled is True and not pv_stranger.replies)
+
     # ---- لیستِ خالی ----
     for chat in (CHAT1, CHAT2, CHAT3):
         group_storage.remove_group_owner(chat)

@@ -146,9 +146,12 @@ async def _send_reply(bot, event, payload, logger=None):
 
 async def handle(bot, event, chat_id, user_id, sender, text, logger=None,
                  *, chat=None) -> bool:
-    """``True`` یعنی پیام مصرف شد."""
-    if getattr(event, "is_private", False):
-        return False
+    """``True`` یعنی پیام مصرف شد.
+
+    در گروه و در پیویِ مالکِ سراسری کار می‌کند (لیستِ همهٔ گروه‌هاست و به
+    چتِ جاری وابسته نیست)؛ مسیرِ پیوی از ``handlers.private_handler`` وصل
+    شده است.
+    """
     if not is_command(text):
         return False
     log = logger or getattr(bot, "logger", None)

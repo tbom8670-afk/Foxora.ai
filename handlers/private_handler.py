@@ -162,6 +162,47 @@ async def try_handle_owner_report_decision(bot, event):
     return handled
 
 
+async def try_handle_registered_owners(bot, event):
+    """«ثبت شده ها»ی تایپ‌شده در پیوی — لیستِ مالکِ ثبت‌شدهٔ همهٔ گروه‌ها.
+
+    فقط مالکِ سراسریِ اصلی پاسخ می‌گیرد (تطبیقِ شناسه داخلِ خودِ روتر
+    است)؛ برای بقیه مصرف می‌شود ولی پاسخی نمی‌آید.
+    """
+    if not is_private_event(event):
+        return False
+    text = _event_text(event)
+    if not str(text or "").strip():
+        return False
+    try:
+        from modules.manage_features import registered_owners_commands
+    except Exception:                                # noqa: BLE001
+        return False
+    if not registered_owners_commands.is_command(text):
+        return False
+    sender_id = getattr(event, "sender_id", None)
+    sender = getattr(event, "sender", None)
+    if sender_id is None and sender is not None:
+        sender_id = getattr(sender, "id", None)
+    if sender is None and hasattr(event, "get_sender"):
+        try:
+            sender = await event.get_sender()
+        except Exception:                            # noqa: BLE001
+            sender = None
+    if sender_id is None and sender is not None:
+        sender_id = getattr(sender, "id", None)
+    try:
+        handled = await registered_owners_commands.handle(
+            bot, event, getattr(event, "chat_id", None), sender_id, sender,
+            text, getattr(bot, "logger", None))
+    except Exception as error:                       # noqa: BLE001
+        _log(bot, f"REGISTERED OWNERS PV FAILED error={error!r}")
+        return False
+    if handled:
+        _log(bot, f"REGISTERED OWNERS PV HANDLED "
+                  f"chat_id={getattr(event, 'chat_id', None)}")
+    return handled
+
+
 async def handle_private_callback(bot, event):
     """Answer the test button without sending a new message."""
     if await _report_callback(bot, event):
