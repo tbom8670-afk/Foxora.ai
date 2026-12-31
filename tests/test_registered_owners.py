@@ -42,6 +42,8 @@ CHAT5 = 555000555
 CHAT6 = 555000666
 CHAT7 = 555000777
 CHAT8 = 555000888
+CHAT9 = 555000999
+CHAT10 = 555001010
 ALI = 9101          # مالکِ دارای یوزرنیم (دو گروه)
 REZA = 9102         # مالکِ بدونِ یوزرنیم
 DINA = 9103         # مالکِ گروهِ منقضی (بعداً تمدید می‌شود)
@@ -49,6 +51,7 @@ GHOST = 9104        # مالکِ ناشناحتن‌شدنی (نه entity دار
 EBI = 9105          # مالکِ گروهِ بدونِ تاریخِ انقضا
 SARA = 9106         # فقط از پیام‌های خودش در گروه پیدا می‌شود (یوزرنیم‌دار)
 MARYAM = 9107       # فقط از پیام‌های خودش پیدا می‌شود (بدونِ یوزرنیم)
+OMID = 9108         # فقط میانِ شرکت‌کنندگانِ گروه پیدا می‌شود
 ADMIN = 777
 STRANGER = 31337
 
@@ -121,16 +124,25 @@ class FakeMessage:
 
 
 class FakeClient:
-    def __init__(self, users, group_titles, messages_by_short=None):
+    def __init__(self, users, group_titles, messages_by_short=None,
+                 participants_by_short=None):
         self.users = users
         self.group_titles = group_titles  # short str id -> title
         self.messages_by_short = messages_by_short or {}
+        self.participants_by_short = participants_by_short or {}
         self.bot_id = MAIN_ID
 
     async def get_messages(self, peer, limit=None, ids=None):
         if isinstance(peer, int) and peer < 0:
             short = str(abs(peer) - 1_000_000_000_000)
             rows = list(self.messages_by_short.get(short, []))
+            return rows[:limit] if limit else rows
+        return []
+
+    async def get_participants(self, peer, limit=None, **_kw):
+        if isinstance(peer, int) and peer < 0:
+            short = str(abs(peer) - 1_000_000_000_000)
+            rows = list(self.participants_by_short.get(short, []))
             return rows[:limit] if limit else rows
         return []
 
@@ -189,12 +201,14 @@ async def scenario():
     ebi = FakeUser(EBI, "ebi", "Ebi")
     sara = FakeUser(SARA, "sara_j", "Sara")
     maryam = FakeUser(MARYAM, None, "مریم")
+    omid = FakeUser(OMID, "omid", "Omid")
     # سارا و مریم در get_entity پیدا نمی‌شوند؛ فقط پیامِ خودشان در گروه‌شان
     users = {u.id: u for u in (main_owner, ali, reza, admin, stranger, dina, ebi)}
     client = FakeClient(
         users, {str(CHAT3): "گروه سوم"},
         {str(CHAT7): [FakeMessage(sara, "سلام")],
-         str(CHAT8): [FakeMessage(maryam, "سلام")]})
+         str(CHAT8): [FakeMessage(maryam, "سلام")]},
+        {str(CHAT9): [omid]})
     bot = FakeBot(client)
 
     group_storage.activate_group(CHAT1, "گروه الف")
@@ -212,8 +226,19 @@ async def scenario():
     group_storage.set_group_owner(CHAT7, SARA)
     group_storage.activate_group(CHAT8, "گروه مریم")
     group_storage.set_group_owner(CHAT8, MARYAM)
-    # تاریخِ انقضا: گروه‌های ۱/۲/۳/۵/۷/۸ فعال، ۴ منقضی، ۶ بدونِ تاریخ
-    for chat in (CHAT1, CHAT2, CHAT3, CHAT5, CHAT7, CHAT8):
+    group_storage.activate_group(CHAT9, "گروه امید")
+    group_storage.set_group_owner(CHAT9, OMID)
+    group_storage.activate_group(CHAT10, "گروه تکراری")
+    group_storage.set_group_owner(CHAT10, ALI)
+    # رکوردِ تکراری با کلیدِ راو: رکوردِ authoritative همان راو است و
+    # مالکِ زیرِ کلیدِ کوتاه (REZA) نباید ردیفِ جدا بسازد.
+    _data = group_storage.load_groups()
+    _raw10 = -(1_000_000_000_000 + CHAT10)
+    _data[str(_raw10)] = dict(_data[str(CHAT10)])
+    _data[str(CHAT10)]["owner_id"] = REZA
+    group_storage.save_groups(_data)
+    # تاریخِ انقضا: گروه‌های ۱/۲/۳/۵/۷/۸/۹/۱۰ فعال، ۴ منقضی، ۶ بدونِ تاریخ
+    for chat in (CHAT1, CHAT2, CHAT3, CHAT5, CHAT7, CHAT8, CHAT9, CHAT10):
         assert group_expiry.set_expiry(chat, "یک ماه") is not None
     assert group_expiry.set_expiry(
         CHAT4, "یک ماه",
@@ -249,6 +274,8 @@ async def scenario():
         "3- @ali_1 • گروه سوم",
         "4- @sara_j • گروه سارا",
         "5- مریم • گروه مریم",
+        "6- @omid • گروه امید",
+        "7- @ali_1 • گروه تکراری",
     ])
     check("دستورِ مالکِ سراسری مصرف شد", used is True)
     check("قالبِ لیست ثبت شده ها درست است", event.last_text == expected,
@@ -272,7 +299,7 @@ async def scenario():
               for t in ("گروه منقضی", "گروه شبح", "گروه بدون تاریخ")))
     check("هیچ شناسهٔ عددیِ مالک یا گروهی در متن نیست",
           all(str(uid) not in event.last_text
-              for uid in (ALI, REZA, DINA, GHOST, EBI, SARA, MARYAM)))
+              for uid in (ALI, REZA, DINA, GHOST, EBI, SARA, MARYAM, OMID)))
 
     # ---- لاینِ دیسپچ ----
     from modules.group_dispatch import (LANE_ADMIN, PRIORITY_ADMIN,  # noqa: E402
@@ -308,9 +335,23 @@ async def scenario():
           "@dina • گروه منقضی" in event.last_text
           and "4- @dina" in event.last_text, repr(event.last_text))
 
+    # ---- انتقالِ مالکیت: فقط مالکِ جدید، یک ردیف ----
+    group_storage.set_group_owner(-(1_000_000_000_000 + CHAT10), REZA)
+    cmds.reset_all()
+    event = ev(main_owner, "ثبت شده ها")
+    await cmds.handle(bot, event, CHAT1, MAIN_ID, main_owner, "ثبت شده ها",
+                      bot.logger)
+    check("بعد از انتقال مالکیت فقط مالکِ جدید می‌آید",
+          event.last_text.count("گروه تکراری") == 1
+          and "رضا • گروه تکراری" in event.last_text
+          and "@ali_1 • گروه تکراری" not in event.last_text,
+          repr(event.last_text))
+
     # ---- لیستِ خالی ----
-    for chat in (CHAT1, CHAT2, CHAT3, CHAT4, CHAT5, CHAT6, CHAT7, CHAT8):
+    for chat in (CHAT1, CHAT2, CHAT3, CHAT4, CHAT5, CHAT6, CHAT7, CHAT8, CHAT9):
         group_storage.remove_group_owner(chat)
+    group_storage.remove_group_owner(CHAT10)
+    group_storage.remove_group_owner(-(1_000_000_000_000 + CHAT10))
     cmds.reset_all()
     event = ev(main_owner, "ثبت شده ها")
     await cmds.handle(bot, event, CHAT1, MAIN_ID, main_owner, "ثبت شده ها",

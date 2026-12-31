@@ -9,15 +9,23 @@
 * فقط گروه‌هایی در لیست‌اند که هنوز تاریخِ انقضاشان نذاشته باشد
   (``group_expiry``)؛ گروهِ منقضی جا می‌افتد و با تمدید/ثبتِ دوبارهٔ
   تاریخ برمی‌گردد. لیست در هر بار اجرا زنده از دادهٔ فعلی ساخته می‌شود.
-* هیچ شناسهٔ عددی در خروجی نمی‌آید: اگر مالک یا عنوانِ گروه از هیچ
-  مسیری پیدا نشد، آن خط از لیست جا می‌افتد (نه اینکه عدد نشان داده شود).
+* رکوردهای تکراریِ یک گروه زیرِ دو شکلِ کلید (راو ``-100…`` و کوتاه)
+  روی هم **ادغام** می‌شوند و مثلِ ``group_storage.get_group_owner``
+  رکوردِ راو authoritative است؛ پس بعد از انتقالِ مالکیت فقط ردیفِ
+  مالکِ جدید می‌آید.
+* هویتِ مالک از کش‌ها، ``get_entity``، یوزرنیمِ رکوردِ ادمین،
+  شرکت‌کنندگانِ گروه و پیام‌های خودِ مالک پیدا می‌شود (ثبتِ مالک رکوردِ
+  ادمینی با یوزرنیم نمی‌سازد). هیچ شناسهٔ عددی در خروجی نمی‌آید: اگر
+  مالک یا عنوانِ گروه از هیچ مسیری پیدا نشد، آن ردیف جا می‌افتد.
 * قالب‌ها در ``texts`` (§۱۳)؛ کلِ متن Bold و عنوان داخل نقل‌قول.
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 from modules import group_expiry, group_storage
+from modules.group_id import CHANNEL_ID_OFFSET, normalize_group_id
 from modules.user_display import format_user
 
 from . import peers, texts
@@ -25,9 +33,10 @@ from .rpc import call
 
 COMMAND = "ثبت شده ها"
 SCAN_LIMIT = 300
+PARTICIPANT_LIMIT = 1000
 SCAN_TIMEOUT = 15.0
 
-_OWNER_CACHE: dict = {}   # user_id → entity (فقط موفقیت؛ None کش نمی‌شود)
+_OWNER_CACHE: dict = {}   # user_id → entityِ نام‌دار (فقط موفقیتِ کامل)
 _GROUP_CACHE: dict = {}   # group_key → عنوانِ resolve‌شده
 
 
@@ -87,37 +96,169 @@ async def _try_get_entity(bot, target):
         return None
 
 
-def _admin_record(gkey, uid):
-    """رکوردِ ادمینِ ثبت‌شدهٔ این مالک در همین گروه (یوزرنیم/نامِ ذخیره‌شده)."""
+def _entity_label(entity) -> str:
+    """برچسبِ واقعیِ یک entity (``@یوزرنیم`` یا نام)؛ خالی یعنی بی‌نام."""
+    return str(format_user(entity, fallback="") or "").strip()
+
+
+# ---------------------------------------------------------------------------
+# ادغامِ رکوردهای تکراریِ یک گروه (کلیدِ راو و کوتاه)
+# ---------------------------------------------------------------------------
+
+def _record_score(raw_key, canon):
+    """اولویتِ رکورد: راوِ ``-100…`` ← کوتاهِ canonical ← بقیه.
+
+    همان ترجیحی که ``group_storage._group_key`` برای شناسهٔ زندهٔ گروه
+    دارد؛ پس مالکی که انتقال/ثبت تازه روی رکوردِ authoritative می‌نویسد
+    برنده است.
+    """
+    try:
+        value = int(raw_key)
+    except (TypeError, ValueError):
+        return 2
+    if value <= -CHANNEL_ID_OFFSET:
+        return 0
+    return 1 if str(raw_key) == canon else 2
+
+
+def _canonical_groups(data):
+    """یک رکوردِ ادغام‌شده به‌ازای هر گروهِ واقعی.
+
+    خروجی: فهرستِ ``{key, owner_id, title}`` به ترتیبِ اولین ظهور.
+    """
+    grouped: dict = {}
+    order: list = []
+    for raw_key, record in (data or {}).items():
+        if not isinstance(record, dict):
+            continue
+        canon = normalize_group_id(raw_key)
+        if canon not in grouped:
+            grouped[canon] = []
+            order.append(canon)
+        grouped[canon].append((str(raw_key), record))
+
+    merged = []
+    for canon in order:
+        records = sorted(grouped[canon],
+                           key=lambda item: _record_score(item[0], canon))
+        owner_id = None
+        title = ""
+        for _raw, record in records:
+            if owner_id is None and record.get("owner_id"):
+                owner_id = record.get("owner_id")
+            if not title:
+                title = " ".join(str(record.get("title") or "").split())
+            if owner_id is not None and title:
+                break
+        merged.append({"key": canon, "owner_id": owner_id, "title": title})
+    return merged
+
+
+def _admin_entries(canon):
+    """همهٔ رکوردهای ادمینِ گروه از همهٔ شکل‌های کلید، ادغام‌شده."""
+    entries = []
     try:
         from modules import admin_storage
-        from modules.group_id import normalize_group_id
 
         data = admin_storage.load_admins() or {}
-        wanted = normalize_group_id(gkey)
-        entries = []
         for key, value in data.items():
             try:
-                if normalize_group_id(key) == wanted:
-                    entries = value or []
-                    break
+                if normalize_group_id(key) != canon:
+                    continue
             except Exception:                        # noqa: BLE001
                 continue
-        for entry in entries:
-            if isinstance(entry, dict) \
-                    and str(entry.get("user_id")) == str(uid):
-                return entry
+            for entry in value or []:
+                if isinstance(entry, dict):
+                    entries.append(entry)
     except Exception:                                # noqa: BLE001
         pass
-    return {}
+    return entries
 
 
-async def _scan_group_sender(bot, gkey, uid):
+def _admin_record(canon, uid):
+    """بهترین رکوردِ این کاربر: اولیِ یوزرنیم‌دار، وگرنه نام‌دار، وگرنه اولی."""
+    named = {}
+    for entry in _admin_entries(canon):
+        if str(entry.get("user_id")) != str(uid):
+            continue
+        if entry.get("username"):
+            return entry
+        if entry.get("name") and not named:
+            named = entry
+    return named
+
+
+# ---------------------------------------------------------------------------
+# پیدا کردنِ هویتِ مالک
+# ---------------------------------------------------------------------------
+
+def _cache_lookup(bot, uid):
+    """کش‌های موجودِ ربات: کشِ محدودیتِ پیام و کشِ peerهای پاسخ."""
+    try:
+        from . import message_limit
+
+        entity = _valid_user(message_limit.cached_user_entity(bot, uid), uid)
+        if entity is not None:
+            return entity
+    except Exception:                                # noqa: BLE001
+        pass
+    cache = getattr(bot, "reply_input_peer_cache", None) if bot else None
+    if isinstance(cache, dict):
+        for key in (int(uid), str(uid)):
+            entity = _valid_user(cache.get(key), uid)
+            if entity is not None:
+                return entity
+        for value in list(cache.values()):
+            entity = _valid_user(value, uid)
+            if entity is not None:
+                return entity
+    return None
+
+
+async def _scan_participants(bot, canon, uid):
+    """مالک میانِ شرکت‌کنندگانِ گروه (entityِ کامل با یوزرنیم/نام)."""
+    client = getattr(bot, "client", None) if bot else None
+    getter = getattr(client, "get_participants", None) if client else None
+    if not callable(getter):
+        return None
+    peer = peers.group_peer(bot, canon)
+    result = None
+    for kwargs in ({"limit": PARTICIPANT_LIMIT}, {}):
+        try:
+            result = getter(peer, **kwargs)
+            if inspect.isawaitable(result):
+                result = await asyncio.wait_for(result, timeout=SCAN_TIMEOUT)
+            break
+        except TypeError:
+            continue
+        except Exception:                            # noqa: BLE001
+            return None
+    if result is None:
+        return None
+    items = []
+    try:
+        if hasattr(result, "__aiter__"):
+            async for item in result:
+                items.append(item)
+                if len(items) >= PARTICIPANT_LIMIT:
+                    break
+        else:
+            items = list(result)
+    except Exception:                                # noqa: BLE001
+        return None
+    for entity in items:
+        valid = _valid_user(entity, uid)
+        if valid is not None:
+            return valid
+    return None
+
+
+async def _scan_group_sender(bot, canon, uid):
     """پیدا کردنِ entityِ زندهٔ مالک از پیام‌های خودش در گروهِ خودش."""
     client = getattr(bot, "client", None) if bot else None
     if client is None:
         return None
-    peer = peers.group_peer(bot, gkey)
+    peer = peers.group_peer(bot, canon)
     messages = None
     getter = getattr(client, "get_messages", None)
     if callable(getter):
@@ -156,75 +297,125 @@ async def _scan_group_sender(bot, gkey, uid):
     return None
 
 
-async def _resolve_owner(bot, uid, gkey):
-    """entityِ مالک: کش ← کشِ موتورِ محدودیت پیام ← get_entity ← یوزرنیمِ
-    ذخیره‌شده ← اسکنِ پیام‌های خودِ مالک در همین گروه."""
-    cached = _OWNER_CACHE.get(int(uid))
+async def _resolve_owner(bot, uid, canon):
+    """بهترین entityِ مالک: entityِ نام‌دار برنده است؛ entityِ بی‌نام
+    (فقط شناسه/هش دسترسی) فقط به‌عنوانِ پشتیبانِ منشن نگه داشته می‌شود.
+
+    ترتیب: کش ← کش‌های ربات ← ``get_entity`` ← یوزرنیم/هشِ رکوردِ ادمین ←
+    شرکت‌کنندگانِ گروه ← پیام‌های خودِ مالک در گروه.
+    """
+    uid = int(uid)
+    cached = _OWNER_CACHE.get(uid)
     if cached is not None:
         return cached
-    entity = None
-    try:
-        from . import message_limit
 
-        entity = _valid_user(message_limit.cached_user_entity(bot, uid), uid)
-    except Exception:                                # noqa: BLE001
-        entity = None
-    if entity is None:
-        entity = _valid_user(await _try_get_entity(bot, int(uid)), uid)
-    if entity is None:
-        record = _admin_record(gkey, uid)
-        uname = str(record.get("username") or "").strip().lstrip("@")
-        if uname:
-            entity = _valid_user(await _try_get_entity(bot, uname), uid)
-            if entity is None:
-                entity = _valid_user(
-                    await _try_get_entity(bot, "@" + uname), uid)
-    if entity is None:
-        entity = await _scan_group_sender(bot, gkey, uid)
+    bare = None
+
+    def _consider(entity):
+        nonlocal bare
+        valid = _valid_user(entity, uid)
+        if valid is None:
+            return None
+        if _entity_label(valid):
+            _OWNER_CACHE[uid] = valid
+            return valid
+        if bare is None:
+            bare = valid
+        return None
+
+    entity = _consider(_cache_lookup(bot, uid))
     if entity is not None:
-        _OWNER_CACHE[int(uid)] = entity
-    return entity
+        return entity
+    entity = _consider(await _try_get_entity(bot, uid))
+    if entity is not None:
+        return entity
+
+    record = _admin_record(canon, uid)
+    uname = str(record.get("username") or "").strip().lstrip("@")
+    if uname:
+        for target in (uname, "@" + uname):
+            entity = _consider(await _try_get_entity(bot, target))
+            if entity is not None:
+                return entity
+    access_hash = record.get("access_hash")
+    if access_hash is not None:
+        try:
+            from splusthon.tl.types import InputPeerUser, InputUser
+
+            for cls in (InputPeerUser, InputUser):
+                try:
+                    peer_obj = cls(uid, int(access_hash))
+                except Exception:                    # noqa: BLE001
+                    continue
+                entity = _consider(await _try_get_entity(bot, peer_obj))
+                if entity is not None:
+                    return entity
+        except Exception:                            # noqa: BLE001
+            pass
+
+    entity = _consider(await _scan_participants(bot, canon, uid))
+    if entity is not None:
+        return entity
+    entity = _consider(await _scan_group_sender(bot, canon, uid))
+    if entity is not None:
+        return entity
+    return bare
 
 
-async def _group_label(bot, gkey, stored_title):
-    """عنوانِ گروه: رکوردِ گروه ← رکوردِ انقضا ← resolve؛ وگرنه ``None``."""
+def _title_of(entity):
+    if entity is None:
+        return ""
+    for attr in ("title", "name"):
+        value = " ".join(str(getattr(entity, attr, "") or "").split())
+        if value:
+            return value
+    return ""
+
+
+async def _group_label(bot, canon, stored_title):
+    """عنوانِ گروه: رکوردِ گروه ← رکوردِ انقضا ← کشِ کانال ← resolve."""
     title = " ".join(str(stored_title or "").split())
     if title:
         return title
     try:
-        record = group_expiry.get_record(gkey) or {}
+        record = group_expiry.get_record(canon) or {}
         title = " ".join(str(record.get("title") or "").split())
         if title:
             return title
     except Exception:                                # noqa: BLE001
         pass
-    if gkey in _GROUP_CACHE:
-        return _GROUP_CACHE[gkey]
-    entity = await _try_get_entity(bot, peers.group_peer(bot, gkey))
-    label = None
-    if entity is not None:
-        for attr in ("title", "name"):
-            value = " ".join(str(getattr(entity, attr, "") or "").split())
-            if value:
-                label = value
-                break
-    if label:
-        _GROUP_CACHE[gkey] = label
-    return label
+    title = _title_of(peers.channel_peer(bot, canon))
+    if title:
+        return title
+    if canon in _GROUP_CACHE:
+        return _GROUP_CACHE[canon]
+    targets = [peers.group_peer(bot, canon)]
+    try:
+        short = int(canon)
+        targets.append(-(CHANNEL_ID_OFFSET + short))
+        targets.append(short)
+    except (TypeError, ValueError):
+        pass
+    for target in targets:
+        title = _title_of(await _try_get_entity(bot, target))
+        if title:
+            _GROUP_CACHE[canon] = title
+            return title
+    return ""
 
 
-def _still_valid(gkey) -> bool:
+def _still_valid(canon) -> bool:
     """گروه تاریخِ انقضای ثبت‌شده دارد و هنوز هم نگذشته است."""
     try:
-        return bool(group_expiry.has_expiry(gkey)
-                    and not group_expiry.is_expired(gkey))
+        return bool(group_expiry.has_expiry(canon)
+                    and not group_expiry.is_expired(canon))
     except Exception:                                # noqa: BLE001
         return False
 
 
 async def collect_rows(bot, logger=None):
     """فهرستِ ``(uid, برچسبِ مالک, برچسبِ گروه, entity)`` مالکِ هر گروهِ
-    معتبر (بدونِ شناسهٔ عددی در برچسب‌ها؛ ردیفِ ناشناس جا می‌افتد)."""
+    معتبر — هر گروهِ واقعی دقیقاً یک ردیف، بدونِ شناسهٔ عددی در برچسب‌ها."""
     try:
         data = group_storage.load_groups()
     except Exception as exc:                         # noqa: BLE001
@@ -233,33 +424,32 @@ async def collect_rows(bot, logger=None):
         return []
     rows = []
     skipped = 0
-    for gkey, group in (data or {}).items():
-        if not isinstance(group, dict):
-            continue
-        owner_id = group.get("owner_id")
+    for group in _canonical_groups(data):
+        canon = group["key"]
+        owner_id = group["owner_id"]
         if not owner_id:
             continue
         try:
             uid = int(owner_id)
         except (TypeError, ValueError):
             continue
-        if not _still_valid(str(gkey)):
+        if not _still_valid(canon):
             continue
-        entity = await _resolve_owner(bot, uid, str(gkey))
-        if entity is not None:
-            label = format_user(entity, fallback="کاربر")
-        else:
-            record = _admin_record(str(gkey), uid)
+        entity = await _resolve_owner(bot, uid, canon)
+        label = _entity_label(entity) if entity is not None else ""
+        if not label:
+            record = _admin_record(canon, uid)
             uname = str(record.get("username") or "").strip().lstrip("@")
             aname = " ".join(str(record.get("name") or "").split())
             if uname:
                 label = "@" + uname
             elif aname:
                 label = aname
-            else:
-                skipped += 1
-                continue
-        group_label = await _group_label(bot, str(gkey), group.get("title"))
+        if not label:
+            # هیچ نام/یوزرنیمی پیدا نشد: شناسهٔ عددی نشان داده نمی‌شود.
+            skipped += 1
+            continue
+        group_label = await _group_label(bot, canon, group["title"])
         if not group_label:
             skipped += 1
             continue
