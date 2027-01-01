@@ -756,6 +756,7 @@ def _manage_features():
     try:
         from modules.manage_features import (admin_leave_commands,
                                              exclusive_commands,
+                                             group_reopen_commands,
                                              group_shutdown_commands,
                                              group_slowmode_commands,
                                              message_limit_commands,
@@ -773,6 +774,7 @@ def _manage_features():
         "admin_leave": admin_leave_commands,
         "exclusive": exclusive_commands,
         "group_shutdown": group_shutdown_commands,
+        "group_reopen": group_reopen_commands,
         "group_slowmode": group_slowmode_commands,
         "message_limit": message_limit_commands,
         "registered_owners": registered_owners_commands,
@@ -5758,6 +5760,16 @@ async def handle_new_message(bot, event):
                         message_text, chat_id, user_id
                     ):
                         if await _manage["group_shutdown"].handle(
+                            bot, event, chat_id, user_id, sender, message_text,
+                            bot.logger, chat=event_chat,
+                        ):
+                            return
+                    # 🌕 «بازگشایی گروه» — آینهٔ خاموشی؛ فقط اگر گروه واقعاً
+                    # قفل باشد زمان‌بندی می‌شود (بررسیِ وضعیت در همان ماژول).
+                    if not is_edited_message and _manage["group_reopen"].is_command(
+                        message_text, chat_id, user_id
+                    ):
+                        if await _manage["group_reopen"].handle(
                             bot, event, chat_id, user_id, sender, message_text,
                             bot.logger, chat=event_chat,
                         ):

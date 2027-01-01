@@ -66,7 +66,7 @@ def test_blocks_count_and_no_contact():
     # «پاکسازی رسانه» با «پاکسازی خودکار» یک نقل‌قول دوسطریِ مشترک دارد
     # تا سقف ۳۲ نقل‌قول در هر پیام و همان دو تکهٔ راهنما حفظ شود.
     # (نقل‌قولِ «تماس با سازنده» به‌کلی حذف شده است)
-    assert len(bquote_entities) == 64
+    assert len(bquote_entities) == 65
     assert "تماس با سازنده" not in ADMIN_HELP_TEXT
 
 
@@ -187,7 +187,7 @@ def test_blockquotes_span_exact_lines():
     # + ۱ نقل‌قولِ «محدودیت دستورات»
     # + ۱ نقل‌قولِ «سپر محافظتی» = ۶۰؛ نقل‌قول دوسطریِ گروه = ۶۱.
     # + ۱ نقل‌قول «تگ ادمین ها» و ۱ نقل‌قول «سخنگو» = ۶۴.
-    assert len(bquote_entities) == 64
+    assert len(bquote_entities) == 65
 
     for ent in bquote_entities:
         sliced = _slice_u16(ADMIN_HELP_TEXT, ent.offset, ent.length)
@@ -214,7 +214,7 @@ def test_bold_entities_content():
     # + عنوان و دو دستورِ Bold برای «ادمین گروه» = ۷۰
     # + عنوان/دستورهای جدیدِ «تگ ادمین ها» و سخنگو = ۸۴
     # + عنوانِ پاکسازی رسانه و فرمانِ Bold آن (در کنار پاکسازی خودکار) = ۸۶
-    assert len(bold_entities) == 86
+    assert len(bold_entities) == 87
 
     # بلوک‌هایی که به‌درخواستِ کارفرما کلِ متن‌شان (چندخطی) Bold است.
     for ent in bold_entities:
@@ -227,7 +227,7 @@ def test_bold_entities_content():
             # چندخطی‌اند (کلِ بلوک Bold، دستورها داخل یک نقل‌قول).
             assert sliced.startswith(
                 ("🕹️", "🔐", "🧬", "📊", "⏰", "⛔️", "💥", "🛎", "🌖",
-                 "👒", "⚠️", "🎪", "🗑 پاکسازی خودکار", "🦊برای روشن / خاموش کردن",
+                 "🌕", "👒", "⚠️", "🎪", "🗑 پاکسازی خودکار", "🦊برای روشن / خاموش کردن",
                  "برای لغو vip", "🔍 دیدن لیست تمام")
             ), sliced
 
@@ -389,9 +389,10 @@ def test_messages_are_chunked_to_avoid_lost_quotes():
     * هیچ ردیفی بین دو تکه نصف نشود باشد (هر تکه با «\\n\\n» کامل جدا شود).
     """
     chunks = ADMIN_HELP_MESSAGES
-    assert len(chunks) == 2, "سقف ۳۲ نقل‌قول در هر پیام باید رعایت شود"
+    assert len(chunks) == 2, "سقف نقل‌قول هر پیام باید رعایت شود (بدون پیام سوم)"
     assert [sum(isinstance(entity, MessageEntityBlockquote)
-                for entity in entities) for _, entities in chunks] == [32, 32]
+                for entity in entities) for _, entities in chunks] == [
+        MAX_QUOTES_PER_MESSAGE, 65 - MAX_QUOTES_PER_MESSAGE]
 
     total_quotes = 0
     for text, entities in chunks:

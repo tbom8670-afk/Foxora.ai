@@ -795,6 +795,120 @@ def group_shutdown_optional_template(kind: str, **context):
 
 
 # ---------------------------------------------------------------------------
+#  ۱۱ب) بازگشایی گروه (باز شدن خودکار زمان‌بندی‌شده) — عیناً مطابق اسکرین‌شات
+# ---------------------------------------------------------------------------
+#  ترتیبِ خط‌ها دقیقاً مثل عکس: عنوان، خطِ «مثال دستوری ⏰» و بعد سه نمونه که
+#  هر کدام در نقل‌قولِ جداگانهٔ خودش است. متنِ هر نمونه به ترتیبِ منطقی
+#  «شماره - زمان» نوشته شده تا در سروش‌پلاس دقیقاً مثل عکس راست‌به‌چپ رندر شود
+#  (همان چیزی که در تصویر کارفرما دیده می‌شود).
+GROUP_REOPEN_PROMPT_TITLE = "بازگشایی خودکار گروه چه زمانی انجام شود"
+GROUP_REOPEN_PROMPT_EXAMPLES_TITLE = "مثال دستوری ⏰"
+GROUP_REOPEN_PROMPT_EXAMPLES = (
+    "1 - 3 ساعت",
+    "2 - 1:30:20",
+    "3 - 20 دقیقه",
+)
+
+GROUP_REOPEN_SCHEDULED_HEADER = "بازگشایی خودکار تنظیم شد"
+#: «✅ 3 ساعت دیگر گروه رو به صورت خودکار باز میکنم» — زمان از همان ورودیِ مدیر.
+GROUP_REOPEN_SCHEDULED_BODY = "✅ {duration} دیگر گروه رو به صورت خودکار باز میکنم"
+
+GROUP_REOPEN_EXECUTED_HEADER = "بازگشایی خودکار گروه انجام شد"
+GROUP_REOPEN_EXECUTED_BODY = "✅ میتوانید پیام ارسال کنید دوستان من"
+
+GROUP_REOPEN_ALREADY_OPEN_TEXT = "❗ گروه شما در حال حاضر باز است"
+
+#: جایگاه‌های آماده برای قالب‌های اختیاری (همان الگوی «خاموشی گروه»).
+GROUP_REOPEN_EXTRA_TEMPLATES: dict = {
+    "unauthorized": None,
+    "invalid_input": None,
+    "duration_too_long": None,
+    "cancelled": None,
+    "api_error": None,
+}
+
+
+def fa_duration(seconds) -> str:
+    """مدت زمان به فارسی و خوانا («3 ساعت»، «1 ساعت و 30 دقیقه»، «20 دقیقه»)."""
+    total = max(0, int(seconds or 0))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} ساعت")
+    if minutes:
+        parts.append(f"{minutes} دقیقه")
+    if secs:
+        parts.append(f"{secs} ثانیه")
+    return " و ".join(parts) if parts else "0 ثانیه"
+
+
+def group_reopen_prompt():
+    """قالب ۱: درخواست زمان بازگشایی پس از دستور «بازگشایی گروه».
+
+    مطابق اسکرین‌شات: کل متن Bold است و فقط سه خطِ نمونه، هر کدام در
+    نقل‌قولِ جداگانهٔ سروش‌پلاس قرار می‌گیرند (عنوان‌ها بدون نقل‌قول‌اند).
+    """
+    builder = _Builder()
+    builder.line(GROUP_REOPEN_PROMPT_TITLE)
+    builder.line(GROUP_REOPEN_PROMPT_EXAMPLES_TITLE)
+    for example in GROUP_REOPEN_PROMPT_EXAMPLES:
+        builder.line(example, quote=True)
+    return builder.build()
+
+
+def group_reopen_scheduled(seconds=None, raw_duration: str | None = None):
+    """قالب ۲: تأیید ثبت زمان‌بندی بازگشایی خودکار (کل متن Bold، بدون نقل‌قول).
+
+    خطِ دوم همان چیزی است که در اسکرین‌شات دیده می‌شود:
+    «✅ 3 ساعت دیگر گروه رو به صورت خودکار باز میکنم». مدت زمان از ثانیهٔ
+    نهاییِ محاسبه‌شده ساخته می‌شود تا برای هر ورودی («180 دقیقه»، «3:00:00»،
+    «10800 ثانیه») همیشه یک متنِ خوانا و یکسان تولید شود.
+    """
+    duration = fa_duration(seconds) if seconds is not None else (
+        str(raw_duration or "").strip() or fa_duration(0)
+    )
+    text = (
+        GROUP_REOPEN_SCHEDULED_HEADER
+        + "\n"
+        + GROUP_REOPEN_SCHEDULED_BODY.format(duration=duration)
+    )
+    entities = [MessageEntityBold(offset=0, length=u16(text))]
+    return text, entities
+
+
+def group_reopen_executed():
+    """قالب ۳: اعلان انجام بازگشایی خودکار در لحظهٔ رسیدن زمان.
+
+    مطابق اسکرین‌شات: خط اول («بازگشایی خودکار گروه انجام شد») داخل نقل‌قول و
+    کل متن Bold است؛ خط دوم («✅ میتوانید پیام ارسال کنید دوستان من») عادی است.
+    """
+    prefix = GROUP_REOPEN_EXECUTED_HEADER + "\n"
+    text = prefix + GROUP_REOPEN_EXECUTED_BODY
+    header_len = u16(GROUP_REOPEN_EXECUTED_HEADER)
+    entities = [
+        MessageEntityBold(offset=0, length=u16(text)),
+        MessageEntityBlockquote(offset=0, length=header_len),
+    ]
+    return text, entities
+
+
+def group_reopen_already_open():
+    """قالب ۴: وقتی گروه واقعاً قفل نیست («❗ گروه شما در حال حاضر باز است»)."""
+    text = GROUP_REOPEN_ALREADY_OPEN_TEXT
+    entities = [MessageEntityBold(offset=0, length=u16(text))]
+    return text, entities
+
+
+def group_reopen_optional_template(kind: str, **context):
+    """نقطهٔ اتصالِ قالب‌های اختیاری آینده؛ اگر قالبی تعریف نشده ``None``."""
+    factory = GROUP_REOPEN_EXTRA_TEMPLATES.get(kind)
+    if callable(factory):
+        return factory(**context)
+    return None
+
+
+# ---------------------------------------------------------------------------
 #  🎒 مرخصی ادمین — عیناً مطابق اسکرین‌شات‌های کارفرما
 # ---------------------------------------------------------------------------
 #: ۱) راهنمای نوشتن (پاسخِ «مرخصی» بدون مدت یا با مدتِ نامعتبر)

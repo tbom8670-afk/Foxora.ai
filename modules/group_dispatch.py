@@ -145,6 +145,8 @@ _ADMIN_EXACT = frozenset({
     "محدودیت پیام", "لغو محدودیت پیام", "لغو محدودیت",
     # خاموشی خودکار گروه — دستور مدیران مجاز همان گروه
     "خاموشی گروه", "لغو خاموشی گروه", "لغو خاموشی",
+    # بازگشایی خودکار گروه — دستور مالک و ادمین‌های ثبت‌شدهٔ همان گروه
+    "بازگشایی گروه", "لغو بازگشایی گروه", "لغو بازگشایی",
     # 🎒 مرخصی ادمین
     "مرخصی", "لغو مرخصی",
     # 🆔 یوزرنیم اختصاصی (هر دو املا) — مدیریتیِ مالک/ادمینِ ثبت‌شده
@@ -166,6 +168,7 @@ _ADMIN_PREFIXES = (
     "لغو عضویت اجباری ", "حذف کانال من ",
     "محدودیت پیام ",
     "خاموشی گروه ",
+    "بازگشایی گروه ",
     "تنظیم عکس ", "لغو عکس ",
     "پاک ", "بن ", "اخراج ", "سکوت ",
     "سکوت نام", "اخراج نام",
@@ -335,6 +338,8 @@ def classify_priority(text, event=None):
         return PRIORITY_ADMIN, LANE_ADMIN
     if _is_active_group_shutdown_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN
+    if _is_active_group_reopen_input(event):
+        return PRIORITY_ADMIN, LANE_ADMIN
     if _is_active_group_admin_input(event):
         return PRIORITY_ADMIN, LANE_ADMIN
     if (_is_active_background_input(event) or _is_active_command_photo_input(event)
@@ -452,6 +457,22 @@ def _is_active_group_shutdown_input(event):
 
         return group_shutdown_commands.is_awaiting(chat_id, user_id)
     except Exception:
+        return False
+
+
+def _is_active_group_reopen_input(event):
+    """آیا مدیر مجاز در حال وارد کردن مدت زمان برای «بازگشایی گروه» است؟ (O(1))"""
+    if event is None or getattr(event, "is_private", False):
+        return False
+    chat_id = getattr(event, "chat_id", None)
+    user_id = _event_user_id(event)
+    if chat_id is None or user_id is None:
+        return False
+    try:
+        from modules.manage_features import group_reopen_commands
+
+        return group_reopen_commands.is_awaiting(chat_id, user_id)
+    except Exception:  # noqa: BLE001
         return False
 
 

@@ -117,12 +117,13 @@ def test_old_full_list_exports_still_intact():
 # ---------------------------------------------------------------------------
 def test_every_row_in_exactly_one_section():
     tagged = _rows_with_sections()
-    assert len(tagged) == 65
+    assert len(tagged) == 66
     sections = [section for section, _t, _e in tagged]
     assert sections.count(0) == 1          # فقط سرصفحه
     for number in range(1, 11):
         assert sections.count(number) >= 1, f"section {number} is empty"
-    assert sum(1 for s in sections if s != 0) == 64
+    # ۶۵ ردیفِ محتوایی (شامل «🌕 بازگشایی گروه» در بخش ۴)
+    assert sum(1 for s in sections if s != 0) == 65
 
 
 def test_section_messages_shape_and_entities():

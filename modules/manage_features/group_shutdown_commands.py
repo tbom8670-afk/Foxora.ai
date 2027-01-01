@@ -33,7 +33,19 @@ _PASSTHROUGH_OWNER_COMMANDS = frozenset({
     "پاکسازی کامل",
     "پیام زماندار",
     "لغو پیام زماندار",
+    # 🌕 دستورهای «بازگشایی گروه» هرگز به‌عنوان «زمانِ خاموشی» بلعیده نمی‌شوند.
+    "بازگشایی گروه",
+    "لغو بازگشایی گروه",
+    "لغو بازگشایی",
 })
+
+#: پیشوندهای همان دستورها (فرمِ چسبیده مثل «بازگشایی گروه 3 ساعت»).
+_PASSTHROUGH_PREFIXES = (
+    "محدودیت پیام",
+    "لغو محدودیت",
+    "بازگشایی گروه",
+    "لغو بازگشایی",
+)
 
 
 def _await_key(chat_id, user_id) -> Tuple[str, str]:
@@ -104,7 +116,7 @@ def is_command(text: str, chat_id=None, user_id=None) -> bool:
         return False
     if not is_awaiting(chat_id, user_id):
         return False
-    if norm in _PASSTHROUGH_OWNER_COMMANDS or norm.startswith(("محدودیت پیام", "لغو محدودیت")):
+    if norm in _PASSTHROUGH_OWNER_COMMANDS or norm.startswith(_PASSTHROUGH_PREFIXES):
         return False
     return True
 
@@ -211,7 +223,7 @@ async def handle(
         clear_awaiting(chat_id, user_id)
         return False
 
-    if arg in _PASSTHROUGH_OWNER_COMMANDS or arg.startswith(("محدودیت پیام", "لغو محدودیت")):
+    if arg in _PASSTHROUGH_OWNER_COMMANDS or arg.startswith(_PASSTHROUGH_PREFIXES):
         clear_awaiting(chat_id, user_id)
         return False
 

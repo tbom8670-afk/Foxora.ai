@@ -1446,6 +1446,7 @@ class SoroushAntiSpamBot:
         try:
             from modules.manage_features import (admin_leave_commands,
                                                  exclusive_commands,
+                                                 group_reopen_commands,
                                                  group_shutdown_commands,
                                                  group_slowmode as _group_slowmode_engine,
                                                  message_limit as _message_limit_engine,
@@ -1459,6 +1460,9 @@ class SoroushAntiSpamBot:
             _msg_limit_state = _message_limit_engine.recover(self, self.logger)
             _slowmode_state = _group_slowmode_engine.recover(self, self.logger)
             _shutdown_state = group_shutdown_commands.recover(self, self.logger)
+            # 🌕 «بازگشایی گروه»: زمان‌بندی‌های بازگشایی خودکار (و سررسیدهای
+            # گذشته) از همان جدول SQLite دوباره بالا می‌آیند.
+            _reopen_state = group_reopen_commands.recover(self, self.logger)
             # 🎒 «مرخصی ادمین»: مرخصی‌های فعال و زمانِ یادآوری/پایان از روی
             # timestampِ ذخیره‌شده دوباره بالا می‌آیند.
             try:
@@ -1487,6 +1491,7 @@ class SoroushAntiSpamBot:
                 f"violators={_violators_state.get('users', 0)} "
                 f"message_limits={_msg_limit_state.get('counting', 0) + _msg_limit_state.get('muted', 0)} "
                 f"group_shutdown={_shutdown_state.get('active', 0)} "
+                f"group_reopen={_reopen_state.get('active', 0)} "
                 f"group_slowmode={_slowmode_state.get('groups', 0)} "
                 f"profile_guard_permanent={_pg_reapplied}"
             )
